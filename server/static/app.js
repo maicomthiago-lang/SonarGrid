@@ -722,9 +722,11 @@ async function refreshAll() {
     const navTasks = document.getElementById("nav-tasks");
     const btnQuick = document.getElementById("btn-quick-task");
     const btnDeploy = document.getElementById("btn-deploy-selected");
+    const kpiTasks = document.getElementById("kpi-card-tasks");
     if (navTasks) navTasks.style.display = remoteEnabled ? "" : "none";
     if (btnQuick) btnQuick.style.display = remoteEnabled ? "" : "none";
     if (btnDeploy) btnDeploy.style.display = remoteEnabled ? "" : "none";
+    if (kpiTasks) kpiTasks.style.display = remoteEnabled ? "" : "none";
     if (!remoteEnabled && state.currentView === "tasks") switchView("overview");
 
     state.overview = ov;

@@ -465,6 +465,16 @@ def api_health():
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
+@app.get("/styles.css")
+def serve_styles():
+    return FileResponse(str(STATIC_DIR / "styles.css"), media_type="text/css")
+
+
+@app.get("/app.js")
+def serve_app_js():
+    return FileResponse(str(STATIC_DIR / "app.js"), media_type="application/javascript")
+
+
 @app.get("/")
 def serve_index():
     return FileResponse(str(STATIC_DIR / "index.html"))

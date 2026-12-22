@@ -5,7 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>SonarGrid — Monitoramento e Automação de Rede Local</title>
   <meta name="description" content="Subsistema central estilo Zabbix para descoberta de rede local, monitoramento de hosts e execução/instalação remota via agente.">
-  <link rel="stylesheet" href="/static/styles.css">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2310b981' stroke-width='2.2'%3E%3Crect x='2' y='3' width='20' height='14' rx='2'/%3E%3Cpath d='M8 21h8M12 17v4'/%3E%3Cpolyline points='6 10 9 10 11 7 13 13 15 10 18 10'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <div class="app-shell">
@@ -26,24 +27,24 @@
 
       <nav class="nav-list" aria-label="Navegação principal">
         <button class="nav-btn active" data-view="overview" id="nav-overview">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
           Visão Geral
         </button>
         <button class="nav-btn" data-view="hosts" id="nav-hosts">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="6" rx="1"></rect><rect x="2" y="14" width="20" height="6" rx="1"></rect><line x1="6" y1="7" x2="6.01" y2="7"></line><line x1="6" y1="17" x2="6.01" y2="17"></line></svg>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="6" rx="1"></rect><rect x="2" y="14" width="20" height="6" rx="1"></rect><line x1="6" y1="7" x2="6.01" y2="7"></line><line x1="6" y1="17" x2="6.01" y2="17"></line></svg>
           Hosts
         </button>
         <button class="nav-btn" data-view="discovery" id="nav-discovery">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"></circle><path d="M12 3a14 14 0 0 1 0 18M3 12h18"></path></svg>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"></circle><path d="M12 3a14 14 0 0 1 0 18M3 12h18"></path></svg>
           Descoberta de Rede
         </button>
         <button class="nav-btn" data-view="tasks" id="nav-tasks">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
           Tarefas &amp; Deploy
         </button>
         <button class="nav-btn" data-view="agent" id="nav-agent">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
-          Agente (Alunos)
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+          Agente (MSI)
         </button>
       </nav>
 
@@ -91,7 +92,7 @@
             <div class="kpi-value" id="kpi-ram">0%</div>
             <div class="kpi-meta">Hosts online</div>
           </div>
-          <div class="kpi-card">
+          <div class="kpi-card" id="kpi-card-tasks">
             <div class="kpi-label"><span>Tarefas Pendentes</span></div>
             <div class="kpi-value" id="kpi-pending-tasks">0</div>
             <div class="kpi-meta" id="kpi-total-tasks-meta">0 executadas no total</div>
@@ -368,8 +369,8 @@
 
         <div class="grid-2">
           <div class="panel">
-            <div class="panel-header">
-              <h2 class="panel-title">Instalar em Máquinas Linux (systemd)</h2>
+            <div class="panel-header" style="flex-wrap:nowrap;">
+              <h2 class="panel-title">Linux (systemd)</h2>
               <button class="btn btn-sm" data-copy-target="cmd-linux">Copiar</button>
             </div>
             <div class="panel-body">
@@ -379,8 +380,8 @@
           </div>
 
           <div class="panel">
-            <div class="panel-header">
-              <h2 class="panel-title">Alternativa Windows (PowerShell Admin)</h2>
+            <div class="panel-header" style="flex-wrap:nowrap;">
+              <h2 class="panel-title">Windows (PowerShell)</h2>
               <button class="btn btn-sm" data-copy-target="cmd-windows">Copiar</button>
             </div>
             <div class="panel-body">
@@ -417,6 +418,6 @@
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="/static/app.js"></script>
+  <script src="app.js"></script>
 </body>
 </html>
