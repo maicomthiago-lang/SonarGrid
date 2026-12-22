@@ -718,3 +718,322 @@ tbody tr:hover {
     padding: 18px 16px 40px;
   }
 }
+
+/* ===========================
+   ITAM / Gestão de Ativos
+   =========================== */
+
+.itam-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.situacao-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 10px 14px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  margin-bottom: 14px;
+  font-size: 12.5px;
+}
+
+.situacao-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+.situacao-check input {
+  accent-color: var(--accent-emerald);
+}
+
+.situacao-check strong {
+  color: var(--text-primary);
+}
+
+.col-filter-row th {
+  padding: 5px 6px;
+  background: rgba(0, 0, 0, 0.22);
+}
+
+.col-filter-input {
+  width: 100%;
+  min-width: 72px;
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-primary);
+  border-radius: 4px;
+  padding: 4px 6px;
+  font-size: 11.5px;
+  outline: none;
+}
+
+.col-filter-input:focus {
+  border-color: var(--accent-emerald);
+}
+
+.pagination-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border-subtle);
+  font-size: 12.5px;
+  color: var(--text-secondary);
+  flex-wrap: wrap;
+}
+
+.page-buttons {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.page-btn {
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  border-radius: 4px;
+  padding: 4px 9px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.page-btn.active {
+  background: var(--accent-emerald);
+  border-color: var(--accent-emerald);
+  color: #062118;
+  font-weight: 700;
+}
+
+.page-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Sub-abas da tela Computador - Edição */
+.asset-tabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+  padding: 6px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+}
+
+.asset-tab-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 14px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.asset-tab-btn:hover {
+  background: var(--bg-surface-hover);
+  color: var(--text-primary);
+}
+
+.asset-tab-btn.active {
+  background: var(--accent-emerald-bg);
+  border-color: rgba(16, 185, 129, 0.3);
+  color: var(--accent-emerald);
+  font-weight: 600;
+}
+
+.asset-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.asset-section-box {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 16px;
+}
+
+.asset-section-box h3 {
+  margin: 0 0 12px;
+  font-size: 13px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent-sky);
+  font-weight: 600;
+}
+
+.kv-form-row {
+  display: grid;
+  grid-template-columns: 145px 1fr;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.kv-form-row label {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.kv-form-row label.req {
+  color: #fbbf24;
+}
+
+.kv-pair-inline {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+/* Performance gauges & bars */
+.perf-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+  border-radius: var(--radius-md);
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  margin-bottom: 18px;
+  flex-wrap: wrap;
+}
+
+.perf-status-ok { color: var(--accent-emerald); }
+.perf-status-warn { color: var(--accent-amber); }
+.perf-status-crit { color: var(--accent-rose); }
+
+.gauges-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(160px, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.gauge-card {
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  padding: 14px;
+  text-align: center;
+}
+
+.gauge-card .gauge-title {
+  font-size: 12px;
+  color: var(--text-secondary);
+  font-weight: 600;
+  margin-bottom: 8px;
+}
+
+.gauge-card .gauge-sub {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 6px;
+}
+
+.perf-charts-grid {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 14px;
+}
+
+/* Dossiê */
+.dossier-sheet {
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-md);
+  padding: 22px;
+}
+
+.dossier-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 18px;
+  margin-top: 14px;
+}
+
+.dossier-block h4 {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  color: var(--accent-emerald);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border-bottom: 1px solid var(--border-subtle);
+  padding-bottom: 4px;
+}
+
+.dossier-kv {
+  font-size: 12.5px;
+  margin: 3px 0;
+  color: var(--text-secondary);
+}
+
+.dossier-kv strong {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.clickable-host {
+  color: var(--accent-sky);
+  text-decoration: none;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.clickable-host:hover {
+  text-decoration: underline;
+}
+
+.perf-pill-ok { color: #34d399; font-weight: 600; }
+.perf-pill-warn { color: #fcd34d; font-weight: 600; }
+.perf-pill-crit { color: #fb7185; font-weight: 600; }
+
+.sw-inline-select {
+  background: var(--bg-input);
+  border: 1px solid var(--border-strong);
+  color: var(--text-primary);
+  border-radius: 4px;
+  padding: 3px 6px;
+  font-size: 11.5px;
+}
+
+@media (max-width: 1024px) {
+  .asset-form-grid, .gauges-grid, .perf-charts-grid, .dossier-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media print {
+  .sidebar, .topbar, .asset-tabs, .itam-toolbar, .no-print {
+    display: none !important;
+  }
+  .app-shell { display: block; }
+  body, .dossier-sheet, .asset-section-box {
+    background: #fff !important;
+    color: #000 !important;
+  }
+  .dossier-kv, .dossier-kv strong { color: #000 !important; }
+}

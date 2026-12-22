@@ -125,6 +125,53 @@ def init_db() -> None:
                 started_at REAL NOT NULL,
                 finished_at REAL
             );
+
+            CREATE TABLE IF NOT EXISTS occurrences (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                host_id TEXT NOT NULL,
+                tipo TEXT NOT NULL DEFAULT 'Informação',
+                titulo TEXT NOT NULL,
+                descricao TEXT DEFAULT '',
+                autor TEXT DEFAULT 'Administrador',
+                created_at REAL NOT NULL,
+                FOREIGN KEY (host_id) REFERENCES hosts(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_occurrences_host
+                ON occurrences(host_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS host_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                host_id TEXT NOT NULL,
+                campo TEXT NOT NULL,
+                valor_anterior TEXT DEFAULT '',
+                valor_novo TEXT DEFAULT '',
+                autor TEXT DEFAULT 'Administrador',
+                created_at REAL NOT NULL,
+                FOREIGN KEY (host_id) REFERENCES hosts(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_history_host
+                ON host_history(host_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS host_software_meta (
+                host_id TEXT NOT NULL,
+                software_name TEXT NOT NULL,
+                version TEXT DEFAULT '',
+                publisher TEXT DEFAULT '',
+                classe TEXT DEFAULT '',
+                classificacao TEXT DEFAULT 'Não gerenciado',
+                data_instalacao TEXT DEFAULT '',
+                primeiro_inventario TEXT DEFAULT '',
+                data_utilizacao TEXT DEFAULT '',
+                nivel_uso TEXT DEFAULT '0-Não detectado',
+                ultimo_processo TEXT DEFAULT '',
+                licenciado INTEGER DEFAULT 0,
+                pkey TEXT DEFAULT '',
+                pid TEXT DEFAULT '',
+                PRIMARY KEY (host_id, software_name),
+                FOREIGN KEY (host_id) REFERENCES hosts(id) ON DELETE CASCADE
+            );
             """
         )
 
@@ -140,6 +187,33 @@ def init_db() -> None:
             ("logged_user", "TEXT DEFAULT ''"),
             ("software_count", "INTEGER DEFAULT 0"),
             ("inventory_json", "TEXT DEFAULT '{}'"),
+            # Gestão de Ativos (conforme prints)
+            ("situacao", "TEXT DEFAULT 'Novo'"),
+            ("classe", "TEXT DEFAULT 'DESKTOP'"),
+            ("patrimonio", "TEXT DEFAULT ''"),
+            ("codigo_qr", "TEXT DEFAULT ''"),
+            ("codigo_barras", "TEXT DEFAULT ''"),
+            ("codigo_rfid", "TEXT DEFAULT ''"),
+            ("local_nome", "TEXT DEFAULT ''"),
+            ("departamento", "TEXT DEFAULT ''"),
+            ("subdepartamento", "TEXT DEFAULT ''"),
+            ("pessoa", "TEXT DEFAULT ''"),
+            ("vinculo", "TEXT DEFAULT 'Automático'"),
+            ("responsavel", "TEXT DEFAULT ''"),
+            ("local_fisico", "TEXT DEFAULT ''"),
+            ("asset_status", "TEXT DEFAULT ''"),
+            ("observacoes", "TEXT DEFAULT ''"),
+            ("data_compra", "TEXT DEFAULT ''"),
+            ("nota_fiscal", "TEXT DEFAULT ''"),
+            ("valor_compra", "TEXT DEFAULT ''"),
+            ("custo_anual", "TEXT DEFAULT ''"),
+            ("meses_depreciacao", "INTEGER DEFAULT 36"),
+            ("residuo", "TEXT DEFAULT ''"),
+            ("data_garantia", "TEXT DEFAULT ''"),
+            ("garantia_estendida", "TEXT DEFAULT ''"),
+            ("external_ip", "TEXT DEFAULT ''"),
+            ("disk_health_pct", "REAL DEFAULT 100"),
+            ("performance_label", "TEXT DEFAULT '1-Adequado'"),
         ]
         for col_name, col_def in host_migrations:
             if col_name not in existing_host_cols:
@@ -364,6 +438,30 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
             """,
             (host_id, host_id),
         )
+
+        # Atualiza campos derivados de inventário/performance
+        perf_lbl = compute_performance_label(
+            float(payload.get("cpu_pct") or 0),
+            float(payload.get("ram_pct") or 0),
+            float(payload.get("disk_pct") or 0),
+        )
+        ext_ip = str(payload.get("external_ip") or "").strip()
+        grp_val = str(payload.get("group_name") or "").strip()
+        detected_class = str((inv_incoming or {}).get("device_class") or "").strip().upper()
+        conn.execute(
+            """
+            UPDATE hosts SET
+                performance_label = ?,
+                external_ip = COALESCE(NULLIF(?, ''), external_ip),
+                local_nome = CASE WHEN COALESCE(local_nome, '') = '' AND ? != '' THEN ? ELSE local_nome END,
+                classe = CASE WHEN ? != '' THEN ? ELSE classe END
+            WHERE id = ?
+            """,
+            (perf_lbl, ext_ip, grp_val, grp_val, detected_class, detected_class, host_id),
+        )
+
+    if isinstance(software_list, list) and software_list:
+        sync_host_software_meta(host_id, software_list)
 
     return {"host_id": host_id, "server_time": now}
 
@@ -674,3 +772,314 @@ def get_overview_stats() -> Dict[str, Any]:
         "alerts": alerts[:20],
         "offline_threshold_seconds": HOST_OFFLINE_THRESHOLD_SECONDS,
     }
+
+
+# -----------------------------
+# Gestão de Ativos (ITAM) — conforme prints
+# -----------------------------
+
+EDITABLE_ASSET_FIELDS = [
+    "alias", "situacao", "classe", "patrimonio", "codigo_qr", "codigo_barras", "codigo_rfid",
+    "local_nome", "group_name", "departamento", "subdepartamento", "pessoa", "vinculo",
+    "responsavel", "local_fisico", "asset_status", "observacoes",
+    "data_compra", "nota_fiscal", "valor_compra", "custo_anual", "meses_depreciacao",
+    "residuo", "data_garantia", "garantia_estendida",
+]
+
+FIELD_LABELS_PT = {
+    "alias": "Nome/Apelido",
+    "situacao": "Situação",
+    "classe": "Classe",
+    "patrimonio": "Patrimônio",
+    "codigo_qr": "Código QR",
+    "codigo_barras": "Código de barras",
+    "codigo_rfid": "Código RFID",
+    "local_nome": "Local",
+    "group_name": "Grupo",
+    "departamento": "Departamento",
+    "subdepartamento": "Subdepartamento",
+    "pessoa": "Pessoa",
+    "vinculo": "Vínculo",
+    "responsavel": "Responsável",
+    "local_fisico": "Local Físico (Cidade)",
+    "asset_status": "Status",
+    "observacoes": "Observações",
+    "data_compra": "Data de compra",
+    "nota_fiscal": "Nota fiscal",
+    "valor_compra": "Valor de compra",
+    "custo_anual": "Custo anual",
+    "meses_depreciacao": "Meses depreciação",
+    "residuo": "Resíduo",
+    "data_garantia": "Data de garantia",
+    "garantia_estendida": "Garantia estendida",
+}
+
+
+def compute_performance_label(cpu_pct: float, ram_pct: float, disk_pct: float) -> str:
+    if cpu_pct >= 85 or ram_pct >= 90 or disk_pct >= 95:
+        return "3-Crítico"
+    if cpu_pct >= 65 or ram_pct >= 75 or disk_pct >= 85:
+        return "2-Sobrecarregado"
+    return "1-Adequado"
+
+
+def update_host_asset(host_id: str, changes: Dict[str, Any], autor: str = "Administrador") -> Optional[Dict[str, Any]]:
+    now = time.time()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM hosts WHERE id = ?", (host_id,)).fetchone()
+        if not row:
+            return None
+        current = dict(row)
+        updates: List[str] = []
+        params: List[Any] = []
+        history_entries: List[tuple] = []
+
+        for field in EDITABLE_ASSET_FIELDS:
+            if field not in changes:
+                continue
+            new_val = changes[field]
+            if new_val is None:
+                continue
+            if field == "meses_depreciacao":
+                try:
+                    new_val = int(new_val)
+                except Exception:
+                    continue
+            else:
+                new_val = str(new_val).strip()
+
+            old_val = current.get(field)
+            old_cmp = "" if old_val is None else str(old_val).strip()
+            new_cmp = str(new_val).strip()
+            if old_cmp != new_cmp:
+                updates.append(f"{field} = ?")
+                params.append(new_val)
+                history_entries.append((host_id, FIELD_LABELS_PT.get(field, field), old_cmp, new_cmp, autor, now))
+
+        # Mantém group_name e local_nome alinhados se apenas um foi alterado
+        if "local_nome" in changes and changes.get("local_nome") and "group_name" not in changes:
+            updates.append("group_name = ?")
+            params.append(str(changes["local_nome"]).strip())
+
+        if updates:
+            params.append(host_id)
+            conn.execute(f"UPDATE hosts SET {', '.join(updates)} WHERE id = ?", params)
+            conn.executemany(
+                "INSERT INTO host_history (host_id, campo, valor_anterior, valor_novo, autor, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                history_entries,
+            )
+
+        updated_row = conn.execute("SELECT * FROM hosts WHERE id = ?", (host_id,)).fetchone()
+        return _format_host(updated_row, now, include_inventory=True)
+
+
+def list_occurrences(host_id: Optional[str] = None, limit: int = 200) -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        if host_id:
+            rows = conn.execute(
+                """
+                SELECT o.*, COALESCE(h.alias, h.hostname, o.host_id) AS host_name
+                FROM occurrences o
+                LEFT JOIN hosts h ON h.id = o.host_id
+                WHERE o.host_id = ?
+                ORDER BY o.created_at DESC
+                LIMIT ?
+                """,
+                (host_id, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT o.*, COALESCE(h.alias, h.hostname, o.host_id) AS host_name
+                FROM occurrences o
+                LEFT JOIN hosts h ON h.id = o.host_id
+                ORDER BY o.created_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def create_occurrences(host_ids: List[str], tipo: str, titulo: str, descricao: str = "", autor: str = "Administrador") -> int:
+    now = time.time()
+    count = 0
+    with get_conn() as conn:
+        for hid in host_ids:
+            exists = conn.execute("SELECT 1 FROM hosts WHERE id = ?", (hid,)).fetchone()
+            if not exists:
+                continue
+            conn.execute(
+                "INSERT INTO occurrences (host_id, tipo, titulo, descricao, autor, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                (hid, tipo.strip() or "Informação", titulo.strip(), descricao.strip(), autor.strip() or "Administrador", now),
+            )
+            count += 1
+    return count
+
+
+def get_host_history(host_id: str, limit: int = 100) -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM host_history WHERE host_id = ? ORDER BY created_at DESC LIMIT ?",
+            (host_id, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def sync_host_software_meta(host_id: str, software_list: List[Dict[str, Any]]) -> None:
+    if not software_list:
+        return
+    today = time.strftime("%d/%m/%Y")
+    with get_conn() as conn:
+        for sw in software_list:
+            name = str(sw.get("name") or "").strip()
+            if not name:
+                continue
+            version = str(sw.get("version") or "").strip()
+            publisher = str(sw.get("publisher") or "").strip()
+            install_date = str(sw.get("install_date") or "").strip()
+            conn.execute(
+                """
+                INSERT INTO host_software_meta (
+                    host_id, software_name, version, publisher, data_instalacao, primeiro_inventario
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(host_id, software_name) DO UPDATE SET
+                    version = COALESCE(NULLIF(excluded.version, ''), host_software_meta.version),
+                    publisher = COALESCE(NULLIF(excluded.publisher, ''), host_software_meta.publisher),
+                    data_instalacao = COALESCE(NULLIF(excluded.data_instalacao, ''), host_software_meta.data_instalacao)
+                """,
+                (host_id, name, version, publisher, install_date, today),
+            )
+
+
+def get_host_software_enriched(host_id: str) -> List[Dict[str, Any]]:
+    host = get_host(host_id)
+    if not host:
+        return []
+    inv_sw = (host.get("inventory") or {}).get("installed_software") or []
+    if inv_sw:
+        sync_host_software_meta(host_id, inv_sw)
+    with get_conn() as conn:
+        rows = conn.execute(
+            "SELECT * FROM host_software_meta WHERE host_id = ? ORDER BY LOWER(software_name) ASC",
+            (host_id,),
+        ).fetchall()
+        return [
+            {
+                **dict(r),
+                "licenciado": bool(r["licenciado"]),
+            }
+            for r in rows
+        ]
+
+
+def update_software_meta(host_id: str, software_name: str, data: Dict[str, Any]) -> bool:
+    allowed = ["classe", "classificacao", "nivel_uso", "pkey", "pid", "data_utilizacao", "licenciado"]
+    updates = []
+    params: List[Any] = []
+    for k in allowed:
+        if k in data and data[k] is not None:
+            updates.append(f"{k} = ?")
+            if k == "licenciado":
+                params.append(1 if data[k] else 0)
+            else:
+                params.append(str(data[k]).strip())
+    if not updates:
+        return False
+    params.extend([host_id, software_name])
+    with get_conn() as conn:
+        cur = conn.execute(
+            f"UPDATE host_software_meta SET {', '.join(updates)} WHERE host_id = ? AND software_name = ?",
+            params,
+        )
+        return cur.rowcount > 0
+
+
+def get_host_performance(host_id: str, days: int = 90) -> Optional[Dict[str, Any]]:
+    import datetime
+    host = get_host(host_id)
+    if not host:
+        return None
+    since = time.time() - (max(1, days) * 86400)
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT timestamp, cpu_pct, ram_pct, disk_pct, disk_used_gb
+            FROM metrics_history
+            WHERE host_id = ? AND timestamp >= ?
+            ORDER BY timestamp ASC
+            """,
+            (host_id, since),
+        ).fetchall()
+
+    if not rows:
+        avg_cpu = float(host.get("last_cpu_pct") or 0)
+        avg_ram = float(host.get("last_ram_pct") or 0)
+        avg_disk = float(host.get("last_disk_pct") or 0)
+    else:
+        avg_cpu = round(sum(r["cpu_pct"] for r in rows) / len(rows), 1)
+        avg_ram = round(sum(r["ram_pct"] for r in rows) / len(rows), 1)
+        avg_disk = round(sum(r["disk_pct"] for r in rows) / len(rows), 1)
+
+    # Agregação por hora do dia (00..23)
+    hour_buckets = {h: {"cpu": [], "ram": []} for h in range(24)}
+    # Agregação por dia da semana (0=Domingo .. 6=Sábado)
+    dow_names = ["Domingo", "Segunda", "Terça", "Quarta", "Quinta", "Sexta", "Sábado"]
+    dow_buckets = {d: {"cpu": [], "ram": []} for d in range(7)}
+
+    for r in rows:
+        dt = datetime.datetime.fromtimestamp(r["timestamp"])
+        hour_buckets[dt.hour]["cpu"].append(r["cpu_pct"])
+        hour_buckets[dt.hour]["ram"].append(r["ram_pct"])
+        # Python weekday(): Segunda=0..Domingo=6 -> ajusta para Domingo=0..Sábado=6
+        dow = (dt.weekday() + 1) % 7
+        dow_buckets[dow]["cpu"].append(r["cpu_pct"])
+        dow_buckets[dow]["ram"].append(r["ram_pct"])
+
+    hourly = []
+    for h in range(24):
+        c_list = hour_buckets[h]["cpu"]
+        r_list = hour_buckets[h]["ram"]
+        hourly.append({
+            "label": f"{h:02d}:00",
+            "cpu": round(sum(c_list) / len(c_list), 1) if c_list else 0.0,
+            "ram": round(sum(r_list) / len(r_list), 1) if r_list else 0.0,
+        })
+
+    weekday = []
+    for d in range(7):
+        c_list = dow_buckets[d]["cpu"]
+        r_list = dow_buckets[d]["ram"]
+        weekday.append({
+            "label": dow_names[d],
+            "cpu": round(sum(c_list) / len(c_list), 1) if c_list else 0.0,
+            "ram": round(sum(r_list) / len(r_list), 1) if r_list else 0.0,
+        })
+
+    perf_label = compute_performance_label(avg_cpu, avg_ram, avg_disk)
+    disk_total = float(host.get("disk_total_gb") or 0)
+    disk_free_pct = round(max(0.0, 100.0 - float(host.get("last_disk_pct") or 0)), 1)
+    disk_free_gb = round(disk_total * (disk_free_pct / 100.0), 2)
+    disk_health = float(host.get("disk_health_pct") or 100.0)
+
+    return {
+        "host_id": host_id,
+        "days": days,
+        "samples": len(rows),
+        "performance_label": perf_label,
+        "performance_desc": {
+            "1-Adequado": "O desempenho do equipamento é considerado adequado.",
+            "2-Sobrecarregado": "Uso elevado detectado em CPU, RAM ou disco.",
+            "3-Crítico": "Equipamento operando em nível crítico de recursos.",
+        }.get(perf_label, ""),
+        "avg_cpu_pct": avg_cpu,
+        "avg_ram_pct": avg_ram,
+        "disk_free_pct": disk_free_pct,
+        "disk_free_gb": disk_free_gb,
+        "disk_total_gb": disk_total,
+        "disk_health_pct": disk_health,
+        "hourly": hourly,
+        "weekday": weekday,
+        "history": [dict(r) for r in rows[-60:]],
+    }
+

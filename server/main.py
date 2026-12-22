@@ -148,6 +148,7 @@ class HeartbeatPayload(BaseModel):
     serial_number: str = ""
     domain: str = ""
     logged_user: str = ""
+    external_ip: str = ""
     software_count: int = 0
     inventory: Optional[Dict[str, Any]] = None
     tags: Optional[List[str]] = None
@@ -203,8 +204,12 @@ class ScanRequestPayload(BaseModel):
 @app.post("/api/agent/heartbeat", dependencies=[Depends(verify_agent_token)])
 def agent_heartbeat(payload: HeartbeatPayload, request: Request):
     data = payload.model_dump()
-    if not data.get("ip_address") and request.client:
-        data["ip_address"] = request.client.host
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    client_ip = forwarded or (request.client.host if request.client else "")
+    if not data.get("ip_address") and client_ip:
+        data["ip_address"] = client_ip
+    if not data.get("external_ip") and client_ip:
+        data["external_ip"] = client_ip
     res = db.upsert_host_heartbeat(data)
     return {"ok": True, "mode": "full" if ENABLE_REMOTE_TASKS else "inventory", **res}
 
@@ -338,6 +343,116 @@ def api_host_metrics(host_id: str, limit: int = Query(default=60, ge=5, le=500))
     if not db.get_host(host_id):
         raise HTTPException(status_code=404, detail="Host não encontrado.")
     return {"host_id": host_id, "metrics": db.get_host_metrics(host_id, limit=limit)}
+
+
+class AssetUpdatePayload(BaseModel):
+    alias: Optional[str] = None
+    situacao: Optional[str] = None
+    classe: Optional[str] = None
+    patrimonio: Optional[str] = None
+    codigo_qr: Optional[str] = None
+    codigo_barras: Optional[str] = None
+    codigo_rfid: Optional[str] = None
+    local_nome: Optional[str] = None
+    group_name: Optional[str] = None
+    departamento: Optional[str] = None
+    subdepartamento: Optional[str] = None
+    pessoa: Optional[str] = None
+    vinculo: Optional[str] = None
+    responsavel: Optional[str] = None
+    local_fisico: Optional[str] = None
+    asset_status: Optional[str] = None
+    observacoes: Optional[str] = None
+    data_compra: Optional[str] = None
+    nota_fiscal: Optional[str] = None
+    valor_compra: Optional[str] = None
+    custo_anual: Optional[str] = None
+    meses_depreciacao: Optional[int] = None
+    residuo: Optional[str] = None
+    data_garantia: Optional[str] = None
+    garantia_estendida: Optional[str] = None
+
+
+class OccurrencePayload(BaseModel):
+    host_ids: List[str] = Field(..., min_length=1)
+    tipo: str = "Informação"
+    titulo: str = Field(..., min_length=1, max_length=200)
+    descricao: str = ""
+    autor: str = "Administrador"
+
+
+class SoftwareMetaPayload(BaseModel):
+    classe: Optional[str] = None
+    classificacao: Optional[str] = None
+    nivel_uso: Optional[str] = None
+    pkey: Optional[str] = None
+    pid: Optional[str] = None
+    data_utilizacao: Optional[str] = None
+    licenciado: Optional[bool] = None
+
+
+@app.put("/api/hosts/{host_id}/asset")
+def api_update_host_asset(host_id: str, payload: AssetUpdatePayload):
+    updated = db.update_host_asset(host_id, payload.model_dump(exclude_unset=True))
+    if not updated:
+        raise HTTPException(status_code=404, detail="Host não encontrado.")
+    return {"ok": True, "host": updated}
+
+
+@app.get("/api/hosts/{host_id}/history")
+def api_host_history(host_id: str, limit: int = Query(default=100, ge=1, le=500)):
+    if not db.get_host(host_id):
+        raise HTTPException(status_code=404, detail="Host não encontrado.")
+    return {"history": db.get_host_history(host_id, limit=limit)}
+
+
+@app.get("/api/hosts/{host_id}/occurrences")
+def api_host_occurrences(host_id: str, limit: int = Query(default=100, ge=1, le=500)):
+    if not db.get_host(host_id):
+        raise HTTPException(status_code=404, detail="Host não encontrado.")
+    return {"occurrences": db.list_occurrences(host_id=host_id, limit=limit)}
+
+
+@app.get("/api/occurrences")
+def api_list_occurrences(limit: int = Query(default=200, ge=1, le=500)):
+    return {"occurrences": db.list_occurrences(limit=limit)}
+
+
+@app.post("/api/occurrences")
+def api_create_occurrences(payload: OccurrencePayload):
+    count = db.create_occurrences(
+        host_ids=payload.host_ids,
+        tipo=payload.tipo,
+        titulo=payload.titulo,
+        descricao=payload.descricao,
+        autor=payload.autor,
+    )
+    if count == 0:
+        raise HTTPException(status_code=400, detail="Nenhum host válido selecionado.")
+    return {"ok": True, "count": count}
+
+
+@app.get("/api/hosts/{host_id}/softwares")
+def api_host_softwares(host_id: str):
+    if not db.get_host(host_id):
+        raise HTTPException(status_code=404, detail="Host não encontrado.")
+    return {"softwares": db.get_host_software_enriched(host_id)}
+
+
+@app.patch("/api/hosts/{host_id}/softwares/{software_name:path}")
+def api_update_software_meta(host_id: str, software_name: str, payload: SoftwareMetaPayload):
+    ok = db.update_software_meta(host_id, software_name, payload.model_dump(exclude_unset=True))
+    if not ok:
+        raise HTTPException(status_code=404, detail="Software não encontrado para este host.")
+    return {"ok": True}
+
+
+@app.get("/api/hosts/{host_id}/performance")
+def api_host_performance(host_id: str, days: int = Query(default=90, ge=1, le=365)):
+    perf = db.get_host_performance(host_id, days=days)
+    if not perf:
+        raise HTTPException(status_code=404, detail="Host não encontrado.")
+    return perf
 
 
 @app.get("/api/tasks")

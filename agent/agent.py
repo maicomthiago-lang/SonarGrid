@@ -385,6 +385,149 @@ def collect_services(limit: int = 80) -> List[Dict[str, str]]:
     return services
 
 
+def collect_processes(limit: int = 60) -> List[Dict[str, Any]]:
+    procs: List[Dict[str, Any]] = []
+    if HAS_PSUTIL:
+        try:
+            for p in psutil.process_iter(["pid", "name", "username", "cpu_percent", "memory_info"]):
+                try:
+                    info = p.info
+                    mem_mb = round((info.get("memory_info").rss / (1024 * 1024)), 1) if info.get("memory_info") else 0.0
+                    procs.append({
+                        "pid": info.get("pid"),
+                        "name": info.get("name") or "",
+                        "user": info.get("username") or "",
+                        "cpu_pct": round(float(info.get("cpu_percent") or 0), 1),
+                        "ram_mb": mem_mb,
+                    })
+                except Exception:
+                    continue
+            procs.sort(key=lambda x: x["ram_mb"], reverse=True)
+            return procs[:limit]
+        except Exception:
+            pass
+
+    system = platform.system().lower()
+    if system == "linux":
+        try:
+            proc = subprocess.run(
+                ["ps", "-eo", "pid,user,pcpu,rss,comm", "--sort=-rss", "--no-headers"],
+                capture_output=True, text=True, timeout=8, errors="replace",
+            )
+            for line in (proc.stdout or "").splitlines()[:limit]:
+                parts = line.split(None, 4)
+                if len(parts) >= 5:
+                    procs.append({
+                        "pid": int(parts[0]),
+                        "user": parts[1],
+                        "cpu_pct": float(parts[2]),
+                        "ram_mb": round(float(parts[3]) / 1024.0, 1),
+                        "name": parts[4].strip(),
+                    })
+        except Exception:
+            pass
+    elif system == "windows":
+        ps = (
+            f"Get-Process | Sort-Object WorkingSet64 -Descending | Select-Object -First {limit} "
+            "@{n='pid';e={$_.Id}}, @{n='name';e={[string]$_.ProcessName}}, "
+            "@{n='ram_mb';e={[math]::Round($_.WorkingSet64/1MB,1)}}, "
+            "@{n='cpu_pct';e={[math]::Round([double]$_.CPU,1)}} | ConvertTo-Json -Compress"
+        )
+        data = _run_powershell_json(ps, timeout=15)
+        if isinstance(data, dict):
+            data = [data]
+        if isinstance(data, list):
+            for r in data:
+                if isinstance(r, dict) and r.get("name"):
+                    procs.append({
+                        "pid": r.get("pid"),
+                        "name": str(r.get("name")),
+                        "user": "",
+                        "cpu_pct": float(r.get("cpu_pct") or 0),
+                        "ram_mb": float(r.get("ram_mb") or 0),
+                    })
+    return procs
+
+
+def collect_dossier_extras() -> Dict[str, Any]:
+    system = platform.system().lower()
+    result: Dict[str, Any] = {
+        "device_class": "DESKTOP",
+        "motherboard": {
+            "manufacturer": "",
+            "model": "",
+            "version": "",
+            "serial": "",
+            "bios": "",
+            "bios_date": "",
+            "secure_boot": "",
+        },
+        "battery": "",
+        "gateway": "",
+        "antivirus": "",
+        "ram_slots": [],
+    }
+
+    if system == "linux":
+        mb = result["motherboard"]
+        mb["manufacturer"] = _read_text("/sys/class/dmi/id/board_vendor")
+        mb["model"] = _read_text("/sys/class/dmi/id/board_name")
+        mb["version"] = _read_text("/sys/class/dmi/id/board_version")
+        mb["serial"] = _read_text("/sys/class/dmi/id/board_serial")
+        mb["bios"] = _read_text("/sys/class/dmi/id/bios_version")
+        mb["bios_date"] = _read_text("/sys/class/dmi/id/bios_date")
+        chassis = _read_text("/sys/class/dmi/id/chassis_type")
+        if chassis in ("8", "9", "10", "11", "14", "30", "31", "32"):
+            result["device_class"] = "NOTEBOOK"
+        # Bateria
+        for bat_name in ("BAT0", "BAT1"):
+            cap = _read_text(f"/sys/class/power_supply/{bat_name}/capacity")
+            st = _read_text(f"/sys/class/power_supply/{bat_name}/status")
+            if cap:
+                result["battery"] = f"{st} ({cap}%)" if st else f"{cap}%"
+                result["device_class"] = "NOTEBOOK"
+                break
+        # Gateway padrão
+        try:
+            proc = subprocess.run(["ip", "route", "show", "default"], capture_output=True, text=True, timeout=5)
+            m = re.search(r"default via (\d+\.\d+\.\d+\.\d+)", proc.stdout or "")
+            if m:
+                result["gateway"] = m.group(1)
+        except Exception:
+            pass
+    elif system == "windows":
+        ps = (
+            "$bb=Get-CimInstance Win32_BaseBoard | Select-Object -First 1; "
+            "$bios=Get-CimInstance Win32_BIOS | Select-Object -First 1; "
+            "$bat=Get-CimInstance Win32_Battery | Select-Object -First 1; "
+            "$gw=(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1 -ExpandProperty NextHop); "
+            "$av=(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntivirusProduct -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty displayName); "
+            "$ram=@(Get-CimInstance Win32_PhysicalMemory | ForEach-Object { @{size_gb=[math]::Round($_.Capacity/1GB,0); speed=[int]$_.Speed; serial=[string]$_.SerialNumber; slot=[string]$_.DeviceLocator} }); "
+            "@{mb_m=[string]$bb.Manufacturer; mb_p=[string]$bb.Product; mb_v=[string]$bb.Version; mb_s=[string]$bb.SerialNumber; "
+            "bios=[string]$bios.SMBIOSBIOSVersion; bios_date=([string]$bios.ReleaseDate); "
+            "bat_pct=if($bat){[int]$bat.EstimatedChargeRemaining}else{-1}; "
+            "gw=[string]$gw; av=[string]$av; ram_slots=$ram} | ConvertTo-Json -Depth 4 -Compress"
+        )
+        data = _run_powershell_json(ps, timeout=20)
+        if isinstance(data, dict):
+            mb = result["motherboard"]
+            mb["manufacturer"] = str(data.get("mb_m") or "").strip()
+            mb["model"] = str(data.get("mb_p") or "").strip()
+            mb["version"] = str(data.get("mb_v") or "").strip()
+            mb["serial"] = str(data.get("mb_s") or "").strip()
+            mb["bios"] = str(data.get("bios") or "").strip()
+            mb["bios_date"] = str(data.get("bios_date") or "").strip()[:10]
+            if data.get("bat_pct") is not None and int(data.get("bat_pct")) >= 0:
+                result["battery"] = f"{data.get('bat_pct')}%"
+                result["device_class"] = "NOTEBOOK"
+            result["gateway"] = str(data.get("gw") or "").strip()
+            result["antivirus"] = str(data.get("av") or "").strip()
+            if isinstance(data.get("ram_slots"), list):
+                result["ram_slots"] = data["ram_slots"]
+
+    return result
+
+
 # --- Coleta leve de métricas ---
 
 def _linux_read_cpu_times() -> Tuple[int, int]:
@@ -543,12 +686,21 @@ class MetricsCollector:
         inventory_payload: Optional[Dict[str, Any]] = None
         if force_inventory or (now - self._last_inventory_ts) >= self._inventory_interval or not self._cached_identity:
             self._cached_identity = collect_system_identity()
+            dossier = collect_dossier_extras()
             inventory_payload = {
                 "collected_at": now,
+                "device_class": dossier.get("device_class", "DESKTOP"),
+                "motherboard": dossier.get("motherboard", {}),
+                "battery": dossier.get("battery", ""),
+                "gateway": dossier.get("gateway", ""),
+                "antivirus": dossier.get("antivirus", ""),
+                "ram_slots": dossier.get("ram_slots", []),
+                "boot_time": now - uptime_seconds if uptime_seconds > 0 else 0,
                 "disks": collect_disks_inventory(),
                 "interfaces": collect_network_interfaces(),
                 "installed_software": collect_installed_software(limit=300),
                 "running_services": collect_services(limit=80),
+                "processes": collect_processes(limit=60),
             }
             self._last_inventory_ts = now
 

@@ -3,8 +3,8 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>SonarGrid — Monitoramento e Automação de Rede Local</title>
-  <meta name="description" content="Subsistema central estilo Zabbix para descoberta de rede local, monitoramento de hosts e execução/instalação remota via agente.">
+  <title>SonarGrid — Inventário de Ativos e Monitoramento de Rede</title>
+  <meta name="description" content="Plataforma SaaS de inventário de computadores, softwares, performance, dossiê técnico e descoberta de rede.">
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2310b981' stroke-width='2.2'%3E%3Crect x='2' y='3' width='20' height='14' rx='2'/%3E%3Cpath d='M8 21h8M12 17v4'/%3E%3Cpolyline points='6 10 9 10 11 7 13 13 15 10 18 10'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="styles.css">
 </head>
@@ -21,7 +21,7 @@
         </div>
         <div>
           <span class="brand-name">SonarGrid</span>
-          <span class="brand-sub">Monitor de Rede Local</span>
+          <span class="brand-sub">Inventário &amp; Ativos de TI</span>
         </div>
       </div>
 
@@ -32,7 +32,7 @@
         </button>
         <button class="nav-btn" data-view="hosts" id="nav-hosts">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="6" rx="1"></rect><rect x="2" y="14" width="20" height="6" rx="1"></rect><line x1="6" y1="7" x2="6.01" y2="7"></line><line x1="6" y1="17" x2="6.01" y2="17"></line></svg>
-          Hosts
+          Computadores
         </button>
         <button class="nav-btn" data-view="discovery" id="nav-discovery">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"></circle><path d="M12 3a14 14 0 0 1 0 18M3 12h18"></path></svg>
@@ -61,7 +61,7 @@
       <header class="topbar">
         <div class="page-title">
           <h1 id="page-heading">Visão Geral</h1>
-          <p id="page-subtitle">Status consolidado dos hosts monitorados, descoberta e tarefas remotas.</p>
+          <p id="page-subtitle">Inventário consolidado dos ativos monitorados e descoberta de rede.</p>
         </div>
         <div class="topbar-actions">
           <button class="btn" id="btn-refresh">Atualizar</button>
@@ -122,7 +122,7 @@
 
         <div class="panel">
           <div class="panel-header">
-            <h2 class="panel-title">Hosts Recentes</h2>
+            <h2 class="panel-title">Computadores Recentes</h2>
             <button class="btn btn-sm" data-goto="hosts">Ver todos</button>
           </div>
           <div class="table-wrap">
@@ -131,7 +131,8 @@
                 <tr>
                   <th>Host</th>
                   <th>IP / SO</th>
-                  <th>Status</th>
+                  <th>Situação</th>
+                  <th>Performance</th>
                   <th>CPU</th>
                   <th>RAM</th>
                   <th>Disco</th>
@@ -139,51 +140,123 @@
                 </tr>
               </thead>
               <tbody id="overview-hosts-tbody">
-                <tr><td colspan="7" class="empty-state">Nenhum host registrado ainda. Vá em "Agente (Alunos)" para instalar nas máquinas.</td></tr>
+                <tr><td colspan="8" class="empty-state">Nenhum computador registrado ainda. Vá em "Agente (MSI)" para instalar nas máquinas.</td></tr>
               </tbody>
             </table>
           </div>
         </div>
       </section>
 
-      <!-- VIEW: HOSTS -->
+      <!-- VIEW: COMPUTADORES (conforme Print 1) -->
       <section class="view" id="view-hosts">
-        <div class="panel">
-          <div class="panel-header">
-            <div class="toolbar">
-              <input type="search" class="input" id="hosts-search" placeholder="Buscar por nome, IP, grupo ou SO..." style="width: 260px;">
-              <select class="select" id="hosts-status-filter" style="width: 150px;">
-                <option value="all">Todos os status</option>
-                <option value="online">Online</option>
-                <option value="offline">Offline</option>
-              </select>
-            </div>
-            <div class="toolbar">
-              <span id="selected-count-label" class="badge badge-muted">0 selecionados</span>
-              <button class="btn btn-primary btn-sm" id="btn-deploy-selected" disabled>Enviar Tarefa aos Selecionados</button>
-            </div>
+        <div class="itam-toolbar">
+          <button class="btn" id="btn-comp-reload">Recarregar</button>
+          <button class="btn" id="btn-comp-xls">Planilha (XLS)</button>
+          <button class="btn" id="btn-comp-csv">CSV</button>
+          <button class="btn" id="btn-comp-print">Relatórios / Imprimir</button>
+          <button class="btn btn-primary" id="btn-comp-batch-occ" disabled>Ocorrências em lote</button>
+          <button class="btn btn-primary btn-sm" id="btn-deploy-selected" disabled style="margin-left:auto;">Enviar Tarefa aos Selecionados</button>
+          <span id="selected-count-label" class="badge badge-muted">0 selecionados</span>
+        </div>
+
+        <div class="situacao-bar">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label for="filter-local" style="font-weight:600;color:var(--text-primary);">Local:</label>
+            <select class="select" id="filter-local" style="width:200px;padding:5px 9px;">
+              <option value="all">&lt;Todos&gt;</option>
+            </select>
           </div>
+          <div id="situacao-filters" style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;"></div>
+        </div>
+
+        <div class="panel">
           <div class="table-wrap">
-            <table>
+            <table id="computers-table">
               <thead>
                 <tr>
-                  <th style="width:36px;"><input type="checkbox" id="hosts-select-all" aria-label="Selecionar todos"></th>
-                  <th>Host / Grupo</th>
-                  <th>IP / MAC</th>
-                  <th>Sistema</th>
+                  <th style="width:34px;"><input type="checkbox" id="hosts-select-all" aria-label="Selecionar todos"></th>
+                  <th>Situação</th>
+                  <th>Nome</th>
+                  <th>Classe</th>
+                  <th>Performance relativa</th>
+                  <th>Último inventário</th>
+                  <th>Local</th>
+                  <th>Departamento</th>
+                  <th>Pessoa</th>
+                  <th>Logon</th>
+                  <th>Responsável</th>
+                  <th>Local Físico</th>
                   <th>Status</th>
+                  <th>Fabricante</th>
+                  <th>Modelo</th>
+                  <th>Série</th>
                   <th>CPU</th>
-                  <th>RAM</th>
-                  <th>Disco</th>
-                  <th>Último Contato</th>
                   <th>Ações</th>
+                </tr>
+                <tr class="col-filter-row" id="comp-col-filters">
+                  <th></th>
+                  <th><input class="col-filter-input" data-col="situacao" placeholder="Filtrar"></th>
+                  <th><input class="col-filter-input" data-col="nome" placeholder="Nome"></th>
+                  <th><input class="col-filter-input" data-col="classe" placeholder="Classe"></th>
+                  <th><input class="col-filter-input" data-col="performance_label" placeholder="Perf."></th>
+                  <th><input class="col-filter-input" data-col="ultimo_inventario" placeholder="Data"></th>
+                  <th><input class="col-filter-input" data-col="local_nome" placeholder="Local"></th>
+                  <th><input class="col-filter-input" data-col="departamento" placeholder="Depto"></th>
+                  <th><input class="col-filter-input" data-col="pessoa" placeholder="Pessoa"></th>
+                  <th><input class="col-filter-input" data-col="logged_user" placeholder="Logon"></th>
+                  <th><input class="col-filter-input" data-col="responsavel" placeholder="Resp."></th>
+                  <th><input class="col-filter-input" data-col="local_fisico" placeholder="Cidade"></th>
+                  <th><input class="col-filter-input" data-col="status" placeholder="on/off"></th>
+                  <th><input class="col-filter-input" data-col="manufacturer" placeholder="Fabr."></th>
+                  <th><input class="col-filter-input" data-col="model" placeholder="Modelo"></th>
+                  <th><input class="col-filter-input" data-col="serial_number" placeholder="Série"></th>
+                  <th><input class="col-filter-input" data-col="cpu_model" placeholder="CPU"></th>
+                  <th></th>
                 </tr>
               </thead>
               <tbody id="hosts-tbody">
-                <tr><td colspan="10" class="empty-state">Nenhum host encontrado.</td></tr>
+                <tr><td colspan="18" class="empty-state">Nenhum computador encontrado.</td></tr>
               </tbody>
             </table>
           </div>
+          <div class="pagination-bar">
+            <div style="display:flex;align-items:center;gap:8px;">
+              <button class="btn btn-sm" id="btn-comp-copy">Copiar</button>
+              <label for="comp-page-size">Exibir</label>
+              <select class="select" id="comp-page-size" style="width:74px;padding:4px 6px;">
+                <option value="10">10</option>
+                <option value="25" selected>25</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+              <span id="comp-total-label"></span>
+            </div>
+            <div class="page-buttons" id="comp-pagination"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: COMPUTADOR - EDIÇÃO (6 Abas conforme Prints 2, 3, 4 e 5) -->
+      <section class="view" id="view-asset">
+        <div class="itam-toolbar no-print">
+          <button class="btn" id="btn-asset-back">&larr; Voltar</button>
+          <button class="btn btn-primary" id="btn-asset-save">Salvar Alterações</button>
+          <button class="btn" id="btn-asset-history">Histórico</button>
+          <button class="btn" id="btn-asset-print">Imprimir</button>
+          <span id="asset-header-badge" class="badge badge-online" style="margin-left:auto;"></span>
+        </div>
+
+        <div class="asset-tabs no-print" role="tablist">
+          <button class="asset-tab-btn active" data-asset-tab="principal">Principal</button>
+          <button class="asset-tab-btn" data-asset-tab="ocorrencias">Ocorrências</button>
+          <button class="asset-tab-btn" data-asset-tab="softwares">Softwares</button>
+          <button class="asset-tab-btn" data-asset-tab="processos">Processos</button>
+          <button class="asset-tab-btn" data-asset-tab="performance">Performance</button>
+          <button class="asset-tab-btn" data-asset-tab="dossie">Dossiê</button>
+        </div>
+
+        <div id="asset-tab-content">
+          <div class="empty-state">Selecione um computador para visualizar.</div>
         </div>
       </section>
 
@@ -211,7 +284,7 @@
               </div>
             </div>
             <div id="discovery-meta" style="font-size:12px;color:var(--text-muted);">
-              A varredura utiliza ping ICMP, leitura da tabela ARP e DNS reverso para encontrar máquinas ativas na rede.
+              A varredura utiliza ping ICMP, leitura da tabela ARP e DNS reverso (ou recebe dados dos agentes LAN no modo SaaS).
             </div>
           </div>
         </div>
@@ -230,18 +303,19 @@
                   <th>MAC Address</th>
                   <th>Latência</th>
                   <th>Portas Abertas</th>
+                  <th>Origem</th>
                   <th>Agente SonarGrid</th>
                 </tr>
               </thead>
               <tbody id="discovery-tbody">
-                <tr><td colspan="6" class="empty-state">Nenhuma varredura executada ainda.</td></tr>
+                <tr><td colspan="7" class="empty-state">Nenhuma varredura executada ainda.</td></tr>
               </tbody>
             </table>
           </div>
         </div>
       </section>
 
-      <!-- VIEW: TAREFAS & DEPLOY -->
+      <!-- VIEW: TAREFAS & DEPLOY (oculta no modo inventário) -->
       <section class="view" id="view-tasks">
         <div class="panel">
           <div class="panel-header">
@@ -252,44 +326,37 @@
               <label>Receitas rápidas (Templates)</label>
               <div class="templates-row" id="task-templates"></div>
             </div>
-
             <form id="task-form">
               <div class="form-grid">
                 <div class="field">
                   <label for="task-title">Título da Tarefa</label>
-                  <input type="text" class="input" id="task-title" placeholder="Ex: Atualizar pacotes e instalar Git" required>
+                  <input type="text" class="input" id="task-title" required>
                 </div>
                 <div class="field">
-                  <label for="task-shell">Shell de Execução</label>
+                  <label for="task-shell">Shell</label>
                   <select class="select" id="task-shell">
-                    <option value="auto">Automático (Bash no Linux / PowerShell no Windows)</option>
+                    <option value="auto">Automático</option>
                     <option value="bash">Bash (Linux)</option>
-                    <option value="sh">POSIX sh (Linux)</option>
                     <option value="powershell">PowerShell (Windows)</option>
                     <option value="cmd">CMD (Windows)</option>
                   </select>
                 </div>
                 <div class="field">
-                  <label for="task-timeout">Timeout (segundos)</label>
+                  <label for="task-timeout">Timeout (s)</label>
                   <input type="number" class="input" id="task-timeout" min="5" max="1800" value="120">
                 </div>
               </div>
-
               <div class="field" style="margin-bottom:14px;">
                 <label for="task-command">Comando / Script</label>
-                <textarea class="textarea" id="task-command" placeholder="Digite o comando ou script a ser executado nos hosts selecionados..." required></textarea>
+                <textarea class="textarea" id="task-command" required></textarea>
               </div>
-
               <div class="field" style="margin-bottom:16px;">
                 <label>Hosts Alvo</label>
-                <div class="host-checklist" id="task-hosts-checklist">
-                  <span style="color:var(--text-muted);font-size:12.5px;">Nenhum host cadastrado ainda.</span>
-                </div>
+                <div class="host-checklist" id="task-hosts-checklist"></div>
               </div>
-
               <div style="display:flex;justify-content:flex-end;gap:10px;">
                 <button type="button" class="btn" id="btn-select-all-online">Selecionar Online</button>
-                <button type="submit" class="btn btn-primary" id="btn-submit-task">Enviar Tarefa</button>
+                <button type="submit" class="btn btn-primary">Enviar Tarefa</button>
               </div>
             </form>
           </div>
@@ -303,25 +370,15 @@
           <div class="table-wrap">
             <table>
               <thead>
-                <tr>
-                  <th>Tarefa</th>
-                  <th>Host</th>
-                  <th>Shell</th>
-                  <th>Status</th>
-                  <th>Código</th>
-                  <th>Criada em</th>
-                  <th>Saída</th>
-                </tr>
+                <tr><th>Tarefa</th><th>Host</th><th>Shell</th><th>Status</th><th>Código</th><th>Criada em</th><th>Saída</th></tr>
               </thead>
-              <tbody id="tasks-tbody">
-                <tr><td colspan="7" class="empty-state">Nenhuma tarefa enviada ainda.</td></tr>
-              </tbody>
+              <tbody id="tasks-tbody"></tbody>
             </table>
           </div>
         </div>
       </section>
 
-      <!-- VIEW: AGENTE (INSTALAÇÃO / MSI) -->
+      <!-- VIEW: AGENTE (MSI / INSTALAÇÃO) -->
       <section class="view" id="view-agent">
         <div class="panel">
           <div class="panel-header">
@@ -339,8 +396,8 @@
                 <input type="text" class="input mono" id="setting-agent-token" readonly>
               </div>
               <div class="field">
-                <label for="setting-group-name">Grupo / Organização / Sala</label>
-                <input type="text" class="input" id="setting-group-name" value="Geral">
+                <label for="setting-group-name">Local / Organização Padrão</label>
+                <input type="text" class="input" id="setting-group-name" value="Matriz">
               </div>
             </div>
             <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin:6px 0 14px;font-size:13px;color:var(--text-secondary);">
@@ -357,7 +414,7 @@
         </div>
 
         <div class="panel">
-          <div class="panel-header">
+          <div class="panel-header" style="flex-wrap:nowrap;">
             <h2 class="panel-title">Instalação Silenciosa Windows via MSI (sem precisar de Python)</h2>
             <button class="btn btn-sm" data-copy-target="cmd-msi">Copiar</button>
           </div>
@@ -394,20 +451,55 @@
     </main>
   </div>
 
-  <!-- MODAL: DETALHES DO HOST -->
-  <div class="modal-backdrop" id="host-modal">
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="host-modal-title">
+  <!-- MODAL: OCORRÊNCIAS EM LOTE -->
+  <div class="modal-backdrop" id="occ-modal">
+    <div class="modal" role="dialog" aria-modal="true" style="width:min(540px,100%);">
       <div class="modal-header">
-        <h2 id="host-modal-title">Detalhes do Host</h2>
-        <button class="btn btn-sm" id="btn-close-host-modal">Fechar</button>
+        <h2 id="occ-modal-title">Registrar Ocorrência em Lote</h2>
+        <button class="btn btn-sm" id="btn-close-occ-modal">Fechar</button>
       </div>
-      <div class="modal-body" id="host-modal-body"></div>
+      <div class="modal-body">
+        <form id="occ-batch-form">
+          <div class="field" style="margin-bottom:10px;">
+            <label for="occ-tipo">Tipo</label>
+            <select class="select" id="occ-tipo">
+              <option>Informação</option>
+              <option>Manutenção</option>
+              <option>Troca de equipamento</option>
+              <option>Incidente</option>
+              <option>Auditoria</option>
+            </select>
+          </div>
+          <div class="field" style="margin-bottom:10px;">
+            <label for="occ-titulo">Título</label>
+            <input class="input" id="occ-titulo" placeholder="Ex: Troca de pasta térmica / Revisão preventiva" required>
+          </div>
+          <div class="field" style="margin-bottom:14px;">
+            <label for="occ-descricao">Descrição</label>
+            <textarea class="textarea" id="occ-descricao" style="min-height:80px;font-family:inherit;"></textarea>
+          </div>
+          <div style="display:flex;justify-content:flex-end;gap:8px;">
+            <button type="submit" class="btn btn-primary">Registrar</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- MODAL: HISTÓRICO DE ALTERAÇÕES -->
+  <div class="modal-backdrop" id="history-modal">
+    <div class="modal" role="dialog" aria-modal="true">
+      <div class="modal-header">
+        <h2>Histórico de Alterações</h2>
+        <button class="btn btn-sm" id="btn-close-history-modal">Fechar</button>
+      </div>
+      <div class="modal-body" id="history-modal-body"></div>
     </div>
   </div>
 
   <!-- MODAL: SAÍDA DA TAREFA -->
   <div class="modal-backdrop" id="task-modal">
-    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="task-modal-title">
+    <div class="modal" role="dialog" aria-modal="true">
       <div class="modal-header">
         <h2 id="task-modal-title">Resultado da Execução</h2>
         <button class="btn btn-sm" id="btn-close-task-modal">Fechar</button>
