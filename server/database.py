@@ -13,7 +13,16 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-DB_PATH = Path(os.environ.get("SONARGRID_DB_PATH", Path(__file__).parent / "sonargrid.db"))
+def _default_db_path() -> Path:
+    env_path = os.environ.get("SONARGRID_DB_PATH")
+    if env_path:
+        return Path(env_path)
+    if os.environ.get("VERCEL"):
+        return Path("/tmp/sonargrid.db")
+    return Path(__file__).parent / "sonargrid.db"
+
+
+DB_PATH = _default_db_path()
 HOST_OFFLINE_THRESHOLD_SECONDS = int(os.environ.get("SONARGRID_OFFLINE_SECONDS", "90"))
 
 
