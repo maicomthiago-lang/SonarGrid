@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Instalador do LabWatch Agent para Windows (Tarefa Agendada na inicialização).
+  Instalador do SonarGrid Agent para Windows (Tarefa Agendada na inicialização).
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\install_windows.ps1 -ServerUrl "http://192.168.1.10:8000" -Token "lw_xxx" -Group "Lab-01"
 #>
@@ -13,9 +13,9 @@ param(
 
 $ErrorActionPreference = "Stop"
 $ServerUrl = $ServerUrl.TrimEnd("/")
-$InstallDir = "C:\ProgramData\LabWatchAgent"
+$InstallDir = "C:\ProgramData\SonarGridAgent"
 $AgentPath = Join-Path $InstallDir "agent.py"
-$TaskName = "LabWatchAgent"
+$TaskName = "SonarGridAgent"
 
 Write-Host "[1/4] Verificando Python..." -ForegroundColor Cyan
 $PythonCmd = Get-Command python -ErrorAction SilentlyContinue
@@ -48,4 +48,4 @@ Register-ScheduledTask -TaskName $TaskName -Action $Action -Trigger $Trigger -Se
 Write-Host "[4/4] Iniciando agente..." -ForegroundColor Cyan
 Start-ScheduledTask -TaskName $TaskName
 
-Write-Host "LabWatch Agent instalado e iniciado com sucesso!" -ForegroundColor Green
+Write-Host "SonarGrid Agent instalado e iniciado com sucesso!" -ForegroundColor Green

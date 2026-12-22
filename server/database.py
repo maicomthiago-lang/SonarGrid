@@ -1,5 +1,5 @@
 """
-Camada de persistência SQLite para o LabWatch.
+Camada de persistência SQLite para o SonarGrid.
 Armazena hosts monitorados, histórico de métricas, tarefas remotas,
 resultados de descoberta de rede e configurações (incluindo token do agente).
 """
@@ -13,8 +13,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-DB_PATH = Path(os.environ.get("LABWATCH_DB_PATH", Path(__file__).parent / "labwatch.db"))
-HOST_OFFLINE_THRESHOLD_SECONDS = int(os.environ.get("LABWATCH_OFFLINE_SECONDS", "90"))
+DB_PATH = Path(os.environ.get("SONARGRID_DB_PATH", Path(__file__).parent / "sonargrid.db"))
+HOST_OFFLINE_THRESHOLD_SECONDS = int(os.environ.get("SONARGRID_OFFLINE_SECONDS", "90"))
 
 
 def init_db() -> None:
@@ -123,7 +123,7 @@ def init_db() -> None:
         # Garante existência de um token de agente padrão
         row = conn.execute("SELECT value FROM settings WHERE key = 'agent_token'").fetchone()
         if not row:
-            env_token = os.environ.get("LABWATCH_AGENT_TOKEN", "").strip()
+            env_token = os.environ.get("SONARGRID_AGENT_TOKEN", "").strip()
             token = env_token if env_token else f"lw_{secrets.token_hex(16)}"
             conn.execute(
                 "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)",

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Instalador do LabWatch Agent para Linux (systemd)
+# Instalador do SonarGrid Agent para Linux (systemd)
 # Uso: curl -sSL http://IP_DO_SERVIDOR:8000/download/install_linux.sh | sudo bash -s -- http://IP_DO_SERVIDOR:8000 SEU_TOKEN [GRUPO]
 
 SERVER_URL="${1:-}"
 AGENT_TOKEN="${2:-}"
 GROUP_NAME="${3:-Laboratório}"
-INSTALL_DIR="/opt/labwatch-agent"
-SERVICE_NAME="labwatch-agent"
+INSTALL_DIR="/opt/sonargrid-agent"
+SERVICE_NAME="sonargrid-agent"
 
 if [[ -z "$SERVER_URL" || -z "$AGENT_TOKEN" ]]; then
   echo "Uso: sudo bash install_linux.sh <SERVER_URL> <AGENT_TOKEN> [GRUPO]"
@@ -37,7 +37,7 @@ fi
 echo "[3/4] Configurando serviço systemd (${SERVICE_NAME})..."
 cat >/etc/systemd/system/${SERVICE_NAME}.service <<EOF
 [Unit]
-Description=LabWatch Student Monitoring Agent
+Description=SonarGrid Student Monitoring Agent
 After=network-online.target
 Wants=network-online.target
 
@@ -56,5 +56,5 @@ systemctl daemon-reload
 systemctl enable "${SERVICE_NAME}"
 systemctl restart "${SERVICE_NAME}"
 
-echo "LabWatch Agent instalado e em execução! Status:"
+echo "SonarGrid Agent instalado e em execução! Status:"
 systemctl --no-pager status "${SERVICE_NAME}" | head -n 12

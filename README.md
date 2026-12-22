@@ -1,4 +1,4 @@
-# LabWatch — Monitoramento e Automação de Rede Local
+# SonarGrid — Monitoramento e Automação de Rede Local
 
 Subsistema inspirado no Zabbix, projetado para redes locais e laboratórios de alunos (Linux e Windows).
 
@@ -17,7 +17,7 @@ Subsistema inspirado no Zabbix, projetado para redes locais e laboratórios de a
 ## Como iniciar o Servidor Central
 
 ```bash
-cd labwatch
+cd sonargrid
 chmod +x run_server.sh
 ./run_server.sh
 ```
@@ -25,7 +25,7 @@ chmod +x run_server.sh
 Ou manualmente:
 
 ```bash
-cd labwatch/server
+cd sonargrid/server
 pip install -r requirements.txt
 python3 -m uvicorn main:app --host 0.0.0.0 --port 8000
 ```

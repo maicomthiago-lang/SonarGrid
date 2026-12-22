@@ -1,5 +1,5 @@
 """
-LabWatch - Servidor Central de Monitoramento e Automação de Rede Local.
+SonarGrid - Servidor Central de Monitoramento e Automação de Rede Local.
 Inspirado no Zabbix, com foco em laboratórios/redes locais de alunos.
 """
 
@@ -22,7 +22,7 @@ BASE_DIR = Path(__file__).parent
 STATIC_DIR = BASE_DIR / "static"
 AGENT_DIR = BASE_DIR.parent / "agent"
 
-app = FastAPI(title="LabWatch API", version="1.0.0")
+app = FastAPI(title="SonarGrid API", version="1.0.0")
 
 app.add_middleware(
     CORSMiddleware,

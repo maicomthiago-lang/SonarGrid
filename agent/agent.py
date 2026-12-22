@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-LabWatch Student Agent (Linux & Windows)
+SonarGrid Student Agent (Linux & Windows)
 Coleta métricas de hardware/SO/rede da máquina, envia ao dashboard central
 e executa tarefas remotas (Bash / PowerShell / CMD) com retorno de saída.
 
@@ -299,7 +299,7 @@ def http_json(method: str, url: str, token: str, body: Optional[Dict[str, Any]] 
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {
         "Content-Type": "application/json",
-        "User-Agent": f"LabWatchAgent/{AGENT_VERSION}",
+        "User-Agent": f"SonarGridAgent/{AGENT_VERSION}",
     }
     if token:
         headers["X-Agent-Token"] = token
@@ -369,28 +369,28 @@ def run_cycle(server_url: str, token: str, host_id: str, group_name: str, collec
     tasks: List[Dict[str, Any]] = res.get("tasks") or []
     for task in tasks:
         task_id = task["id"]
-        print(f"[LabWatch] Executando tarefa {task_id}: {task.get('title', '')}", flush=True)
+        print(f"[SonarGrid] Executando tarefa {task_id}: {task.get('title', '')}", flush=True)
         outcome = execute_task(task)
         result_url = f"{server_url}/api/agent/tasks/{task_id}/result"
         http_json("POST", result_url, token, body=outcome, timeout=30)
-        print(f"[LabWatch] Tarefa {task_id} concluída com status={outcome['status']} code={outcome['exit_code']}", flush=True)
+        print(f"[SonarGrid] Tarefa {task_id} concluída com status={outcome['status']} code={outcome['exit_code']}", flush=True)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="LabWatch Student Agent")
-    parser.add_argument("--server", default=os.environ.get("LABWATCH_SERVER", "http://127.0.0.1:8000"), help="URL do servidor central")
-    parser.add_argument("--token", default=os.environ.get("LABWATCH_TOKEN", ""), help="Token de autenticação do agente")
-    parser.add_argument("--interval", type=int, default=int(os.environ.get("LABWATCH_INTERVAL", "10")), help="Intervalo de envio em segundos")
-    parser.add_argument("--group", default=os.environ.get("LABWATCH_GROUP", "Laboratório"), help="Grupo/sala desta máquina")
+    parser = argparse.ArgumentParser(description="SonarGrid Student Agent")
+    parser.add_argument("--server", default=os.environ.get("SONARGRID_SERVER", "http://127.0.0.1:8000"), help="URL do servidor central")
+    parser.add_argument("--token", default=os.environ.get("SONARGRID_TOKEN", ""), help="Token de autenticação do agente")
+    parser.add_argument("--interval", type=int, default=int(os.environ.get("SONARGRID_INTERVAL", "10")), help="Intervalo de envio em segundos")
+    parser.add_argument("--group", default=os.environ.get("SONARGRID_GROUP", "Laboratório"), help="Grupo/sala desta máquina")
     parser.add_argument("--once", action="store_true", help="Executa apenas um ciclo de envio e sai")
     args = parser.parse_args()
 
     server_url = args.server.rstrip("/")
-    state_dir = Path.home() / ".labwatch"
+    state_dir = Path.home() / ".sonargrid"
     host_id = get_host_id(state_dir)
     collector = MetricsCollector()
 
-    print(f"[LabWatch Agent v{AGENT_VERSION}] host_id={host_id} server={server_url} psutil={HAS_PSUTIL}", flush=True)
+    print(f"[SonarGrid Agent v{AGENT_VERSION}] host_id={host_id} server={server_url} psutil={HAS_PSUTIL}", flush=True)
 
     if args.once:
         run_cycle(server_url, args.token, host_id, args.group, collector)
@@ -400,9 +400,9 @@ def main() -> None:
         try:
             run_cycle(server_url, args.token, host_id, args.group, collector)
         except urllib.error.HTTPError as e:
-            print(f"[LabWatch] Erro HTTP {e.code}: {e.reason}", file=sys.stderr, flush=True)
+            print(f"[SonarGrid] Erro HTTP {e.code}: {e.reason}", file=sys.stderr, flush=True)
         except Exception as e:
-            print(f"[LabWatch] Falha na comunicação: {e}", file=sys.stderr, flush=True)
+            print(f"[SonarGrid] Falha na comunicação: {e}", file=sys.stderr, flush=True)
         time.sleep(max(3, args.interval))
 
 
