@@ -50,6 +50,9 @@ $WixObj = Join-Path $BuildDir "SonarGridAgent.wixobj"
 $MsiOut = Join-Path $DistDir "SonarGridAgent.msi"
 
 & $Candle.Source -nologo -arch x64 -dDistDir="$DistDir" -dSourceDir="$ScriptDir" -ext WixUtilExtension -out $WixObj $WxsFile
+if ($LASTEXITCODE -ne 0) { throw "candle.exe falhou com codigo $LASTEXITCODE" }
+
 & $Light.Source -nologo -ext WixUIExtension -ext WixUtilExtension -out $MsiOut $WixObj
+if ($LASTEXITCODE -ne 0) { throw "light.exe falhou com codigo $LASTEXITCODE" }
 
 Write-Host "MSI gerado com sucesso em: $MsiOut" -ForegroundColor Green

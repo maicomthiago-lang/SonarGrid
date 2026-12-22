@@ -20,7 +20,7 @@
 
     <!-- Propriedades configuraveis na linha de comando (msiexec /qn SERVER_URL=... AGENT_TOKEN=...) -->
     <Property Id="SERVER_URL" Value="https://seu-servidor.sonargrid.app" Secure="yes" />
-    <Property Id="AGENT_TOKEN" Value="" Secure="yes" />
+    <Property Id="AGENT_TOKEN" Secure="yes" />
     <Property Id="GROUP_NAME" Value="Geral" Secure="yes" />
     <Property Id="SCAN_LOCAL" Value="false" Secure="yes" />
     <Property Id="INTERVAL_SECONDS" Value="30" Secure="yes" />
