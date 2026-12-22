@@ -1,5 +1,6 @@
 const state = {
   currentView: "overview",
+  config: { mode: "inventory", enable_remote_tasks: false },
   hosts: [],
   overview: null,
   tasks: [],
@@ -11,11 +12,11 @@ const state = {
 };
 
 const VIEW_META = {
-  overview: ["Visão Geral", "Status consolidado dos hosts monitorados, descoberta e tarefas remotas."],
-  hosts: ["Hosts Monitorados", "Gerencie as máquinas com agente instalado, verifique recursos e envie comandos em lote."],
-  discovery: ["Descoberta de Rede", "Localize automaticamente máquinas ativas na rede local (ICMP, ARP e portas TCP)."],
+  overview: ["Visão Geral", "Inventário consolidado dos hosts monitorados e descoberta de rede."],
+  hosts: ["Hosts & Inventário", "Hardware, sistema operacional, rede e softwares coletados pelos agentes."],
+  discovery: ["Descoberta de Rede", "Localize dispositivos ativos na rede local (varredura do servidor ou enviada pelo agente)."],
   tasks: ["Tarefas & Deploy", "Execute scripts, atualizações e instalações de subsistemas remotamente nos hosts."],
-  agent: ["Agente (Alunos)", "Configure e instale o agente leve nas máquinas Linux ou Windows do laboratório."],
+  agent: ["Agente (MSI / Instalação)", "Baixe o instalador Windows .msi ou instale o agente nas máquinas da rede."],
 };
 
 // -------------------------
@@ -394,13 +395,21 @@ function renderAgentCommands() {
   const urlEl = document.getElementById("setting-server-url");
   const tokenEl = document.getElementById("setting-agent-token");
   const groupEl = document.getElementById("setting-group-name");
+  const scanEl = document.getElementById("setting-scan-local");
 
   const serverUrl = (urlEl.value || state.settings?.server_url || window.location.origin).replace(/\/+$/, "");
   const token = state.settings?.agent_token || "";
-  const group = (groupEl.value || "Laboratório-01").trim();
+  const group = (groupEl.value || "Geral").trim();
+  const scanLocal = scanEl && scanEl.checked ? "true" : "false";
 
   if (!urlEl.value && state.settings?.server_url) urlEl.value = state.settings.server_url;
   tokenEl.value = token;
+
+  const msiEl = document.getElementById("cmd-msi");
+  if (msiEl) {
+    msiEl.textContent =
+      `msiexec /i SonarGridAgent.msi /qn SERVER_URL="${serverUrl}" AGENT_TOKEN="${token}" GROUP_NAME="${group}" SCAN_LOCAL="${scanLocal}"`;
+  }
 
   document.getElementById("cmd-linux").textContent =
     `curl -sSL ${serverUrl}/download/install_linux.sh | sudo bash -s -- "${serverUrl}" "${token}" "${group}"`;
@@ -457,45 +466,42 @@ async function openHostModal(hostId) {
     const cpuSeries = metrics.map((m) => m.cpu_pct);
     const ramSeries = metrics.map((m) => m.ram_pct);
     const diskSeries = metrics.map((m) => m.disk_pct);
+    const inv = host.inventory || {};
+    const disks = inv.disks || [];
+    const ifaces = inv.interfaces || [];
+    const softwares = inv.installed_software || [];
+    const services = inv.running_services || [];
 
-    body.innerHTML = `
-      <div class="charts-grid">
-        <div class="chart-card">
-          <div class="chart-title"><span>CPU</span><strong>${host.last_cpu_pct.toFixed(1)}%</strong></div>
-          ${buildSparklineSvg(cpuSeries, "#38bdf8")}
-        </div>
-        <div class="chart-card">
-          <div class="chart-title"><span>Memória RAM</span><strong>${host.last_ram_pct.toFixed(1)}%</strong></div>
-          ${buildSparklineSvg(ramSeries, "#10b981")}
-        </div>
-        <div class="chart-card">
-          <div class="chart-title"><span>Disco</span><strong>${host.last_disk_pct.toFixed(1)}%</strong></div>
-          ${buildSparklineSvg(diskSeries, "#f59e0b")}
-        </div>
-      </div>
+    const disksHtml = disks.length
+      ? `<div class="table-wrap"><table><thead><tr><th>Dispositivo</th><th>Ponto</th><th>FS</th><th>Usado / Total</th><th>Uso</th></tr></thead><tbody>${disks
+          .map(
+            (d) =>
+              `<tr><td class="mono">${esc(d.device)}</td><td class="mono">${esc(d.mountpoint)}</td><td>${esc(d.fstype || "-")}</td><td>${Number(d.used_gb || 0).toFixed(1)} / ${Number(d.total_gb || 0).toFixed(1)} GB</td><td>${metricBarHtml(d.percent)}</td></tr>`
+          )
+          .join("")}</tbody></table></div>`
+      : `<div class="empty-state">Sem detalhes de partições.</div>`;
 
-      <div class="info-grid">
-        <div class="info-box"><span>Status</span><strong>${host.status.toUpperCase()} (${formatAge(host.seconds_since_seen)})</strong></div>
-        <div class="info-box"><span>Sistema</span><strong>${esc(host.os_name)} ${esc(host.os_version)} (${esc(host.arch)})</strong></div>
-        <div class="info-box"><span>CPU</span><strong>${esc(host.cpu_model || "-")} (${host.cpu_cores} cores)</strong></div>
-        <div class="info-box"><span>RAM Total</span><strong>${(host.ram_total_mb / 1024).toFixed(2)} GB</strong></div>
-        <div class="info-box"><span>Disco Total</span><strong>${host.disk_total_gb.toFixed(1)} GB</strong></div>
-        <div class="info-box"><span>MAC Address</span><strong class="mono">${esc(host.mac_address || "-")}</strong></div>
-        <div class="info-box"><span>Uptime</span><strong>${formatUptime(host.uptime_seconds)}</strong></div>
-        <div class="info-box"><span>Rede (TX / RX)</span><strong>${host.last_net_sent_kb.toFixed(1)} / ${host.last_net_recv_kb.toFixed(1)} KB/s</strong></div>
-      </div>
+    const ifacesHtml = ifaces.length
+      ? `<div class="table-wrap"><table><thead><tr><th>Interface</th><th>IPv4</th><th>Máscara</th><th>MAC</th><th>Status</th></tr></thead><tbody>${ifaces
+          .map(
+            (i) =>
+              `<tr><td><strong>${esc(i.name)}</strong></td><td class="mono">${esc(i.ip || "-")}</td><td class="mono">${esc(i.netmask || "-")}</td><td class="mono">${esc(i.mac || "-")}</td><td>${statusBadgeHtml(i.is_up ? "online" : "offline")}</td></tr>`
+          )
+          .join("")}</tbody></table></div>`
+      : `<div class="empty-state">Sem interfaces registradas.</div>`;
 
-      <div class="panel" style="margin-bottom:14px;">
-        <div class="panel-header"><h3 class="panel-title">Identificação</h3></div>
-        <div class="panel-body">
-          <div class="form-grid" style="margin-bottom:10px;">
-            <div class="field"><label>Apelido</label><input class="input" id="edit-alias" value="${esc(host.alias || "")}" placeholder="Ex: PC-Aluno-05"></div>
-            <div class="field"><label>Grupo / Sala</label><input class="input" id="edit-group" value="${esc(host.group_name || "")}"></div>
-          </div>
-          <button class="btn btn-sm btn-primary" id="btn-save-host-meta">Salvar Identificação</button>
-        </div>
-      </div>
+    const renderSwRows = (list) =>
+      list.length
+        ? list
+            .map(
+              (s) =>
+                `<tr><td><strong>${esc(s.name)}</strong></td><td class="mono">${esc(s.version || "-")}</td><td style="color:var(--text-secondary)">${esc(s.publisher || "-")}</td></tr>`
+            )
+            .join("")
+        : `<tr><td colspan="3" class="empty-state">Nenhum software encontrado.</td></tr>`;
 
+    const remoteCmdPanel = state.config.enable_remote_tasks
+      ? `
       <div class="panel" style="margin-bottom:0;">
         <div class="panel-header"><h3 class="panel-title">Comando Rápido neste Host</h3></div>
         <div class="panel-body">
@@ -516,8 +522,102 @@ async function openHostModal(hostId) {
             <button class="btn btn-primary btn-sm" id="btn-send-quick-cmd">Enviar para ${esc(host.alias || host.hostname)}</button>
           </div>
         </div>
+      </div>`
+      : "";
+
+    body.innerHTML = `
+      <div class="charts-grid">
+        <div class="chart-card">
+          <div class="chart-title"><span>CPU</span><strong>${host.last_cpu_pct.toFixed(1)}%</strong></div>
+          ${buildSparklineSvg(cpuSeries, "#38bdf8")}
+        </div>
+        <div class="chart-card">
+          <div class="chart-title"><span>Memória RAM</span><strong>${host.last_ram_pct.toFixed(1)}%</strong></div>
+          ${buildSparklineSvg(ramSeries, "#10b981")}
+        </div>
+        <div class="chart-card">
+          <div class="chart-title"><span>Disco</span><strong>${host.last_disk_pct.toFixed(1)}%</strong></div>
+          ${buildSparklineSvg(diskSeries, "#f59e0b")}
+        </div>
       </div>
+
+      <div class="info-grid">
+        <div class="info-box"><span>Status</span><strong>${host.status.toUpperCase()} (${formatAge(host.seconds_since_seen)})</strong></div>
+        <div class="info-box"><span>Sistema</span><strong>${esc(host.os_name)} ${esc(host.os_version)} (${esc(host.arch)})</strong></div>
+        <div class="info-box"><span>Fabricante / Modelo</span><strong>${esc([host.manufacturer, host.model].filter(Boolean).join(" ") || "-")}</strong></div>
+        <div class="info-box"><span>Nº de Série / BIOS</span><strong class="mono">${esc(host.serial_number || "-")}</strong></div>
+        <div class="info-box"><span>Domínio / Workgroup</span><strong>${esc(host.domain || "-")}</strong></div>
+        <div class="info-box"><span>Usuário Logado</span><strong>${esc(host.logged_user || "-")}</strong></div>
+        <div class="info-box"><span>CPU</span><strong>${esc(host.cpu_model || "-")} (${host.cpu_cores} cores)</strong></div>
+        <div class="info-box"><span>RAM Total</span><strong>${(host.ram_total_mb / 1024).toFixed(2)} GB</strong></div>
+        <div class="info-box"><span>Disco Total</span><strong>${host.disk_total_gb.toFixed(1)} GB</strong></div>
+        <div class="info-box"><span>MAC Address</span><strong class="mono">${esc(host.mac_address || "-")}</strong></div>
+        <div class="info-box"><span>Uptime</span><strong>${formatUptime(host.uptime_seconds)}</strong></div>
+        <div class="info-box"><span>Softwares Coletados</span><strong>${host.software_count || softwares.length}</strong></div>
+      </div>
+
+      <div class="panel" style="margin-bottom:14px;">
+        <div class="panel-header"><h3 class="panel-title">Identificação</h3></div>
+        <div class="panel-body">
+          <div class="form-grid" style="margin-bottom:10px;">
+            <div class="field"><label>Apelido</label><input class="input" id="edit-alias" value="${esc(host.alias || "")}" placeholder="Ex: PC-05"></div>
+            <div class="field"><label>Grupo / Organização</label><input class="input" id="edit-group" value="${esc(host.group_name || "")}"></div>
+          </div>
+          <button class="btn btn-sm btn-primary" id="btn-save-host-meta">Salvar Identificação</button>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-bottom:14px;">
+        <div class="panel-header"><h3 class="panel-title">Partições de Disco (${disks.length})</h3></div>
+        ${disksHtml}
+      </div>
+
+      <div class="panel" style="margin-bottom:14px;">
+        <div class="panel-header"><h3 class="panel-title">Interfaces de Rede (${ifaces.length})</h3></div>
+        ${ifacesHtml}
+      </div>
+
+      <div class="panel" style="margin-bottom:14px;">
+        <div class="panel-header">
+          <h3 class="panel-title">Softwares Instalados (${softwares.length})</h3>
+          <input type="search" class="input" id="host-sw-search" placeholder="Filtrar software..." style="width:200px;padding:5px 9px;">
+        </div>
+        <div class="table-wrap" style="max-height:240px;overflow-y:auto;">
+          <table><thead><tr><th>Nome</th><th>Versão</th><th>Fabricante / Publicador</th></tr></thead>
+          <tbody id="host-sw-tbody">${renderSwRows(softwares)}</tbody></table>
+        </div>
+      </div>
+
+      <div class="panel" style="margin-bottom:${remoteCmdPanel ? "14px" : "0"};">
+        <div class="panel-header"><h3 class="panel-title">Serviços em Execução (${services.length})</h3></div>
+        <div class="table-wrap" style="max-height:190px;overflow-y:auto;">
+          <table><thead><tr><th>Serviço</th><th>Descrição</th><th>Status</th></tr></thead>
+          <tbody>${
+            services.length
+              ? services
+                  .map(
+                    (s) =>
+                      `<tr><td class="mono">${esc(s.name)}</td><td style="color:var(--text-secondary)">${esc(s.display_name || "-")}</td><td><span class="badge badge-online">${esc(s.status || "running")}</span></td></tr>`
+                  )
+                  .join("")
+              : `<tr><td colspan="3" class="empty-state">Sem serviços coletados.</td></tr>`
+          }</tbody></table>
+        </div>
+      </div>
+
+      ${remoteCmdPanel}
     `;
+
+    const swSearchEl = document.getElementById("host-sw-search");
+    if (swSearchEl) {
+      swSearchEl.addEventListener("input", (e) => {
+        const q = (e.target.value || "").toLowerCase().trim();
+        const filtered = q
+          ? softwares.filter((s) => `${s.name} ${s.version} ${s.publisher}`.toLowerCase().includes(q))
+          : softwares;
+        document.getElementById("host-sw-tbody").innerHTML = renderSwRows(filtered);
+      });
+    }
 
     document.getElementById("btn-save-host-meta").onclick = async () => {
       await api(`/api/hosts/${encodeURIComponent(host.id)}`, {
@@ -531,23 +631,26 @@ async function openHostModal(hostId) {
       await refreshAll();
     };
 
-    document.getElementById("btn-send-quick-cmd").onclick = async () => {
-      const cmd = document.getElementById("quick-cmd-text").value.trim();
-      if (!cmd) return showToast("Digite um comando.");
-      await api("/api/tasks", {
-        method: "POST",
-        body: JSON.stringify({
-          host_ids: [host.id],
-          title: document.getElementById("quick-cmd-title").value.trim() || "Comando rápido",
-          shell: document.getElementById("quick-cmd-shell").value,
-          command: cmd,
-        }),
-      });
-      showToast("Tarefa enviada para a fila do agente!");
-      modal.classList.remove("open");
-      switchView("tasks");
-      await refreshAll();
-    };
+    const quickBtn = document.getElementById("btn-send-quick-cmd");
+    if (quickBtn) {
+      quickBtn.onclick = async () => {
+        const cmd = document.getElementById("quick-cmd-text").value.trim();
+        if (!cmd) return showToast("Digite um comando.");
+        await api("/api/tasks", {
+          method: "POST",
+          body: JSON.stringify({
+            host_ids: [host.id],
+            title: document.getElementById("quick-cmd-title").value.trim() || "Comando rápido",
+            shell: document.getElementById("quick-cmd-shell").value,
+            command: cmd,
+          }),
+        });
+        showToast("Tarefa enviada para a fila do agente!");
+        modal.classList.remove("open");
+        switchView("tasks");
+        await refreshAll();
+      };
+    }
   } catch (e) {
     body.innerHTML = `<div class="empty-state">Erro ao carregar: ${esc(e.message)}</div>`;
   }
@@ -605,13 +708,24 @@ async function refreshDiscovery() {
 
 async function refreshAll() {
   try {
-    const [ov, hostsRes, tasksRes, tplRes, settingsRes] = await Promise.all([
+    const [cfg, ov, hostsRes, tasksRes, tplRes, settingsRes] = await Promise.all([
+      api("/api/config").catch(() => ({ mode: "inventory", enable_remote_tasks: false })),
       api("/api/overview"),
       api("/api/hosts"),
       api("/api/tasks?limit=100"),
       state.templates.length ? Promise.resolve({ templates: state.templates }) : api("/api/templates"),
       api("/api/settings"),
     ]);
+
+    state.config = cfg;
+    const remoteEnabled = Boolean(cfg.enable_remote_tasks);
+    const navTasks = document.getElementById("nav-tasks");
+    const btnQuick = document.getElementById("btn-quick-task");
+    const btnDeploy = document.getElementById("btn-deploy-selected");
+    if (navTasks) navTasks.style.display = remoteEnabled ? "" : "none";
+    if (btnQuick) btnQuick.style.display = remoteEnabled ? "" : "none";
+    if (btnDeploy) btnDeploy.style.display = remoteEnabled ? "" : "none";
+    if (!remoteEnabled && state.currentView === "tasks") switchView("overview");
 
     state.overview = ov;
     state.hosts = hostsRes.hosts || [];
@@ -734,6 +848,8 @@ document.addEventListener("DOMContentLoaded", () => {
   ["setting-server-url", "setting-group-name"].forEach((id) => {
     document.getElementById(id).addEventListener("input", renderAgentCommands);
   });
+  const scanToggle = document.getElementById("setting-scan-local");
+  if (scanToggle) scanToggle.addEventListener("change", renderAgentCommands);
 
   document.querySelectorAll("[data-copy-target]").forEach((btn) => {
     btn.addEventListener("click", async () => {

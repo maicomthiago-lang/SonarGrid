@@ -1,0 +1,54 @@
+name: Build SonarGrid Windows MSI
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - "agent/**"
+      - "installer/windows/**"
+      - ".github/workflows/build-msi.yml"
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows-msi:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install WiX Toolset v3
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "C:\Program Files (x86)\WiX Toolset v3.11\bin\candle.exe")) {
+            choco install wixtoolset -y --no-progress
+          }
+          echo "C:\Program Files (x86)\WiX Toolset v3.11\bin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build sonargrid-agent.exe and SonarGridAgent.msi
+        shell: pwsh
+        run: |
+          .\installer\windows\build_msi.ps1
+
+      - name: Upload MSI artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SonarGridAgent-msi
+          path: installer/windows/dist/SonarGridAgent.msi
+          if-no-files-found: error
+
+      - name: Attach MSI to GitHub Release (on tags)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: installer/windows/dist/SonarGridAgent.msi

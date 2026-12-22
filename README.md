@@ -1,64 +1,39 @@
-# SonarGrid — Monitoramento e Automação de Rede Local
+# SonarGrid — Inventário de Hosts e Descoberta de Rede (SaaS)
 
-Subsistema inspirado no Zabbix, projetado para redes locais e laboratórios de alunos (Linux e Windows).
+Plataforma inspirada no Zabbix, focada nesta **v2.0 (Inventário)** em escanear a rede e coletar informações completas de hardware, sistema operacional, rede, softwares instalados e serviços ativos de cada host — com **instalador nativo Windows `.msi`** (sem precisar de Python instalado nas máquinas).
+
+> **Segurança (modo SaaS / Inventário):** nesta versão, a execução remota de comandos/scripts fica **desabilitada por padrão** tanto no servidor (`SONARGRID_ENABLE_REMOTE_TASKS=false`) quanto no agente (`allow_remote: false`). Para reativar no futuro, defina `SONARGRID_ENABLE_REMOTE_TASKS=true` no servidor.
 
 ## O que está incluído
 
-- **Servidor Central (`server/`)**: API FastAPI + banco SQLite + Dashboard Web moderno em tempo real (sem dependências externas de CDN).
-- **Descoberta de Rede (`server/discovery.py`)**: varredura paralela da sub-rede local via ICMP ping, tabela ARP (MAC), DNS reverso e portas TCP comuns (`22, 80, 135, 139, 443, 445, 3389, 5900, 8000, 8080, 10050`).
-- **Agente do Aluno (`agent/agent.py`)**: agente leve multiplataforma (funciona com `psutil` ou apenas biblioteca padrão Python) que:
-  - Coleta CPU, RAM, Disco, Rede (TX/RX), SO, arquitetura, IP, MAC e uptime;
-  - Envia heartbeats periódicos para o servidor central;
-  - Busca e executa tarefas remotas (Bash/Sh no Linux, PowerShell/CMD no Windows) e devolve `stdout`, `stderr` e `exit_code`.
-- **Instaladores Automáticos**:
-  - Linux (`systemd`): `agent/install_linux.sh`
-  - Windows (Tarefa Agendada na inicialização): `agent/install_windows.ps1`
+- **Servidor Central (`server/`)**: API FastAPI + SQLite + Dashboard Web focado em inventário.
+  - Endpoints do agente protegidos por `X-Agent-Token`:
+    - `POST /api/agent/heartbeat` — recebe métricas e inventário completo (fabricante, modelo, serial/BIOS, domínio, usuário logado, partições, interfaces, softwares e serviços).
+    - `POST /api/agent/discovery` — recebe dispositivos vizinhos escaneados pelo agente na rede local (LAN) do cliente (essencial em arquitetura SaaS).
+  - `GET /download/SonarGridAgent.msi` — serve o `.msi` local ou redireciona para o Release mais recente no GitHub.
+  - `GET /api/config` — informa o modo ativo (`inventory` ou `full`).
+- **Agente Multiplataforma (`agent/agent.py` v2.0.0)**:
+  - Lê `config.json` (gravado automaticamente pelo `.msi` em `C:\ProgramData\SonarGridAgent\config.json`).
+  - Coleta inventário detalhado a cada 10 minutos e heartbeats leves a cada 30 segundos.
+  - Suporta scanner LAN opcional (`--scan-local` / `"scan_local": true`) para descobrir máquinas sem agente na rede local do cliente.
+- **Instalador Windows `.msi` (`installer/windows/`) + GitHub Actions**:
+  - [`.github/workflows/build-msi.yml`](.github/workflows/build-msi.yml) compila `sonargrid-agent.exe` (PyInstaller, zero dependência de Python) e empacota **`SonarGridAgent.msi`** (WiX Toolset v3) automaticamente em um runner `windows-latest`.
+  - Push de tag `v*` (ex: `git tag v2.0.0 && git push origin v2.0.0`) anexa o `.msi` automaticamente ao **GitHub Release**.
 
-## Como iniciar o Servidor Central
+## Instalação Silenciosa no Windows (`.msi`)
+
+Sem precisar de Python na máquina do cliente (GPO, Intune ou Prompt Admin):
+
+```cmd
+msiexec /i SonarGridAgent.msi /qn SERVER_URL="https://seu-saas.exemplo.com" AGENT_TOKEN="SEU_TOKEN" GROUP_NAME="Matriz" SCAN_LOCAL="true"
+```
+
+## Como iniciar o Servidor Central localmente
 
 ```bash
-cd sonargrid
+cd SonarGrid
 chmod +x run_server.sh
 ./run_server.sh
 ```
 
-Ou manualmente:
-
-```bash
-cd sonargrid/server
-pip install -r requirements.txt
-python3 -m uvicorn main:app --host 0.0.0.0 --port 8000
-```
-
-Acesse o dashboard em `http://IP_DO_SERVIDOR:8000`.
-
-## Como instalar o Agente nas máquinas dos alunos
-
-No dashboard, abra a aba **Agente (Alunos)** — os comandos já são gerados automaticamente com o IP do servidor e o token de autenticação atual.
-
-### Linux (systemd)
-
-```bash
-curl -sSL http://IP_DO_SERVIDOR:8000/download/install_linux.sh | sudo bash -s -- "http://IP_DO_SERVIDOR:8000" "SEU_TOKEN" "Laboratório-01"
-```
-
-### Windows (PowerShell como Administrador)
-
-```powershell
-irm "http://IP_DO_SERVIDOR:8000/download/install_windows.ps1" -OutFile install_windows.ps1
-.\install_windows.ps1 -ServerUrl "http://IP_DO_SERVIDOR:8000" -Token "SEU_TOKEN" -Group "Laboratório-01"
-```
-
-### Execução manual para testes
-
-```bash
-python3 agent/agent.py --server http://127.0.0.1:8000 --token SEU_TOKEN --interval 5 --group Teste
-```
-
-Use `--once` para enviar apenas um ciclo e sair.
-
-## Segurança e Boas Práticas
-
-- Todos os endpoints do agente (`/api/agent/*`) exigem o header `X-Agent-Token`.
-- Você pode rotacionar o token a qualquer momento pela aba **Agente (Alunos)**.
-- Como o agente executa comandos enviados pelo dashboard, mantenha o servidor restrito à rede interna/VLAN de gerenciamento do laboratório e, em produção, coloque um proxy reverso com HTTPS e autenticação de administrador.
+Acesse `http://IP_DO_SERVIDOR:8000`.

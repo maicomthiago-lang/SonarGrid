@@ -54,6 +54,13 @@ def init_db() -> None:
                 last_disk_pct REAL DEFAULT 0,
                 last_net_sent_kb REAL DEFAULT 0,
                 last_net_recv_kb REAL DEFAULT 0,
+                manufacturer TEXT DEFAULT '',
+                model TEXT DEFAULT '',
+                serial_number TEXT DEFAULT '',
+                domain TEXT DEFAULT '',
+                logged_user TEXT DEFAULT '',
+                software_count INTEGER DEFAULT 0,
+                inventory_json TEXT DEFAULT '{}',
                 extra_json TEXT DEFAULT '{}',
                 first_seen REAL NOT NULL,
                 last_seen REAL NOT NULL
@@ -105,6 +112,7 @@ def init_db() -> None:
                 open_ports_json TEXT DEFAULT '[]',
                 latency_ms REAL,
                 subnet TEXT,
+                reported_by_host_id TEXT DEFAULT '',
                 discovered_at REAL NOT NULL
             );
 
@@ -119,6 +127,29 @@ def init_db() -> None:
             );
             """
         )
+
+        # Migrações leves para bancos existentes
+        existing_host_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(hosts)").fetchall()
+        }
+        host_migrations = [
+            ("manufacturer", "TEXT DEFAULT ''"),
+            ("model", "TEXT DEFAULT ''"),
+            ("serial_number", "TEXT DEFAULT ''"),
+            ("domain", "TEXT DEFAULT ''"),
+            ("logged_user", "TEXT DEFAULT ''"),
+            ("software_count", "INTEGER DEFAULT 0"),
+            ("inventory_json", "TEXT DEFAULT '{}'"),
+        ]
+        for col_name, col_def in host_migrations:
+            if col_name not in existing_host_cols:
+                conn.execute(f"ALTER TABLE hosts ADD COLUMN {col_name} {col_def}")
+
+        existing_disc_cols = {
+            r["name"] for r in conn.execute("PRAGMA table_info(discovery_results)").fetchall()
+        }
+        if "reported_by_host_id" not in existing_disc_cols:
+            conn.execute("ALTER TABLE discovery_results ADD COLUMN reported_by_host_id TEXT DEFAULT ''")
 
         # Garante existência de um token de agente padrão
         row = conn.execute("SELECT value FROM settings WHERE key = 'agent_token'").fetchone()
@@ -178,10 +209,20 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
     host_id = payload["host_id"]
     tags_json = json.dumps(payload.get("tags") or [], ensure_ascii=False)
     extra_json = json.dumps(payload.get("extra") or {}, ensure_ascii=False)
+    inv_incoming = payload.get("inventory")
+    has_inventory = isinstance(inv_incoming, dict) and len(inv_incoming) > 0
+    inv_json = json.dumps(inv_incoming or {}, ensure_ascii=False)
+    software_list = (inv_incoming or {}).get("installed_software") if has_inventory else None
+    sw_count = len(software_list) if isinstance(software_list, list) else int(payload.get("software_count") or 0)
 
     with get_conn() as conn:
-        existing = conn.execute("SELECT id, alias, group_name, tags_json FROM hosts WHERE id = ?", (host_id,)).fetchone()
+        existing = conn.execute(
+            "SELECT id, alias, group_name, tags_json, inventory_json, software_count FROM hosts WHERE id = ?",
+            (host_id,),
+        ).fetchone()
         if existing:
+            final_inv_json = inv_json if has_inventory else (existing["inventory_json"] or "{}")
+            final_sw_count = sw_count if has_inventory else int(existing["software_count"] or 0)
             conn.execute(
                 """
                 UPDATE hosts SET
@@ -202,6 +243,13 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
                     last_disk_pct = ?,
                     last_net_sent_kb = ?,
                     last_net_recv_kb = ?,
+                    manufacturer = COALESCE(NULLIF(?, ''), manufacturer),
+                    model = COALESCE(NULLIF(?, ''), model),
+                    serial_number = COALESCE(NULLIF(?, ''), serial_number),
+                    domain = COALESCE(NULLIF(?, ''), domain),
+                    logged_user = COALESCE(NULLIF(?, ''), logged_user),
+                    software_count = ?,
+                    inventory_json = ?,
                     extra_json = ?,
                     last_seen = ?
                 WHERE id = ?
@@ -218,12 +266,19 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
                     float(payload.get("ram_total_mb") or 0),
                     float(payload.get("disk_total_gb") or 0),
                     float(payload.get("uptime_seconds") or 0),
-                    payload.get("agent_version") or "1.0.0",
+                    payload.get("agent_version") or "2.0.0",
                     float(payload.get("cpu_pct") or 0),
                     float(payload.get("ram_pct") or 0),
                     float(payload.get("disk_pct") or 0),
                     float(payload.get("net_sent_kb") or 0),
                     float(payload.get("net_recv_kb") or 0),
+                    payload.get("manufacturer") or "",
+                    payload.get("model") or "",
+                    payload.get("serial_number") or "",
+                    payload.get("domain") or "",
+                    payload.get("logged_user") or "",
+                    final_sw_count,
+                    final_inv_json,
                     extra_json,
                     now,
                     host_id,
@@ -239,8 +294,10 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
                     group_name, tags_json,
                     last_cpu_pct, last_ram_pct, last_disk_pct,
                     last_net_sent_kb, last_net_recv_kb,
+                    manufacturer, model, serial_number, domain, logged_user,
+                    software_count, inventory_json,
                     extra_json, first_seen, last_seen
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     host_id,
@@ -256,7 +313,7 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
                     float(payload.get("ram_total_mb") or 0),
                     float(payload.get("disk_total_gb") or 0),
                     float(payload.get("uptime_seconds") or 0),
-                    payload.get("agent_version") or "1.0.0",
+                    payload.get("agent_version") or "2.0.0",
                     payload.get("group_name") or "Laboratório",
                     tags_json,
                     float(payload.get("cpu_pct") or 0),
@@ -264,6 +321,13 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
                     float(payload.get("disk_pct") or 0),
                     float(payload.get("net_sent_kb") or 0),
                     float(payload.get("net_recv_kb") or 0),
+                    payload.get("manufacturer") or "",
+                    payload.get("model") or "",
+                    payload.get("serial_number") or "",
+                    payload.get("domain") or "",
+                    payload.get("logged_user") or "",
+                    sw_count,
+                    inv_json,
                     extra_json,
                     now,
                     now,
@@ -304,11 +368,17 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
     return {"host_id": host_id, "server_time": now}
 
 
-def _format_host(row: sqlite3.Row, now: Optional[float] = None) -> Dict[str, Any]:
+def _format_host(row: sqlite3.Row, now: Optional[float] = None, include_inventory: bool = False) -> Dict[str, Any]:
     now = now or time.time()
     d = dict(row)
     d["tags"] = json.loads(d.pop("tags_json", "[]") or "[]")
     d["extra"] = json.loads(d.pop("extra_json", "{}") or "{}")
+    inv_raw = d.pop("inventory_json", "{}") or "{}"
+    if include_inventory:
+        try:
+            d["inventory"] = json.loads(inv_raw)
+        except Exception:
+            d["inventory"] = {}
     age = max(0.0, now - (d.get("last_seen") or 0))
     d["seconds_since_seen"] = round(age, 1)
     d["status"] = "online" if age <= HOST_OFFLINE_THRESHOLD_SECONDS else "offline"
@@ -319,14 +389,14 @@ def list_hosts() -> List[Dict[str, Any]]:
     now = time.time()
     with get_conn() as conn:
         rows = conn.execute("SELECT * FROM hosts ORDER BY hostname ASC").fetchall()
-        return [_format_host(r, now) for r in rows]
+        return [_format_host(r, now, include_inventory=False) for r in rows]
 
 
 def get_host(host_id: str) -> Optional[Dict[str, Any]]:
     now = time.time()
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM hosts WHERE id = ?", (host_id,)).fetchone()
-        return _format_host(row, now) if row else None
+        return _format_host(row, now, include_inventory=True) if row else None
 
 
 def update_host_meta(host_id: str, alias: Optional[str], group_name: Optional[str], tags: Optional[List[str]]) -> bool:
@@ -487,7 +557,7 @@ def save_discovery_scan_finish(scan_id: int, alive_count: int, status: str = "co
         )
 
 
-def upsert_discovery_results(results: List[Dict[str, Any]], subnet: str) -> None:
+def upsert_discovery_results(results: List[Dict[str, Any]], subnet: str, reported_by_host_id: str = "") -> None:
     now = time.time()
     with get_conn() as conn:
         for item in results:
@@ -495,15 +565,16 @@ def upsert_discovery_results(results: List[Dict[str, Any]], subnet: str) -> None
                 """
                 INSERT INTO discovery_results (
                     ip_address, hostname, mac_address, is_alive,
-                    open_ports_json, latency_ms, subnet, discovered_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    open_ports_json, latency_ms, subnet, reported_by_host_id, discovered_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(ip_address) DO UPDATE SET
-                    hostname = excluded.hostname,
+                    hostname = COALESCE(NULLIF(excluded.hostname, ''), discovery_results.hostname),
                     mac_address = COALESCE(NULLIF(excluded.mac_address, ''), discovery_results.mac_address),
                     is_alive = excluded.is_alive,
                     open_ports_json = excluded.open_ports_json,
                     latency_ms = excluded.latency_ms,
                     subnet = excluded.subnet,
+                    reported_by_host_id = COALESCE(NULLIF(excluded.reported_by_host_id, ''), discovery_results.reported_by_host_id),
                     discovered_at = excluded.discovered_at
                 """,
                 (
@@ -514,6 +585,7 @@ def upsert_discovery_results(results: List[Dict[str, Any]], subnet: str) -> None
                     json.dumps(item.get("open_ports") or []),
                     item.get("latency_ms"),
                     subnet,
+                    reported_by_host_id or item.get("reported_by_host_id") or "",
                     now,
                 ),
             )

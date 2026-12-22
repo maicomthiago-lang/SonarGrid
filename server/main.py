@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -21,8 +21,16 @@ import discovery
 BASE_DIR = Path(__file__).parent
 STATIC_DIR = BASE_DIR / "static"
 AGENT_DIR = BASE_DIR.parent / "agent"
+MSI_LOCAL_PATH = BASE_DIR.parent / "installer" / "windows" / "dist" / "SonarGridAgent.msi"
+MSI_GITHUB_RELEASE_URL = os.environ.get(
+    "SONARGRID_MSI_URL",
+    "https://github.com/maicomthiago-lang/SonarGrid/releases/latest/download/SonarGridAgent.msi",
+)
 
-app = FastAPI(title="SonarGrid API", version="1.0.0")
+# v1: Foco em inventário e descoberta de rede (execução remota desabilitada por padrão no SaaS)
+ENABLE_REMOTE_TASKS = os.environ.get("SONARGRID_ENABLE_REMOTE_TASKS", "false").strip().lower() in ("1", "true", "yes")
+
+app = FastAPI(title="SonarGrid API", version="2.0.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -133,10 +141,32 @@ class HeartbeatPayload(BaseModel):
     net_sent_kb: float = 0.0
     net_recv_kb: float = 0.0
     uptime_seconds: float = 0.0
-    agent_version: str = "1.0.0"
+    agent_version: str = "2.0.0"
     group_name: Optional[str] = None
+    manufacturer: str = ""
+    model: str = ""
+    serial_number: str = ""
+    domain: str = ""
+    logged_user: str = ""
+    software_count: int = 0
+    inventory: Optional[Dict[str, Any]] = None
     tags: Optional[List[str]] = None
     extra: Optional[Dict[str, Any]] = None
+
+
+class AgentDiscoveryItem(BaseModel):
+    ip_address: str
+    hostname: str = ""
+    mac_address: str = ""
+    is_alive: bool = True
+    open_ports: List[int] = Field(default_factory=list)
+    latency_ms: Optional[float] = None
+
+
+class AgentDiscoveryPayload(BaseModel):
+    host_id: str = Field(..., min_length=1, max_length=128)
+    subnet: str = ""
+    devices: List[AgentDiscoveryItem] = Field(default_factory=list)
 
 
 class TaskResultPayload(BaseModel):
@@ -166,7 +196,7 @@ class ScanRequestPayload(BaseModel):
 
 
 # -----------------------------
-# Rotas do Agente (máquinas dos alunos)
+# Rotas do Agente (máquinas dos clientes/alunos)
 # -----------------------------
 
 
@@ -176,17 +206,30 @@ def agent_heartbeat(payload: HeartbeatPayload, request: Request):
     if not data.get("ip_address") and request.client:
         data["ip_address"] = request.client.host
     res = db.upsert_host_heartbeat(data)
-    return {"ok": True, **res}
+    return {"ok": True, "mode": "full" if ENABLE_REMOTE_TASKS else "inventory", **res}
+
+
+@app.post("/api/agent/discovery", dependencies=[Depends(verify_agent_token)])
+def agent_report_discovery(payload: AgentDiscoveryPayload):
+    """Permite que o agente na rede local (LAN) envie dispositivos vizinhos ao SaaS."""
+    items = [d.model_dump() for d in payload.devices]
+    if items:
+        db.upsert_discovery_results(items, payload.subnet or "LAN", reported_by_host_id=payload.host_id)
+    return {"ok": True, "received": len(items)}
 
 
 @app.get("/api/agent/tasks/{host_id}", dependencies=[Depends(verify_agent_token)])
 def agent_poll_tasks(host_id: str):
+    if not ENABLE_REMOTE_TASKS:
+        return {"ok": True, "tasks": [], "mode": "inventory"}
     tasks = db.fetch_pending_tasks_for_host(host_id)
     return {"ok": True, "tasks": tasks}
 
 
 @app.post("/api/agent/tasks/{task_id}/result", dependencies=[Depends(verify_agent_token)])
 def agent_submit_task_result(task_id: str, payload: TaskResultPayload):
+    if not ENABLE_REMOTE_TASKS:
+        raise HTTPException(status_code=403, detail="Execução remota desabilitada no modo inventário (v1).")
     updated = db.complete_task(
         task_id=task_id,
         status=payload.status,
@@ -202,6 +245,17 @@ def agent_submit_task_result(task_id: str, payload: TaskResultPayload):
 # -----------------------------
 # Rotas de Download do Agente e Instaladores
 # -----------------------------
+
+
+@app.get("/download/SonarGridAgent.msi")
+def download_agent_msi():
+    if MSI_LOCAL_PATH.exists():
+        return FileResponse(
+            str(MSI_LOCAL_PATH),
+            media_type="application/octet-stream",
+            filename="SonarGridAgent.msi",
+        )
+    return RedirectResponse(url=MSI_GITHUB_RELEASE_URL, status_code=302)
 
 
 @app.get("/download/agent.py")
@@ -226,6 +280,18 @@ def download_install_windows():
     if not path.exists():
         raise HTTPException(status_code=404, detail="install_windows.ps1 não encontrado.")
     return FileResponse(str(path), media_type="text/plain", filename="install_windows.ps1")
+
+
+@app.get("/api/config")
+def api_config():
+    return {
+        "name": "SonarGrid",
+        "version": "2.0.0",
+        "mode": "full" if ENABLE_REMOTE_TASKS else "inventory",
+        "enable_remote_tasks": ENABLE_REMOTE_TASKS,
+        "msi_available_locally": MSI_LOCAL_PATH.exists(),
+        "msi_download_url": "/download/SonarGridAgent.msi",
+    }
 
 
 # -----------------------------
@@ -281,6 +347,11 @@ def api_list_tasks(host_id: Optional[str] = None, limit: int = Query(default=100
 
 @app.post("/api/tasks")
 def api_create_tasks(payload: CreateTaskPayload):
+    if not ENABLE_REMOTE_TASKS:
+        raise HTTPException(
+            status_code=403,
+            detail="Execução remota está desabilitada nesta versão (modo apenas inventário).",
+        )
     created = []
     for host_id in payload.host_ids:
         if not db.get_host(host_id):

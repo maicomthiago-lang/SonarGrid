@@ -1,17 +1,21 @@
 #!/usr/bin/env python3
 """
-SonarGrid Student Agent (Linux & Windows)
-Coleta métricas de hardware/SO/rede da máquina, envia ao dashboard central
-e executa tarefas remotas (Bash / PowerShell / CMD) com retorno de saída.
-
-Funciona com `psutil` (recomendado) ou apenas com a biblioteca padrão do Python.
+SonarGrid Agent v2.0.0 (Windows & Linux)
+Modo SaaS / Inventário:
+- Lê configuração de config.json (gravado pelo instalador .msi) ou variáveis/CLI.
+- Coleta hardware completo (fabricante, modelo, serial/BIOS, CPU, RAM, discos),
+  SO, domínio, usuário logado, interfaces de rede, softwares instalados e serviços ativos.
+- Opcionalmente escaneia a rede local (LAN) e envia dispositivos vizinhos para o SaaS.
+- Execução remota de comandos DESABILITADA por padrão nesta v1 (ative com --allow-remote).
 """
 
 import argparse
 import hashlib
+import ipaddress
 import json
 import os
 import platform
+import re
 import shutil
 import socket
 import subprocess
@@ -20,10 +24,11 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-AGENT_VERSION = "1.0.0"
+AGENT_VERSION = "2.0.0"
 
 try:
     import psutil  # type: ignore
@@ -34,8 +39,49 @@ except ImportError:
     HAS_PSUTIL = False
 
 
+def get_default_config_paths() -> List[Path]:
+    paths: List[Path] = []
+    if getattr(sys, "frozen", False):
+        paths.append(Path(sys.executable).parent / "config.json")
+    else:
+        paths.append(Path(__file__).parent / "config.json")
+    if platform.system().lower() == "windows":
+        prog_data = os.environ.get("PROGRAMDATA", r"C:\ProgramData")
+        paths.append(Path(prog_data) / "SonarGridAgent" / "config.json")
+    else:
+        paths.append(Path("/etc/sonargrid/config.json"))
+    paths.append(Path.home() / ".sonargrid" / "config.json")
+    return paths
+
+
+def load_config_file(explicit_path: Optional[str] = None) -> Dict[str, Any]:
+    candidates = [Path(explicit_path)] if explicit_path else get_default_config_paths()
+    for p in candidates:
+        try:
+            if p and p.exists():
+                data = json.loads(p.read_text(encoding="utf-8-sig"))
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+    return {}
+
+
+def get_state_dir() -> Path:
+    if platform.system().lower() == "windows":
+        prog_data = os.environ.get("PROGRAMDATA", r"C:\ProgramData")
+        d = Path(prog_data) / "SonarGridAgent"
+        try:
+            d.mkdir(parents=True, exist_ok=True)
+            return d
+        except Exception:
+            pass
+    d = Path.home() / ".sonargrid"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
 def get_host_id(state_dir: Path) -> str:
-    """Retorna um identificador estável para esta máquina."""
     id_file = state_dir / "host_id"
     if id_file.exists():
         saved = id_file.read_text(encoding="utf-8").strip()
@@ -44,8 +90,7 @@ def get_host_id(state_dir: Path) -> str:
 
     hostname = socket.gethostname()
     node = uuid.getnode()
-    raw = f"{hostname}:{node}"
-    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+    digest = hashlib.sha256(f"{hostname}:{node}".encode("utf-8")).hexdigest()[:12]
     safe_host = "".join(c for c in hostname.lower() if c.isalnum() or c == "-")[:20] or "host"
     host_id = f"{safe_host}-{digest}"
 
@@ -73,8 +118,33 @@ def get_local_ip() -> str:
 
 def get_mac_address() -> str:
     node = uuid.getnode()
-    mac = ":".join(f"{(node >> i) & 0xff:02x}" for i in range(40, -1, -8))
-    return mac
+    return ":".join(f"{(node >> i) & 0xff:02x}" for i in range(40, -1, -8))
+
+
+def _run_powershell_json(script: str, timeout: int = 20) -> Any:
+    try:
+        proc = subprocess.run(
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            encoding="utf-8",
+            errors="replace",
+        )
+        out = (proc.stdout or "").strip()
+        if proc.returncode == 0 and out:
+            return json.loads(out)
+    except Exception:
+        pass
+    return None
+
+
+def _read_text(path: str) -> str:
+    try:
+        val = Path(path).read_text(encoding="utf-8", errors="ignore").strip()
+        return val
+    except Exception:
+        return ""
 
 
 def get_cpu_model() -> str:
@@ -87,16 +157,241 @@ def get_cpu_model() -> str:
                         return line.split(":", 1)[1].strip()
         except Exception:
             pass
+    elif system == "windows":
+        data = _run_powershell_json("(Get-CimInstance Win32_Processor | Select-Object -First 1 -ExpandProperty Name) | ConvertTo-Json")
+        if isinstance(data, str) and data.strip():
+            return data.strip()
     return platform.processor() or platform.machine() or "Desconhecido"
 
 
+def collect_system_identity() -> Dict[str, str]:
+    system = platform.system().lower()
+    info = {
+        "manufacturer": "",
+        "model": "",
+        "serial_number": "",
+        "domain": "",
+        "logged_user": os.environ.get("USER") or os.environ.get("USERNAME") or "",
+    }
+    if system == "linux":
+        info["manufacturer"] = _read_text("/sys/class/dmi/id/sys_vendor")
+        info["model"] = _read_text("/sys/class/dmi/id/product_name")
+        info["serial_number"] = _read_text("/sys/class/dmi/id/product_serial")
+        try:
+            fqdn = socket.getfqdn()
+            if "." in fqdn:
+                info["domain"] = fqdn.split(".", 1)[1]
+        except Exception:
+            pass
+    elif system == "windows":
+        ps = (
+            "$cs = Get-CimInstance Win32_ComputerSystem; "
+            "$bios = Get-CimInstance Win32_BIOS; "
+            "@{manufacturer=[string]$cs.Manufacturer; model=[string]$cs.Model; "
+            "serial_number=[string]$bios.SerialNumber; domain=[string]$cs.Domain; "
+            "logged_user=[string]$cs.UserName} | ConvertTo-Json -Compress"
+        )
+        data = _run_powershell_json(ps)
+        if isinstance(data, dict):
+            for k in info:
+                val = str(data.get(k) or "").strip()
+                if val:
+                    info[k] = val
+    return info
+
+
+def collect_disks_inventory() -> List[Dict[str, Any]]:
+    disks: List[Dict[str, Any]] = []
+    if HAS_PSUTIL:
+        try:
+            for part in psutil.disk_partitions(all=False):
+                try:
+                    usage = psutil.disk_usage(part.mountpoint)
+                    disks.append({
+                        "device": part.device,
+                        "mountpoint": part.mountpoint,
+                        "fstype": part.fstype,
+                        "total_gb": round(usage.total / (1024 ** 3), 2),
+                        "used_gb": round(usage.used / (1024 ** 3), 2),
+                        "free_gb": round(usage.free / (1024 ** 3), 2),
+                        "percent": round(usage.percent, 1),
+                    })
+                except Exception:
+                    continue
+        except Exception:
+            pass
+    if not disks:
+        root = "C:\\" if platform.system().lower() == "windows" else "/"
+        try:
+            du = shutil.disk_usage(root)
+            disks.append({
+                "device": root,
+                "mountpoint": root,
+                "fstype": "",
+                "total_gb": round(du.total / (1024 ** 3), 2),
+                "used_gb": round(du.used / (1024 ** 3), 2),
+                "free_gb": round(du.free / (1024 ** 3), 2),
+                "percent": round((du.used / du.total * 100.0) if du.total > 0 else 0.0, 1),
+            })
+        except Exception:
+            pass
+    return disks
+
+
+def collect_network_interfaces() -> List[Dict[str, Any]]:
+    ifaces: List[Dict[str, Any]] = []
+    if HAS_PSUTIL:
+        try:
+            addrs = psutil.net_if_addrs()
+            stats = psutil.net_if_stats()
+            for name, addr_list in addrs.items():
+                ipv4 = ""
+                mac = ""
+                netmask = ""
+                for a in addr_list:
+                    fam = str(a.family)
+                    if a.family == socket.AF_INET:
+                        ipv4 = a.address
+                        netmask = a.netmask or ""
+                    elif "AF_LINK" in fam or "AF_PACKET" in fam or getattr(psutil, "AF_LINK", None) == a.family:
+                        mac = a.address
+                if not ipv4 and not mac:
+                    continue
+                st = stats.get(name)
+                ifaces.append({
+                    "name": name,
+                    "ip": ipv4,
+                    "netmask": netmask,
+                    "mac": mac.replace("-", ":").lower() if mac else "",
+                    "is_up": bool(st.isup) if st else True,
+                    "speed_mbps": int(st.speed) if st else 0,
+                })
+        except Exception:
+            pass
+    if not ifaces:
+        ifaces.append({
+            "name": "primary",
+            "ip": get_local_ip(),
+            "netmask": "",
+            "mac": get_mac_address(),
+            "is_up": True,
+            "speed_mbps": 0,
+        })
+    return ifaces
+
+
+def collect_installed_software(limit: int = 300) -> List[Dict[str, str]]:
+    items: List[Dict[str, str]] = []
+    system = platform.system().lower()
+    if system == "linux":
+        if shutil.which("dpkg-query"):
+            try:
+                proc = subprocess.run(
+                    ["dpkg-query", "-W", "-f=${Package}\t${Version}\t${Maintainer}\n"],
+                    capture_output=True, text=True, timeout=15, errors="replace",
+                )
+                for line in (proc.stdout or "").splitlines():
+                    parts = line.split("\t")
+                    if parts and parts[0].strip():
+                        items.append({
+                            "name": parts[0].strip(),
+                            "version": parts[1].strip() if len(parts) > 1 else "",
+                            "publisher": parts[2].strip()[:80] if len(parts) > 2 else "",
+                        })
+            except Exception:
+                pass
+        elif shutil.which("rpm"):
+            try:
+                proc = subprocess.run(
+                    ["rpm", "-qa", "--qf", "%{NAME}\t%{VERSION}-%{RELEASE}\t%{VENDOR}\n"],
+                    capture_output=True, text=True, timeout=15, errors="replace",
+                )
+                for line in (proc.stdout or "").splitlines():
+                    parts = line.split("\t")
+                    if parts and parts[0].strip():
+                        items.append({
+                            "name": parts[0].strip(),
+                            "version": parts[1].strip() if len(parts) > 1 else "",
+                            "publisher": parts[2].strip()[:80] if len(parts) > 2 else "",
+                        })
+            except Exception:
+                pass
+    elif system == "windows":
+        ps = (
+            "$paths = @("
+            "'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',"
+            "'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',"
+            "'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'"
+            "); "
+            "Get-ItemProperty $paths -ErrorAction SilentlyContinue | "
+            "Where-Object { $_.DisplayName } | "
+            "Select-Object @{n='name';e={[string]$_.DisplayName}}, "
+            "@{n='version';e={[string]$_.DisplayVersion}}, "
+            "@{n='publisher';e={[string]$_.Publisher}} | "
+            "Sort-Object name -Unique | "
+            f"Select-Object -First {limit} | ConvertTo-Json -Compress"
+        )
+        data = _run_powershell_json(ps, timeout=25)
+        if isinstance(data, dict):
+            data = [data]
+        if isinstance(data, list):
+            for row in data:
+                if isinstance(row, dict) and row.get("name"):
+                    items.append({
+                        "name": str(row.get("name", "")).strip(),
+                        "version": str(row.get("version", "")).strip(),
+                        "publisher": str(row.get("publisher", "")).strip()[:80],
+                    })
+    items.sort(key=lambda x: x["name"].lower())
+    return items[:limit]
+
+
+def collect_services(limit: int = 80) -> List[Dict[str, str]]:
+    services: List[Dict[str, str]] = []
+    system = platform.system().lower()
+    if system == "linux" and shutil.which("systemctl"):
+        try:
+            proc = subprocess.run(
+                ["systemctl", "list-units", "--type=service", "--state=running", "--no-pager", "--no-legend"],
+                capture_output=True, text=True, timeout=10, errors="replace",
+            )
+            for line in (proc.stdout or "").splitlines()[:limit]:
+                parts = line.split(None, 4)
+                if len(parts) >= 4:
+                    services.append({
+                        "name": parts[0],
+                        "status": parts[3],
+                        "display_name": parts[4] if len(parts) > 4 else parts[0],
+                    })
+        except Exception:
+            pass
+    elif system == "windows":
+        ps = (
+            f"Get-Service | Where-Object {{ $_.Status -eq 'Running' }} | Select-Object -First {limit} "
+            "@{n='name';e={[string]$_.Name}}, @{n='status';e={[string]$_.Status}}, "
+            "@{n='display_name';e={[string]$_.DisplayName}} | ConvertTo-Json -Compress"
+        )
+        data = _run_powershell_json(ps, timeout=15)
+        if isinstance(data, dict):
+            data = [data]
+        if isinstance(data, list):
+            for row in data:
+                if isinstance(row, dict) and row.get("name"):
+                    services.append({
+                        "name": str(row.get("name", "")),
+                        "status": str(row.get("status", "running")).lower(),
+                        "display_name": str(row.get("display_name", "")),
+                    })
+    return services
+
+
+# --- Coleta leve de métricas ---
+
 def _linux_read_cpu_times() -> Tuple[int, int]:
     with open("/proc/stat", "r", encoding="utf-8") as f:
-        line = f.readline()
-    parts = [int(x) for x in line.split()[1:]]
+        parts = [int(x) for x in f.readline().split()[1:]]
     idle = parts[3] + (parts[4] if len(parts) > 4 else 0)
-    total = sum(parts)
-    return idle, total
+    return idle, sum(parts)
 
 
 def _linux_read_mem() -> Tuple[float, float, float]:
@@ -108,8 +403,7 @@ def _linux_read_mem() -> Tuple[float, float, float]:
     total_mb = mem.get("MemTotal", 0) / 1024.0
     avail_mb = mem.get("MemAvailable", mem.get("MemFree", 0)) / 1024.0
     used_mb = max(0.0, total_mb - avail_mb)
-    pct = (used_mb / total_mb * 100.0) if total_mb > 0 else 0.0
-    return total_mb, used_mb, pct
+    return total_mb, used_mb, (used_mb / total_mb * 100.0) if total_mb > 0 else 0.0
 
 
 def _linux_read_uptime() -> float:
@@ -118,8 +412,7 @@ def _linux_read_uptime() -> float:
 
 
 def _linux_read_net_bytes() -> Tuple[int, int]:
-    sent = 0
-    recv = 0
+    sent = recv = 0
     with open("/proc/net/dev", "r", encoding="utf-8") as f:
         for line in f.readlines()[2:]:
             if ":" not in line:
@@ -135,57 +428,53 @@ def _linux_read_net_bytes() -> Tuple[int, int]:
 
 
 def _windows_read_ram_fallback() -> Tuple[float, float, float]:
-    try:
-        cmd = [
-            "powershell",
-            "-NoProfile",
-            "-Command",
-            "$os=Get-CimInstance Win32_OperatingSystem; \"$($os.TotalVisibleMemorySize),$($os.FreePhysicalMemory)\"",
-        ]
-        out = subprocess.check_output(cmd, text=True, timeout=5).strip()
-        total_kb, free_kb = [float(x) for x in out.split(",")]
+    data = _run_powershell_json(
+        "$os=Get-CimInstance Win32_OperatingSystem; "
+        "@{t=[double]$os.TotalVisibleMemorySize; f=[double]$os.FreePhysicalMemory} | ConvertTo-Json -Compress"
+    )
+    if isinstance(data, dict):
+        total_kb = float(data.get("t") or 0)
+        free_kb = float(data.get("f") or 0)
         total_mb = total_kb / 1024.0
         used_mb = max(0.0, (total_kb - free_kb) / 1024.0)
-        pct = (used_mb / total_mb * 100.0) if total_mb > 0 else 0.0
-        return total_mb, used_mb, pct
-    except Exception:
-        return 0.0, 0.0, 0.0
+        return total_mb, used_mb, (used_mb / total_mb * 100.0) if total_mb > 0 else 0.0
+    return 0.0, 0.0, 0.0
 
 
 class MetricsCollector:
-    """Coleta métricas com cálculo diferencial de rede e CPU."""
-
-    def __init__(self) -> None:
+    def __init__(self, inventory_interval: int = 600) -> None:
         self._last_net_ts = 0.0
         self._last_net_sent = 0
         self._last_net_recv = 0
         self._last_cpu_times: Optional[Tuple[int, int]] = None
-
+        self._last_inventory_ts = 0.0
+        self._inventory_interval = max(60, inventory_interval)
+        self._cached_identity: Dict[str, str] = {}
+        self._cpu_model = get_cpu_model()
         if HAS_PSUTIL:
             try:
                 psutil.cpu_percent(interval=None)
             except Exception:
                 pass
 
-    def collect(self, host_id: str, group_name: str) -> Dict[str, Any]:
+    def collect(self, host_id: str, group_name: str, force_inventory: bool = False) -> Dict[str, Any]:
         now = time.time()
         os_name = platform.system()
         os_version = platform.release()
         arch = platform.machine()
         cpu_cores = os.cpu_count() or 1
 
-        # CPU
         cpu_pct = 0.0
         if HAS_PSUTIL:
             try:
-                cpu_pct = float(psutil.cpu_percent(interval=0.25))
+                cpu_pct = float(psutil.cpu_percent(interval=0.2))
             except Exception:
                 cpu_pct = 0.0
         elif os_name.lower() == "linux":
             try:
                 idle1, total1 = self._last_cpu_times or _linux_read_cpu_times()
                 if self._last_cpu_times is None:
-                    time.sleep(0.25)
+                    time.sleep(0.2)
                 idle2, total2 = _linux_read_cpu_times()
                 self._last_cpu_times = (idle2, total2)
                 dt = total2 - total1
@@ -194,7 +483,6 @@ class MetricsCollector:
             except Exception:
                 cpu_pct = 0.0
 
-        # Memória RAM
         ram_total_mb = ram_used_mb = ram_pct = 0.0
         if HAS_PSUTIL:
             try:
@@ -212,7 +500,6 @@ class MetricsCollector:
         elif os_name.lower() == "windows":
             ram_total_mb, ram_used_mb, ram_pct = _windows_read_ram_fallback()
 
-        # Disco (raiz do sistema)
         disk_total_gb = disk_used_gb = disk_pct = 0.0
         disk_root = "C:\\" if os_name.lower() == "windows" else "/"
         try:
@@ -223,7 +510,6 @@ class MetricsCollector:
         except Exception:
             pass
 
-        # Uptime
         uptime_seconds = 0.0
         if HAS_PSUTIL:
             try:
@@ -236,7 +522,6 @@ class MetricsCollector:
             except Exception:
                 pass
 
-        # Rede (KB/s)
         net_sent_kb = net_recv_kb = 0.0
         sent_bytes = recv_bytes = 0
         try:
@@ -245,25 +530,29 @@ class MetricsCollector:
                 sent_bytes, recv_bytes = nio.bytes_sent, nio.bytes_recv
             elif os_name.lower() == "linux":
                 sent_bytes, recv_bytes = _linux_read_net_bytes()
-
             if self._last_net_ts > 0 and (sent_bytes or recv_bytes):
                 dt = max(0.1, now - self._last_net_ts)
                 net_sent_kb = max(0.0, (sent_bytes - self._last_net_sent) / 1024.0 / dt)
                 net_recv_kb = max(0.0, (recv_bytes - self._last_net_recv) / 1024.0 / dt)
-
             self._last_net_ts = now
             self._last_net_sent = sent_bytes
             self._last_net_recv = recv_bytes
         except Exception:
             pass
 
-        # Usuário atual e detalhes extras
-        current_user = ""
-        try:
-            current_user = os.environ.get("USER") or os.environ.get("USERNAME") or ""
-        except Exception:
-            pass
+        inventory_payload: Optional[Dict[str, Any]] = None
+        if force_inventory or (now - self._last_inventory_ts) >= self._inventory_interval or not self._cached_identity:
+            self._cached_identity = collect_system_identity()
+            inventory_payload = {
+                "collected_at": now,
+                "disks": collect_disks_inventory(),
+                "interfaces": collect_network_interfaces(),
+                "installed_software": collect_installed_software(limit=300),
+                "running_services": collect_services(limit=80),
+            }
+            self._last_inventory_ts = now
 
+        ident = self._cached_identity
         return {
             "host_id": host_id,
             "hostname": socket.gethostname(),
@@ -272,7 +561,7 @@ class MetricsCollector:
             "os_name": os_name,
             "os_version": os_version,
             "arch": arch,
-            "cpu_model": get_cpu_model(),
+            "cpu_model": self._cpu_model,
             "cpu_cores": cpu_cores,
             "cpu_pct": round(cpu_pct, 1),
             "ram_total_mb": round(ram_total_mb, 1),
@@ -286,16 +575,88 @@ class MetricsCollector:
             "uptime_seconds": round(uptime_seconds, 0),
             "agent_version": AGENT_VERSION,
             "group_name": group_name,
+            "manufacturer": ident.get("manufacturer", ""),
+            "model": ident.get("model", ""),
+            "serial_number": ident.get("serial_number", ""),
+            "domain": ident.get("domain", ""),
+            "logged_user": ident.get("logged_user", ""),
+            "inventory": inventory_payload,
             "extra": {
-                "user": current_user,
                 "python": platform.python_version(),
                 "has_psutil": HAS_PSUTIL,
+                "frozen": bool(getattr(sys, "frozen", False)),
                 "platform_detail": platform.platform(),
             },
         }
 
 
-def http_json(method: str, url: str, token: str, body: Optional[Dict[str, Any]] = None, timeout: int = 15) -> Dict[str, Any]:
+# --- Scanner LAN opcional (para enviar vizinhos ao SaaS) ---
+
+def _read_arp_map() -> Dict[str, str]:
+    arp_map: Dict[str, str] = {}
+    if platform.system().lower() == "linux":
+        try:
+            for line in Path("/proc/net/arp").read_text(encoding="utf-8").splitlines()[1:]:
+                parts = line.split()
+                if len(parts) >= 4 and parts[3] != "00:00:00:00:00:00":
+                    arp_map[parts[0]] = parts[3].lower()
+            if arp_map:
+                return arp_map
+        except Exception:
+            pass
+    try:
+        proc = subprocess.run(["arp", "-a"], capture_output=True, text=True, timeout=6, errors="replace")
+        pat = re.compile(r"(\d{1,3}(?:\.\d{1,3}){3}).*?([0-9a-fA-F]{2}(?:[:-][0-9a-fA-F]{2}){5})")
+        for m in pat.finditer(proc.stdout or ""):
+            mac = m.group(2).replace("-", ":").lower()
+            if mac not in ("ff:ff:ff:ff:ff:ff", "00:00:00:00:00:00"):
+                arp_map[m.group(1)] = mac
+    except Exception:
+        pass
+    return arp_map
+
+
+def _ping_one(ip_str: str) -> Optional[Dict[str, Any]]:
+    is_win = platform.system().lower() == "windows"
+    cmd = ["ping", "-n", "1", "-w", "400", ip_str] if is_win else ["ping", "-c", "1", "-W", "1", ip_str]
+    t0 = time.perf_counter()
+    try:
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, timeout=1.8, errors="replace")
+        if proc.returncode == 0:
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            m = re.search(r"time[=<]\s*([\d.]+)\s*ms", proc.stdout or "", re.IGNORECASE)
+            if m:
+                ms = round(float(m.group(1)), 1)
+            try:
+                hn, _, _ = socket.gethostbyaddr(ip_str)
+            except Exception:
+                hn = ""
+            return {"ip_address": ip_str, "hostname": hn, "mac_address": "", "is_alive": True, "open_ports": [], "latency_ms": ms}
+    except Exception:
+        pass
+    return None
+
+
+def scan_local_subnet(subnet_str: Optional[str] = None) -> Tuple[str, List[Dict[str, Any]]]:
+    if not subnet_str:
+        ip = get_local_ip()
+        subnet_str = str(ipaddress.ip_network(f"{ip}/24", strict=False))
+    net = ipaddress.ip_network(subnet_str, strict=False)
+    targets = [str(ip) for ip in net.hosts()][:254]
+    found: List[Dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=32) as ex:
+        futs = [ex.submit(_ping_one, ip) for ip in targets]
+        for f in as_completed(futs):
+            res = f.result()
+            if res:
+                found.append(res)
+    arp = _read_arp_map()
+    for item in found:
+        item["mac_address"] = arp.get(item["ip_address"], "")
+    return str(net), found
+
+
+def http_json(method: str, url: str, token: str, body: Optional[Dict[str, Any]] = None, timeout: int = 20) -> Dict[str, Any]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {
         "Content-Type": "application/json",
@@ -310,15 +671,12 @@ def http_json(method: str, url: str, token: str, body: Optional[Dict[str, Any]] 
 
 
 def execute_task(task: Dict[str, Any]) -> Dict[str, Any]:
-    """Executa um comando/script remoto no shell apropriado do SO."""
     command = task.get("command") or ""
     shell_pref = (task.get("shell") or "auto").lower()
     timeout_sec = int(task.get("timeout_seconds") or 120)
     system = platform.system().lower()
-
     if shell_pref == "auto":
         shell_pref = "powershell" if system == "windows" else "bash"
-
     if shell_pref == "powershell":
         cmd_list = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command]
     elif shell_pref == "cmd":
@@ -326,84 +684,84 @@ def execute_task(task: Dict[str, Any]) -> Dict[str, Any]:
     elif shell_pref == "sh":
         cmd_list = ["/bin/sh", "-c", command]
     else:
-        bash_bin = shutil.which("bash") or "/bin/sh"
-        cmd_list = [bash_bin, "-c", command]
-
+        cmd_list = [shutil.which("bash") or "/bin/sh", "-c", command]
     try:
-        proc = subprocess.run(
-            cmd_list,
-            capture_output=True,
-            text=True,
-            timeout=timeout_sec,
-        )
-        return {
-            "status": "success" if proc.returncode == 0 else "failed",
-            "exit_code": proc.returncode,
-            "stdout": proc.stdout or "",
-            "stderr": proc.stderr or "",
-        }
+        proc = subprocess.run(cmd_list, capture_output=True, text=True, timeout=timeout_sec)
+        return {"status": "success" if proc.returncode == 0 else "failed", "exit_code": proc.returncode, "stdout": proc.stdout or "", "stderr": proc.stderr or ""}
     except subprocess.TimeoutExpired as exc:
-        return {
-            "status": "timeout",
-            "exit_code": -1,
-            "stdout": exc.stdout if isinstance(exc.stdout, str) else "",
-            "stderr": f"Execução excedeu o limite de {timeout_sec}s.",
-        }
+        return {"status": "timeout", "exit_code": -1, "stdout": exc.stdout if isinstance(exc.stdout, str) else "", "stderr": f"Timeout ({timeout_sec}s)."}
     except Exception as exc:
-        return {
-            "status": "failed",
-            "exit_code": -1,
-            "stdout": "",
-            "stderr": f"Erro ao executar tarefa: {exc}",
-        }
-
-
-def run_cycle(server_url: str, token: str, host_id: str, group_name: str, collector: MetricsCollector) -> None:
-    payload = collector.collect(host_id=host_id, group_name=group_name)
-    hb_url = f"{server_url}/api/agent/heartbeat"
-    http_json("POST", hb_url, token, body=payload)
-
-    # Busca tarefas pendentes
-    poll_url = f"{server_url}/api/agent/tasks/{host_id}"
-    res = http_json("GET", poll_url, token)
-    tasks: List[Dict[str, Any]] = res.get("tasks") or []
-    for task in tasks:
-        task_id = task["id"]
-        print(f"[SonarGrid] Executando tarefa {task_id}: {task.get('title', '')}", flush=True)
-        outcome = execute_task(task)
-        result_url = f"{server_url}/api/agent/tasks/{task_id}/result"
-        http_json("POST", result_url, token, body=outcome, timeout=30)
-        print(f"[SonarGrid] Tarefa {task_id} concluída com status={outcome['status']} code={outcome['exit_code']}", flush=True)
+        return {"status": "failed", "exit_code": -1, "stdout": "", "stderr": str(exc)}
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="SonarGrid Student Agent")
-    parser.add_argument("--server", default=os.environ.get("SONARGRID_SERVER", "http://127.0.0.1:8000"), help="URL do servidor central")
-    parser.add_argument("--token", default=os.environ.get("SONARGRID_TOKEN", ""), help="Token de autenticação do agente")
-    parser.add_argument("--interval", type=int, default=int(os.environ.get("SONARGRID_INTERVAL", "10")), help="Intervalo de envio em segundos")
-    parser.add_argument("--group", default=os.environ.get("SONARGRID_GROUP", "Laboratório"), help="Grupo/sala desta máquina")
-    parser.add_argument("--once", action="store_true", help="Executa apenas um ciclo de envio e sai")
+    parser = argparse.ArgumentParser(description="SonarGrid Agent v2 (Inventário & Descoberta)")
+    parser.add_argument("--config", default=None, help="Caminho para config.json")
+    parser.add_argument("--server", default=None, help="URL do servidor SonarGrid SaaS")
+    parser.add_argument("--token", default=None, help="Token de autenticação do agente")
+    parser.add_argument("--interval", type=int, default=None, help="Intervalo de heartbeat em segundos")
+    parser.add_argument("--inventory-interval", type=int, default=None, help="Intervalo de inventário completo em segundos")
+    parser.add_argument("--group", default=None, help="Grupo/sala/organização desta máquina")
+    parser.add_argument("--scan-local", action="store_true", help="Escaneia a sub-rede LAN e envia dispositivos ao SaaS")
+    parser.add_argument("--scan-subnet", default=None, help="Sub-rede CIDR para scanner LAN (padrão: /24 local)")
+    parser.add_argument("--scan-interval", type=int, default=None, help="Intervalo entre scans LAN em segundos")
+    parser.add_argument("--allow-remote", action="store_true", help="Permite execução remota de tarefas (desabilitado na v1)")
+    parser.add_argument("--once", action="store_true", help="Executa apenas um ciclo completo e encerra")
     args = parser.parse_args()
 
-    server_url = args.server.rstrip("/")
-    state_dir = Path.home() / ".sonargrid"
+    cfg = load_config_file(args.config)
+    server_url = (args.server or os.environ.get("SONARGRID_SERVER") or cfg.get("server_url") or "http://127.0.0.1:8000").rstrip("/")
+    token = args.token if args.token is not None else (os.environ.get("SONARGRID_TOKEN") or cfg.get("agent_token") or cfg.get("token") or "")
+    interval = int(args.interval or os.environ.get("SONARGRID_INTERVAL") or cfg.get("interval") or 30)
+    inv_interval = int(args.inventory_interval or cfg.get("inventory_interval") or 600)
+    group_name = args.group or os.environ.get("SONARGRID_GROUP") or cfg.get("group_name") or cfg.get("group") or "Geral"
+    scan_local = bool(args.scan_local or cfg.get("scan_local", False))
+    scan_subnet = args.scan_subnet or cfg.get("scan_subnet") or None
+    scan_interval = int(args.scan_interval or cfg.get("scan_interval") or 900)
+    allow_remote = bool(args.allow_remote or cfg.get("allow_remote", False))
+
+    state_dir = get_state_dir()
     host_id = get_host_id(state_dir)
-    collector = MetricsCollector()
+    collector = MetricsCollector(inventory_interval=inv_interval)
+    last_scan_ts = 0.0
 
-    print(f"[SonarGrid Agent v{AGENT_VERSION}] host_id={host_id} server={server_url} psutil={HAS_PSUTIL}", flush=True)
-
-    if args.once:
-        run_cycle(server_url, args.token, host_id, args.group, collector)
-        return
+    print(
+        f"[SonarGrid Agent v{AGENT_VERSION}] host_id={host_id} server={server_url} "
+        f"group={group_name} mode={'full' if allow_remote else 'inventory'} scan_local={scan_local} psutil={HAS_PSUTIL}",
+        flush=True,
+    )
 
     while True:
         try:
-            run_cycle(server_url, args.token, host_id, args.group, collector)
+            payload = collector.collect(host_id=host_id, group_name=group_name, force_inventory=args.once)
+            http_json("POST", f"{server_url}/api/agent/heartbeat", token, body=payload, timeout=30)
+
+            if scan_local and (args.once or (time.time() - last_scan_ts) >= scan_interval):
+                subnet, devices = scan_local_subnet(scan_subnet)
+                http_json(
+                    "POST",
+                    f"{server_url}/api/agent/discovery",
+                    token,
+                    body={"host_id": host_id, "subnet": subnet, "devices": devices},
+                    timeout=30,
+                )
+                last_scan_ts = time.time()
+                print(f"[SonarGrid] Scan LAN enviado: {subnet} ({len(devices)} dispositivos)", flush=True)
+
+            if allow_remote:
+                res = http_json("GET", f"{server_url}/api/agent/tasks/{host_id}", token)
+                for task in (res.get("tasks") or []):
+                    tid = task["id"]
+                    outcome = execute_task(task)
+                    http_json("POST", f"{server_url}/api/agent/tasks/{tid}/result", token, body=outcome, timeout=30)
         except urllib.error.HTTPError as e:
             print(f"[SonarGrid] Erro HTTP {e.code}: {e.reason}", file=sys.stderr, flush=True)
         except Exception as e:
             print(f"[SonarGrid] Falha na comunicação: {e}", file=sys.stderr, flush=True)
-        time.sleep(max(3, args.interval))
+
+        if args.once:
+            break
+        time.sleep(max(5, interval))
 
 
 if __name__ == "__main__":
