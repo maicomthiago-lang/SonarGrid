@@ -1,0 +1,604 @@
+"""
+Camada de persistência SQLite para o LabWatch.
+Armazena hosts monitorados, histórico de métricas, tarefas remotas,
+resultados de descoberta de rede e configurações (incluindo token do agente).
+"""
+
+import json
+import os
+import secrets
+import sqlite3
+import time
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+DB_PATH = Path(os.environ.get("LABWATCH_DB_PATH", Path(__file__).parent / "labwatch.db"))
+HOST_OFFLINE_THRESHOLD_SECONDS = int(os.environ.get("LABWATCH_OFFLINE_SECONDS", "90"))
+
+
+def init_db() -> None:
+    """Cria as tabelas necessárias caso ainda não existam."""
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with get_conn() as conn:
+        conn.executescript(
+            """
+            PRAGMA journal_mode=WAL;
+            PRAGMA foreign_keys=ON;
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS hosts (
+                id TEXT PRIMARY KEY,
+                hostname TEXT NOT NULL,
+                alias TEXT,
+                ip_address TEXT,
+                mac_address TEXT,
+                os_name TEXT,
+                os_version TEXT,
+                arch TEXT,
+                cpu_model TEXT,
+                cpu_cores INTEGER DEFAULT 0,
+                ram_total_mb REAL DEFAULT 0,
+                disk_total_gb REAL DEFAULT 0,
+                uptime_seconds REAL DEFAULT 0,
+                agent_version TEXT,
+                group_name TEXT DEFAULT 'Laboratório',
+                tags_json TEXT DEFAULT '[]',
+                last_cpu_pct REAL DEFAULT 0,
+                last_ram_pct REAL DEFAULT 0,
+                last_disk_pct REAL DEFAULT 0,
+                last_net_sent_kb REAL DEFAULT 0,
+                last_net_recv_kb REAL DEFAULT 0,
+                extra_json TEXT DEFAULT '{}',
+                first_seen REAL NOT NULL,
+                last_seen REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS metrics_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                host_id TEXT NOT NULL,
+                timestamp REAL NOT NULL,
+                cpu_pct REAL DEFAULT 0,
+                ram_pct REAL DEFAULT 0,
+                ram_used_mb REAL DEFAULT 0,
+                disk_pct REAL DEFAULT 0,
+                disk_used_gb REAL DEFAULT 0,
+                net_sent_kb REAL DEFAULT 0,
+                net_recv_kb REAL DEFAULT 0,
+                FOREIGN KEY (host_id) REFERENCES hosts(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_metrics_host_ts
+                ON metrics_history(host_id, timestamp DESC);
+
+            CREATE TABLE IF NOT EXISTS tasks (
+                id TEXT PRIMARY KEY,
+                host_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                shell TEXT NOT NULL DEFAULT 'auto',
+                command TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                exit_code INTEGER,
+                stdout TEXT DEFAULT '',
+                stderr TEXT DEFAULT '',
+                timeout_seconds INTEGER DEFAULT 120,
+                created_by TEXT DEFAULT 'dashboard',
+                created_at REAL NOT NULL,
+                started_at REAL,
+                finished_at REAL,
+                FOREIGN KEY (host_id) REFERENCES hosts(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_tasks_host_status
+                ON tasks(host_id, status);
+
+            CREATE TABLE IF NOT EXISTS discovery_results (
+                ip_address TEXT PRIMARY KEY,
+                hostname TEXT,
+                mac_address TEXT,
+                is_alive INTEGER NOT NULL DEFAULT 1,
+                open_ports_json TEXT DEFAULT '[]',
+                latency_ms REAL,
+                subnet TEXT,
+                discovered_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS discovery_scans (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                subnet TEXT NOT NULL,
+                total_ips INTEGER DEFAULT 0,
+                alive_count INTEGER DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'running',
+                started_at REAL NOT NULL,
+                finished_at REAL
+            );
+            """
+        )
+
+        # Garante existência de um token de agente padrão
+        row = conn.execute("SELECT value FROM settings WHERE key = 'agent_token'").fetchone()
+        if not row:
+            env_token = os.environ.get("LABWATCH_AGENT_TOKEN", "").strip()
+            token = env_token if env_token else f"lw_{secrets.token_hex(16)}"
+            conn.execute(
+                "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
+                ("agent_token", token, time.time()),
+            )
+
+
+@contextmanager
+def get_conn():
+    conn = sqlite3.connect(str(DB_PATH), timeout=15.0)
+    conn.row_factory = sqlite3.Row
+    try:
+        yield conn
+        conn.commit()
+    except Exception:
+        conn.rollback()
+        raise
+    finally:
+        conn.close()
+
+
+def get_setting(key: str, default: Optional[str] = None) -> Optional[str]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+
+
+def set_setting(key: str, value: str) -> None:
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO settings (key, value, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+            """,
+            (key, value, time.time()),
+        )
+
+
+def get_agent_token() -> str:
+    return get_setting("agent_token", "") or ""
+
+
+def rotate_agent_token() -> str:
+    new_token = f"lw_{secrets.token_hex(16)}"
+    set_setting("agent_token", new_token)
+    return new_token
+
+
+def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
+    now = time.time()
+    host_id = payload["host_id"]
+    tags_json = json.dumps(payload.get("tags") or [], ensure_ascii=False)
+    extra_json = json.dumps(payload.get("extra") or {}, ensure_ascii=False)
+
+    with get_conn() as conn:
+        existing = conn.execute("SELECT id, alias, group_name, tags_json FROM hosts WHERE id = ?", (host_id,)).fetchone()
+        if existing:
+            conn.execute(
+                """
+                UPDATE hosts SET
+                    hostname = ?,
+                    ip_address = ?,
+                    mac_address = ?,
+                    os_name = ?,
+                    os_version = ?,
+                    arch = ?,
+                    cpu_model = ?,
+                    cpu_cores = ?,
+                    ram_total_mb = ?,
+                    disk_total_gb = ?,
+                    uptime_seconds = ?,
+                    agent_version = ?,
+                    last_cpu_pct = ?,
+                    last_ram_pct = ?,
+                    last_disk_pct = ?,
+                    last_net_sent_kb = ?,
+                    last_net_recv_kb = ?,
+                    extra_json = ?,
+                    last_seen = ?
+                WHERE id = ?
+                """,
+                (
+                    payload.get("hostname") or host_id,
+                    payload.get("ip_address") or "",
+                    payload.get("mac_address") or "",
+                    payload.get("os_name") or "Desconhecido",
+                    payload.get("os_version") or "",
+                    payload.get("arch") or "",
+                    payload.get("cpu_model") or "",
+                    int(payload.get("cpu_cores") or 0),
+                    float(payload.get("ram_total_mb") or 0),
+                    float(payload.get("disk_total_gb") or 0),
+                    float(payload.get("uptime_seconds") or 0),
+                    payload.get("agent_version") or "1.0.0",
+                    float(payload.get("cpu_pct") or 0),
+                    float(payload.get("ram_pct") or 0),
+                    float(payload.get("disk_pct") or 0),
+                    float(payload.get("net_sent_kb") or 0),
+                    float(payload.get("net_recv_kb") or 0),
+                    extra_json,
+                    now,
+                    host_id,
+                ),
+            )
+        else:
+            conn.execute(
+                """
+                INSERT INTO hosts (
+                    id, hostname, alias, ip_address, mac_address,
+                    os_name, os_version, arch, cpu_model, cpu_cores,
+                    ram_total_mb, disk_total_gb, uptime_seconds, agent_version,
+                    group_name, tags_json,
+                    last_cpu_pct, last_ram_pct, last_disk_pct,
+                    last_net_sent_kb, last_net_recv_kb,
+                    extra_json, first_seen, last_seen
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    host_id,
+                    payload.get("hostname") or host_id,
+                    payload.get("alias"),
+                    payload.get("ip_address") or "",
+                    payload.get("mac_address") or "",
+                    payload.get("os_name") or "Desconhecido",
+                    payload.get("os_version") or "",
+                    payload.get("arch") or "",
+                    payload.get("cpu_model") or "",
+                    int(payload.get("cpu_cores") or 0),
+                    float(payload.get("ram_total_mb") or 0),
+                    float(payload.get("disk_total_gb") or 0),
+                    float(payload.get("uptime_seconds") or 0),
+                    payload.get("agent_version") or "1.0.0",
+                    payload.get("group_name") or "Laboratório",
+                    tags_json,
+                    float(payload.get("cpu_pct") or 0),
+                    float(payload.get("ram_pct") or 0),
+                    float(payload.get("disk_pct") or 0),
+                    float(payload.get("net_sent_kb") or 0),
+                    float(payload.get("net_recv_kb") or 0),
+                    extra_json,
+                    now,
+                    now,
+                ),
+            )
+
+        conn.execute(
+            """
+            INSERT INTO metrics_history (
+                host_id, timestamp, cpu_pct, ram_pct, ram_used_mb,
+                disk_pct, disk_used_gb, net_sent_kb, net_recv_kb
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                host_id,
+                now,
+                float(payload.get("cpu_pct") or 0),
+                float(payload.get("ram_pct") or 0),
+                float(payload.get("ram_used_mb") or 0),
+                float(payload.get("disk_pct") or 0),
+                float(payload.get("disk_used_gb") or 0),
+                float(payload.get("net_sent_kb") or 0),
+                float(payload.get("net_recv_kb") or 0),
+            ),
+        )
+
+        # Limpeza leve: mantém até 1000 pontos por host
+        conn.execute(
+            """
+            DELETE FROM metrics_history
+            WHERE host_id = ? AND id NOT IN (
+                SELECT id FROM metrics_history WHERE host_id = ? ORDER BY timestamp DESC LIMIT 1000
+            )
+            """,
+            (host_id, host_id),
+        )
+
+    return {"host_id": host_id, "server_time": now}
+
+
+def _format_host(row: sqlite3.Row, now: Optional[float] = None) -> Dict[str, Any]:
+    now = now or time.time()
+    d = dict(row)
+    d["tags"] = json.loads(d.pop("tags_json", "[]") or "[]")
+    d["extra"] = json.loads(d.pop("extra_json", "{}") or "{}")
+    age = max(0.0, now - (d.get("last_seen") or 0))
+    d["seconds_since_seen"] = round(age, 1)
+    d["status"] = "online" if age <= HOST_OFFLINE_THRESHOLD_SECONDS else "offline"
+    return d
+
+
+def list_hosts() -> List[Dict[str, Any]]:
+    now = time.time()
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM hosts ORDER BY hostname ASC").fetchall()
+        return [_format_host(r, now) for r in rows]
+
+
+def get_host(host_id: str) -> Optional[Dict[str, Any]]:
+    now = time.time()
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM hosts WHERE id = ?", (host_id,)).fetchone()
+        return _format_host(row, now) if row else None
+
+
+def update_host_meta(host_id: str, alias: Optional[str], group_name: Optional[str], tags: Optional[List[str]]) -> bool:
+    with get_conn() as conn:
+        row = conn.execute("SELECT id FROM hosts WHERE id = ?", (host_id,)).fetchone()
+        if not row:
+            return False
+        updates = []
+        params: List[Any] = []
+        if alias is not None:
+            updates.append("alias = ?")
+            params.append(alias.strip() or None)
+        if group_name is not None:
+            updates.append("group_name = ?")
+            params.append(group_name.strip() or "Laboratório")
+        if tags is not None:
+            updates.append("tags_json = ?")
+            params.append(json.dumps(tags, ensure_ascii=False))
+        if updates:
+            params.append(host_id)
+            conn.execute(f"UPDATE hosts SET {', '.join(updates)} WHERE id = ?", params)
+        return True
+
+
+def delete_host(host_id: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM hosts WHERE id = ?", (host_id,))
+        return cur.rowcount > 0
+
+
+def get_host_metrics(host_id: str, limit: int = 60) -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT timestamp, cpu_pct, ram_pct, ram_used_mb, disk_pct, disk_used_gb, net_sent_kb, net_recv_kb
+            FROM metrics_history
+            WHERE host_id = ?
+            ORDER BY timestamp DESC
+            LIMIT ?
+            """,
+            (host_id, limit),
+        ).fetchall()
+        return [dict(r) for r in reversed(rows)]
+
+
+def create_task(
+    task_id: str,
+    host_id: str,
+    title: str,
+    shell: str,
+    command: str,
+    timeout_seconds: int = 120,
+    created_by: str = "dashboard",
+) -> Dict[str, Any]:
+    now = time.time()
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO tasks (
+                id, host_id, title, shell, command, status,
+                timeout_seconds, created_by, created_at
+            ) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?, ?)
+            """,
+            (task_id, host_id, title, shell, command, timeout_seconds, created_by, now),
+        )
+        row = conn.execute("SELECT * FROM tasks WHERE id = ?", (task_id,)).fetchone()
+        return dict(row)
+
+
+def fetch_pending_tasks_for_host(host_id: str) -> List[Dict[str, Any]]:
+    now = time.time()
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM tasks
+            WHERE host_id = ? AND status = 'pending'
+            ORDER BY created_at ASC
+            LIMIT 10
+            """,
+            (host_id,),
+        ).fetchall()
+        result = []
+        for r in rows:
+            conn.execute(
+                "UPDATE tasks SET status = 'running', started_at = ? WHERE id = ?",
+                (now, r["id"]),
+            )
+            d = dict(r)
+            d["status"] = "running"
+            d["started_at"] = now
+            result.append(d)
+        return result
+
+
+def complete_task(
+    task_id: str,
+    status: str,
+    exit_code: Optional[int],
+    stdout: str,
+    stderr: str,
+) -> bool:
+    now = time.time()
+    final_status = status if status in ("success", "failed", "timeout") else ("success" if exit_code == 0 else "failed")
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            UPDATE tasks
+            SET status = ?, exit_code = ?, stdout = ?, stderr = ?, finished_at = ?
+            WHERE id = ?
+            """,
+            (final_status, exit_code, stdout[:200000], stderr[:200000], now, task_id),
+        )
+        return cur.rowcount > 0
+
+
+def list_tasks(host_id: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        if host_id:
+            rows = conn.execute(
+                """
+                SELECT t.*, COALESCE(h.alias, h.hostname, t.host_id) AS host_name, h.ip_address AS host_ip
+                FROM tasks t
+                LEFT JOIN hosts h ON h.id = t.host_id
+                WHERE t.host_id = ?
+                ORDER BY t.created_at DESC
+                LIMIT ?
+                """,
+                (host_id, limit),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT t.*, COALESCE(h.alias, h.hostname, t.host_id) AS host_name, h.ip_address AS host_ip
+                FROM tasks t
+                LEFT JOIN hosts h ON h.id = t.host_id
+                ORDER BY t.created_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def save_discovery_scan_start(subnet: str, total_ips: int) -> int:
+    with get_conn() as conn:
+        cur = conn.execute(
+            "INSERT INTO discovery_scans (subnet, total_ips, status, started_at) VALUES (?, ?, 'running', ?)",
+            (subnet, total_ips, time.time()),
+        )
+        return int(cur.lastrowid)
+
+
+def save_discovery_scan_finish(scan_id: int, alive_count: int, status: str = "completed") -> None:
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE discovery_scans SET alive_count = ?, status = ?, finished_at = ? WHERE id = ?",
+            (alive_count, status, time.time(), scan_id),
+        )
+
+
+def upsert_discovery_results(results: List[Dict[str, Any]], subnet: str) -> None:
+    now = time.time()
+    with get_conn() as conn:
+        for item in results:
+            conn.execute(
+                """
+                INSERT INTO discovery_results (
+                    ip_address, hostname, mac_address, is_alive,
+                    open_ports_json, latency_ms, subnet, discovered_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(ip_address) DO UPDATE SET
+                    hostname = excluded.hostname,
+                    mac_address = COALESCE(NULLIF(excluded.mac_address, ''), discovery_results.mac_address),
+                    is_alive = excluded.is_alive,
+                    open_ports_json = excluded.open_ports_json,
+                    latency_ms = excluded.latency_ms,
+                    subnet = excluded.subnet,
+                    discovered_at = excluded.discovered_at
+                """,
+                (
+                    item["ip_address"],
+                    item.get("hostname") or "",
+                    item.get("mac_address") or "",
+                    1 if item.get("is_alive", True) else 0,
+                    json.dumps(item.get("open_ports") or []),
+                    item.get("latency_ms"),
+                    subnet,
+                    now,
+                ),
+            )
+
+
+def list_discovery_results() -> List[Dict[str, Any]]:
+    hosts = list_hosts()
+    by_ip = {h["ip_address"]: h for h in hosts if h.get("ip_address")}
+    by_mac = {h["mac_address"].lower(): h for h in hosts if h.get("mac_address")}
+
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM discovery_results ORDER BY discovered_at DESC, ip_address ASC").fetchall()
+        results = []
+        for r in rows:
+            d = dict(r)
+            d["open_ports"] = json.loads(d.pop("open_ports_json", "[]") or "[]")
+            d["is_alive"] = bool(d["is_alive"])
+            matched = by_ip.get(d["ip_address"]) or (
+                by_mac.get(d["mac_address"].lower()) if d.get("mac_address") else None
+            )
+            if matched:
+                d["has_agent"] = True
+                d["agent_host_id"] = matched["id"]
+                d["agent_status"] = matched["status"]
+                d["agent_hostname"] = matched.get("alias") or matched.get("hostname")
+            else:
+                d["has_agent"] = False
+                d["agent_host_id"] = None
+                d["agent_status"] = None
+                d["agent_hostname"] = None
+            results.append(d)
+        return results
+
+
+def get_latest_discovery_scan() -> Optional[Dict[str, Any]]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM discovery_scans ORDER BY id DESC LIMIT 1").fetchone()
+        return dict(row) if row else None
+
+
+def get_overview_stats() -> Dict[str, Any]:
+    hosts = list_hosts()
+    total = len(hosts)
+    online = sum(1 for h in hosts if h["status"] == "online")
+    offline = total - online
+    avg_cpu = round(sum(h["last_cpu_pct"] for h in hosts if h["status"] == "online") / online, 1) if online else 0.0
+    avg_ram = round(sum(h["last_ram_pct"] for h in hosts if h["status"] == "online") / online, 1) if online else 0.0
+    avg_disk = round(sum(h["last_disk_pct"] for h in hosts if h["status"] == "online") / online, 1) if online else 0.0
+
+    os_breakdown: Dict[str, int] = {}
+    for h in hosts:
+        key = h.get("os_name") or "Outro"
+        os_breakdown[key] = os_breakdown.get(key, 0) + 1
+
+    with get_conn() as conn:
+        pending_tasks = conn.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('pending','running')").fetchone()[0]
+        failed_tasks = conn.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('failed','timeout')").fetchone()[0]
+        total_tasks = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+        discovered_count = conn.execute("SELECT COUNT(*) FROM discovery_results").fetchone()[0]
+
+    alerts = []
+    for h in hosts:
+        name = h.get("alias") or h["hostname"]
+        if h["status"] == "offline":
+            alerts.append({"severity": "critical", "host_id": h["id"], "host_name": name, "message": "Host offline (sem heartbeat)"})
+        else:
+            if h["last_cpu_pct"] >= 90:
+                alerts.append({"severity": "warning", "host_id": h["id"], "host_name": name, "message": f"CPU alta ({h['last_cpu_pct']:.1f}%)"})
+            if h["last_ram_pct"] >= 90:
+                alerts.append({"severity": "warning", "host_id": h["id"], "host_name": name, "message": f"Memória RAM crítica ({h['last_ram_pct']:.1f}%)"})
+            if h["last_disk_pct"] >= 90:
+                alerts.append({"severity": "warning", "host_id": h["id"], "host_name": name, "message": f"Disco quase cheio ({h['last_disk_pct']:.1f}%)"})
+
+    return {
+        "hosts_total": total,
+        "hosts_online": online,
+        "hosts_offline": offline,
+        "avg_cpu_pct": avg_cpu,
+        "avg_ram_pct": avg_ram,
+        "avg_disk_pct": avg_disk,
+        "pending_tasks": pending_tasks,
+        "failed_tasks": failed_tasks,
+        "total_tasks": total_tasks,
+        "discovered_count": discovered_count,
+        "os_breakdown": os_breakdown,
+        "alerts": alerts[:20],
+        "offline_threshold_seconds": HOST_OFFLINE_THRESHOLD_SECONDS,
+    }

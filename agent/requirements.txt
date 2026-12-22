@@ -1,0 +1,2 @@
+# Opcional: o agente funciona sem dependências externas, mas com psutil as métricas ficam mais precisas.
+psutil>=5.9.0

@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LabWatch — Monitoramento e Automação de Rede Local</title>
+  <meta name="description" content="Subsistema central estilo Zabbix para descoberta de rede local, monitoramento de hosts e execução/instalação remota via agente.">
+  <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+            <path d="M8 21h8M12 17v4"></path>
+            <polyline points="6 10 9 10 11 7 13 13 15 10 18 10"></polyline>
+          </svg>
+        </div>
+        <div>
+          <span class="brand-name">LabWatch</span>
+          <span class="brand-sub">Monitor de Rede Local</span>
+        </div>
+      </div>
+
+      <nav class="nav-list" aria-label="Navegação principal">
+        <button class="nav-btn active" data-view="overview" id="nav-overview">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
+          Visão Geral
+        </button>
+        <button class="nav-btn" data-view="hosts" id="nav-hosts">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="6" rx="1"></rect><rect x="2" y="14" width="20" height="6" rx="1"></rect><line x1="6" y1="7" x2="6.01" y2="7"></line><line x1="6" y1="17" x2="6.01" y2="17"></line></svg>
+          Hosts
+        </button>
+        <button class="nav-btn" data-view="discovery" id="nav-discovery">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"></circle><path d="M12 3a14 14 0 0 1 0 18M3 12h18"></path></svg>
+          Descoberta de Rede
+        </button>
+        <button class="nav-btn" data-view="tasks" id="nav-tasks">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"></polyline><line x1="12" y1="19" x2="20" y2="19"></line></svg>
+          Tarefas &amp; Deploy
+        </button>
+        <button class="nav-btn" data-view="agent" id="nav-agent">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
+          Agente (Alunos)
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="live-indicator">
+          <span class="dot dot-online"></span>
+          <span>Monitoramento Ativo</span>
+        </div>
+        <div id="last-refresh-label">Atualizado agora</div>
+      </div>
+    </aside>
+
+    <main class="main-area">
+      <header class="topbar">
+        <div class="page-title">
+          <h1 id="page-heading">Visão Geral</h1>
+          <p id="page-subtitle">Status consolidado dos hosts monitorados, descoberta e tarefas remotas.</p>
+        </div>
+        <div class="topbar-actions">
+          <button class="btn" id="btn-refresh">Atualizar</button>
+          <button class="btn btn-primary" id="btn-quick-task">+ Nova Tarefa</button>
+        </div>
+      </header>
+
+      <!-- VIEW: VISÃO GERAL -->
+      <section class="view active" id="view-overview">
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Hosts Online</span><span class="dot dot-online"></span></div>
+            <div class="kpi-value" id="kpi-online">0</div>
+            <div class="kpi-meta" id="kpi-total-meta">de 0 cadastrados</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Hosts Offline</span><span class="dot dot-offline"></span></div>
+            <div class="kpi-value" id="kpi-offline">0</div>
+            <div class="kpi-meta" id="kpi-discovered-meta">0 encontrados na rede</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>CPU Média</span></div>
+            <div class="kpi-value" id="kpi-cpu">0%</div>
+            <div class="kpi-meta">Hosts online</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>RAM Média</span></div>
+            <div class="kpi-value" id="kpi-ram">0%</div>
+            <div class="kpi-meta">Hosts online</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label"><span>Tarefas Pendentes</span></div>
+            <div class="kpi-value" id="kpi-pending-tasks">0</div>
+            <div class="kpi-meta" id="kpi-total-tasks-meta">0 executadas no total</div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title">Alertas Ativos</h2>
+              <span class="badge badge-muted" id="alerts-count-badge">0 alertas</span>
+            </div>
+            <div class="panel-body" id="overview-alerts">
+              <div class="empty-state">Nenhum alerta ativo no momento.</div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title">Sistemas Operacionais</h2>
+            </div>
+            <div class="panel-body" id="overview-os">
+              <div class="empty-state">Aguardando primeiro agente conectado.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Hosts Recentes</h2>
+            <button class="btn btn-sm" data-goto="hosts">Ver todos</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Host</th>
+                  <th>IP / SO</th>
+                  <th>Status</th>
+                  <th>CPU</th>
+                  <th>RAM</th>
+                  <th>Disco</th>
+                  <th>Ações</th>
+                </tr>
+              </thead>
+              <tbody id="overview-hosts-tbody">
+                <tr><td colspan="7" class="empty-state">Nenhum host registrado ainda. Vá em "Agente (Alunos)" para instalar nas máquinas.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: HOSTS -->
+      <section class="view" id="view-hosts">
+        <div class="panel">
+          <div class="panel-header">
+            <div class="toolbar">
+              <input type="search" class="input" id="hosts-search" placeholder="Buscar por nome, IP, grupo ou SO..." style="width: 260px;">
+              <select class="select" id="hosts-status-filter" style="width: 150px;">
+                <option value="all">Todos os status</option>
+                <option value="online">Online</option>
+                <option value="offline">Offline</option>
+              </select>
+            </div>
+            <div class="toolbar">
+              <span id="selected-count-label" class="badge badge-muted">0 selecionados</span>
+              <button class="btn btn-primary btn-sm" id="btn-deploy-selected" disabled>Enviar Tarefa aos Selecionados</button>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:36px;"><input type="checkbox" id="hosts-select-all" aria-label="Selecionar todos"></th>
+                  <th>Host / Grupo</th>
+                  <th>IP / MAC</th>
+                  <th>Sistema</th>
+                  <th>Status</th>
+                  <th>CPU</th>
+                  <th>RAM</th>
+                  <th>Disco</th>
+                  <th>Último Contato</th>
+                  <th>Ações</th>
+                </tr>
+              </thead>
+              <tbody id="hosts-tbody">
+                <tr><td colspan="10" class="empty-state">Nenhum host encontrado.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: DESCOBERTA DE REDE -->
+      <section class="view" id="view-discovery">
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Varredura da Rede Local</h2>
+            <span class="badge badge-muted" id="discovery-status-badge">Aguardando</span>
+          </div>
+          <div class="panel-body">
+            <div class="form-grid" style="align-items: end;">
+              <div class="field">
+                <label for="scan-subnet">Sub-rede (CIDR)</label>
+                <input type="text" class="input mono" id="scan-subnet" placeholder="192.168.1.0/24">
+              </div>
+              <div class="field">
+                <label style="display:flex;align-items:center;gap:8px;cursor:pointer;margin-top:22px;">
+                  <input type="checkbox" id="scan-ports" checked style="accent-color: var(--accent-emerald);">
+                  Verificar portas comuns (SSH, HTTP, SMB, RDP, VNC)
+                </label>
+              </div>
+              <div class="field" style="display:flex;justify-content:flex-end;">
+                <button class="btn btn-primary" id="btn-start-scan">Iniciar Varredura</button>
+              </div>
+            </div>
+            <div id="discovery-meta" style="font-size:12px;color:var(--text-muted);">
+              A varredura utiliza ping ICMP, leitura da tabela ARP e DNS reverso para encontrar máquinas ativas na rede.
+            </div>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Dispositivos Descobertos</h2>
+            <span class="badge badge-info" id="discovery-count-badge">0 dispositivos</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>IP</th>
+                  <th>Hostname</th>
+                  <th>MAC Address</th>
+                  <th>Latência</th>
+                  <th>Portas Abertas</th>
+                  <th>Agente LabWatch</th>
+                </tr>
+              </thead>
+              <tbody id="discovery-tbody">
+                <tr><td colspan="6" class="empty-state">Nenhuma varredura executada ainda.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: TAREFAS & DEPLOY -->
+      <section class="view" id="view-tasks">
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Executar Comando / Instalar Subsistema Remotamente</h2>
+          </div>
+          <div class="panel-body">
+            <div class="field" style="margin-bottom:10px;">
+              <label>Receitas rápidas (Templates)</label>
+              <div class="templates-row" id="task-templates"></div>
+            </div>
+
+            <form id="task-form">
+              <div class="form-grid">
+                <div class="field">
+                  <label for="task-title">Título da Tarefa</label>
+                  <input type="text" class="input" id="task-title" placeholder="Ex: Atualizar pacotes e instalar Git" required>
+                </div>
+                <div class="field">
+                  <label for="task-shell">Shell de Execução</label>
+                  <select class="select" id="task-shell">
+                    <option value="auto">Automático (Bash no Linux / PowerShell no Windows)</option>
+                    <option value="bash">Bash (Linux)</option>
+                    <option value="sh">POSIX sh (Linux)</option>
+                    <option value="powershell">PowerShell (Windows)</option>
+                    <option value="cmd">CMD (Windows)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="task-timeout">Timeout (segundos)</label>
+                  <input type="number" class="input" id="task-timeout" min="5" max="1800" value="120">
+                </div>
+              </div>
+
+              <div class="field" style="margin-bottom:14px;">
+                <label for="task-command">Comando / Script</label>
+                <textarea class="textarea" id="task-command" placeholder="Digite o comando ou script a ser executado nos hosts selecionados..." required></textarea>
+              </div>
+
+              <div class="field" style="margin-bottom:16px;">
+                <label>Hosts Alvo</label>
+                <div class="host-checklist" id="task-hosts-checklist">
+                  <span style="color:var(--text-muted);font-size:12.5px;">Nenhum host cadastrado ainda.</span>
+                </div>
+              </div>
+
+              <div style="display:flex;justify-content:flex-end;gap:10px;">
+                <button type="button" class="btn" id="btn-select-all-online">Selecionar Online</button>
+                <button type="submit" class="btn btn-primary" id="btn-submit-task">Enviar Tarefa</button>
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Histórico de Execuções</h2>
+            <button class="btn btn-sm" id="btn-refresh-tasks">Atualizar Lista</button>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Tarefa</th>
+                  <th>Host</th>
+                  <th>Shell</th>
+                  <th>Status</th>
+                  <th>Código</th>
+                  <th>Criada em</th>
+                  <th>Saída</th>
+                </tr>
+              </thead>
+              <tbody id="tasks-tbody">
+                <tr><td colspan="7" class="empty-state">Nenhuma tarefa enviada ainda.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: AGENTE (ALUNOS) -->
+      <section class="view" id="view-agent">
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Configuração do Servidor Central &amp; Token</h2>
+            <button class="btn btn-danger btn-sm" id="btn-rotate-token">Gerar Novo Token</button>
+          </div>
+          <div class="panel-body">
+            <div class="form-grid">
+              <div class="field">
+                <label for="setting-server-url">URL do Servidor Central (ajuste se necessário)</label>
+                <input type="text" class="input mono" id="setting-server-url">
+              </div>
+              <div class="field">
+                <label for="setting-agent-token">Token de Autenticação do Agente</label>
+                <input type="text" class="input mono" id="setting-agent-token" readonly>
+              </div>
+              <div class="field">
+                <label for="setting-group-name">Grupo / Laboratório Padrão</label>
+                <input type="text" class="input" id="setting-group-name" value="Laboratório-01">
+              </div>
+            </div>
+            <div style="display:flex;gap:10px;flex-wrap:wrap;margin-top:8px;">
+              <a class="btn btn-sm" href="/download/agent.py" download>Baixar agent.py</a>
+              <a class="btn btn-sm" href="/download/install_linux.sh" download>Baixar install_linux.sh</a>
+              <a class="btn btn-sm" href="/download/install_windows.ps1" download>Baixar install_windows.ps1</a>
+            </div>
+          </div>
+        </div>
+
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title">Instalar em Máquinas Linux (systemd)</h2>
+              <button class="btn btn-sm" data-copy-target="cmd-linux">Copiar</button>
+            </div>
+            <div class="panel-body">
+              <p style="margin:0 0 10px;color:var(--text-secondary);font-size:13px;">Execute no terminal da máquina do aluno (instala como serviço automático na inicialização):</p>
+              <div class="code-block" id="cmd-linux"></div>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title">Instalar em Máquinas Windows (PowerShell Admin)</h2>
+              <button class="btn btn-sm" data-copy-target="cmd-windows">Copiar</button>
+            </div>
+            <div class="panel-body">
+              <p style="margin:0 0 10px;color:var(--text-secondary);font-size:13px;">Execute no PowerShell como Administrador (requer Python 3 instalado):</p>
+              <div class="code-block" id="cmd-windows"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- MODAL: DETALHES DO HOST -->
+  <div class="modal-backdrop" id="host-modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="host-modal-title">
+      <div class="modal-header">
+        <h2 id="host-modal-title">Detalhes do Host</h2>
+        <button class="btn btn-sm" id="btn-close-host-modal">Fechar</button>
+      </div>
+      <div class="modal-body" id="host-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: SAÍDA DA TAREFA -->
+  <div class="modal-backdrop" id="task-modal">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="task-modal-title">
+      <div class="modal-header">
+        <h2 id="task-modal-title">Resultado da Execução</h2>
+        <button class="btn btn-sm" id="btn-close-task-modal">Fechar</button>
+      </div>
+      <div class="modal-body" id="task-modal-body"></div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

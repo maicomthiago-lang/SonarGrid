@@ -1,0 +1,399 @@
+"""
+LabWatch - Servidor Central de Monitoramento e Automação de Rede Local.
+Inspirado no Zabbix, com foco em laboratórios/redes locais de alunos.
+"""
+
+import os
+import threading
+import uuid
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+import database as db
+import discovery
+
+BASE_DIR = Path(__file__).parent
+STATIC_DIR = BASE_DIR / "static"
+AGENT_DIR = BASE_DIR.parent / "agent"
+
+app = FastAPI(title="LabWatch API", version="1.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Estado em memória para acompanhar scan ativo
+_scan_lock = threading.Lock()
+_scan_running = False
+
+TASK_TEMPLATES = [
+    {
+        "id": "sys_update_linux",
+        "name": "Atualizar sistema (Linux / apt)",
+        "os": "linux",
+        "shell": "bash",
+        "description": "Atualiza a lista de pacotes e aplica upgrades não interativos.",
+        "command": "sudo DEBIAN_FRONTEND=noninteractive apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get upgrade -y",
+    },
+    {
+        "id": "install_pkg_linux",
+        "name": "Instalar pacote / subsistema (Linux / apt)",
+        "os": "linux",
+        "shell": "bash",
+        "description": "Substitua <pacote> pelo software desejado (ex: htop, git, python3-venv).",
+        "command": "sudo DEBIAN_FRONTEND=noninteractive apt-get update && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y <pacote>",
+    },
+    {
+        "id": "check_services_linux",
+        "name": "Listar serviços ativos (Linux)",
+        "os": "linux",
+        "shell": "bash",
+        "description": "Exibe os serviços systemd em execução.",
+        "command": "systemctl list-units --type=service --state=running --no-pager | head -n 40",
+    },
+    {
+        "id": "sys_update_win",
+        "name": "Atualizar pacotes (Windows / winget)",
+        "os": "windows",
+        "shell": "powershell",
+        "description": "Lista e atualiza pacotes instalados via winget.",
+        "command": "winget upgrade --all --accept-source-agreements --accept-package-agreements",
+    },
+    {
+        "id": "install_pkg_win",
+        "name": "Instalar pacote / subsistema (Windows / winget)",
+        "os": "windows",
+        "shell": "powershell",
+        "description": "Substitua <ID-DO-PACOTE> (ex: Git.Git, Python.Python.3.12, 7zip.7zip).",
+        "command": "winget install --id <ID-DO-PACOTE> -e --accept-source-agreements --accept-package-agreements",
+    },
+    {
+        "id": "check_services_win",
+        "name": "Listar serviços em execução (Windows)",
+        "os": "windows",
+        "shell": "powershell",
+        "description": "Exibe os 30 primeiros serviços ativos no host.",
+        "command": "Get-Service | Where-Object {$_.Status -eq 'Running'} | Select-Object -First 30 Name, DisplayName | Format-Table -AutoSize",
+    },
+    {
+        "id": "network_diag",
+        "name": "Diagnóstico rápido de rede (Multi-SO)",
+        "os": "all",
+        "shell": "auto",
+        "description": "Mostra informações básicas de rede e IP ativo.",
+        "command": "python3 -c \"import socket, platform; print('Host:', socket.gethostname()); print('SO:', platform.platform())\" 2>/dev/null || hostname",
+    },
+]
+
+
+@app.on_event("startup")
+def on_startup() -> None:
+    db.init_db()
+
+
+def verify_agent_token(x_agent_token: Optional[str] = Header(default=None)) -> None:
+    expected = db.get_agent_token()
+    if not expected:
+        return
+    if not x_agent_token or x_agent_token.strip() != expected:
+        raise HTTPException(status_code=401, detail="Token do agente inválido ou ausente.")
+
+
+# -----------------------------
+# Modelos Pydantic
+# -----------------------------
+
+
+class HeartbeatPayload(BaseModel):
+    host_id: str = Field(..., min_length=1, max_length=128)
+    hostname: str = ""
+    ip_address: str = ""
+    mac_address: str = ""
+    os_name: str = "Desconhecido"
+    os_version: str = ""
+    arch: str = ""
+    cpu_model: str = ""
+    cpu_cores: int = 0
+    cpu_pct: float = 0.0
+    ram_total_mb: float = 0.0
+    ram_used_mb: float = 0.0
+    ram_pct: float = 0.0
+    disk_total_gb: float = 0.0
+    disk_used_gb: float = 0.0
+    disk_pct: float = 0.0
+    net_sent_kb: float = 0.0
+    net_recv_kb: float = 0.0
+    uptime_seconds: float = 0.0
+    agent_version: str = "1.0.0"
+    group_name: Optional[str] = None
+    tags: Optional[List[str]] = None
+    extra: Optional[Dict[str, Any]] = None
+
+
+class TaskResultPayload(BaseModel):
+    status: str = "success"
+    exit_code: Optional[int] = 0
+    stdout: str = ""
+    stderr: str = ""
+
+
+class HostUpdatePayload(BaseModel):
+    alias: Optional[str] = None
+    group_name: Optional[str] = None
+    tags: Optional[List[str]] = None
+
+
+class CreateTaskPayload(BaseModel):
+    host_ids: List[str] = Field(..., min_length=1)
+    title: str = Field(..., min_length=1, max_length=200)
+    shell: str = Field(default="auto", pattern="^(auto|bash|sh|powershell|cmd)$")
+    command: str = Field(..., min_length=1, max_length=20000)
+    timeout_seconds: int = Field(default=120, ge=5, le=1800)
+
+
+class ScanRequestPayload(BaseModel):
+    subnet: Optional[str] = None
+    scan_ports: bool = True
+
+
+# -----------------------------
+# Rotas do Agente (máquinas dos alunos)
+# -----------------------------
+
+
+@app.post("/api/agent/heartbeat", dependencies=[Depends(verify_agent_token)])
+def agent_heartbeat(payload: HeartbeatPayload, request: Request):
+    data = payload.model_dump()
+    if not data.get("ip_address") and request.client:
+        data["ip_address"] = request.client.host
+    res = db.upsert_host_heartbeat(data)
+    return {"ok": True, **res}
+
+
+@app.get("/api/agent/tasks/{host_id}", dependencies=[Depends(verify_agent_token)])
+def agent_poll_tasks(host_id: str):
+    tasks = db.fetch_pending_tasks_for_host(host_id)
+    return {"ok": True, "tasks": tasks}
+
+
+@app.post("/api/agent/tasks/{task_id}/result", dependencies=[Depends(verify_agent_token)])
+def agent_submit_task_result(task_id: str, payload: TaskResultPayload):
+    updated = db.complete_task(
+        task_id=task_id,
+        status=payload.status,
+        exit_code=payload.exit_code,
+        stdout=payload.stdout,
+        stderr=payload.stderr,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
+    return {"ok": True}
+
+
+# -----------------------------
+# Rotas de Download do Agente e Instaladores
+# -----------------------------
+
+
+@app.get("/download/agent.py")
+def download_agent_py():
+    path = AGENT_DIR / "agent.py"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="agent.py não encontrado.")
+    return FileResponse(str(path), media_type="text/x-python", filename="agent.py")
+
+
+@app.get("/download/install_linux.sh")
+def download_install_linux(request: Request):
+    path = AGENT_DIR / "install_linux.sh"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="install_linux.sh não encontrado.")
+    return FileResponse(str(path), media_type="text/x-shellscript", filename="install_linux.sh")
+
+
+@app.get("/download/install_windows.ps1")
+def download_install_windows():
+    path = AGENT_DIR / "install_windows.ps1"
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="install_windows.ps1 não encontrado.")
+    return FileResponse(str(path), media_type="text/plain", filename="install_windows.ps1")
+
+
+# -----------------------------
+# Rotas do Dashboard Central
+# -----------------------------
+
+
+@app.get("/api/overview")
+def api_overview():
+    return db.get_overview_stats()
+
+
+@app.get("/api/hosts")
+def api_list_hosts():
+    return {"hosts": db.list_hosts()}
+
+
+@app.get("/api/hosts/{host_id}")
+def api_get_host(host_id: str):
+    host = db.get_host(host_id)
+    if not host:
+        raise HTTPException(status_code=404, detail="Host não encontrado.")
+    return host
+
+
+@app.patch("/api/hosts/{host_id}")
+def api_update_host(host_id: str, payload: HostUpdatePayload):
+    ok = db.update_host_meta(host_id, payload.alias, payload.group_name, payload.tags)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Host não encontrado.")
+    return {"ok": True, "host": db.get_host(host_id)}
+
+
+@app.delete("/api/hosts/{host_id}")
+def api_delete_host(host_id: str):
+    ok = db.delete_host(host_id)
+    if not ok:
+        raise HTTPException(status_code=404, detail="Host não encontrado.")
+    return {"ok": True}
+
+
+@app.get("/api/hosts/{host_id}/metrics")
+def api_host_metrics(host_id: str, limit: int = Query(default=60, ge=5, le=500)):
+    if not db.get_host(host_id):
+        raise HTTPException(status_code=404, detail="Host não encontrado.")
+    return {"host_id": host_id, "metrics": db.get_host_metrics(host_id, limit=limit)}
+
+
+@app.get("/api/tasks")
+def api_list_tasks(host_id: Optional[str] = None, limit: int = Query(default=100, ge=1, le=500)):
+    return {"tasks": db.list_tasks(host_id=host_id, limit=limit)}
+
+
+@app.post("/api/tasks")
+def api_create_tasks(payload: CreateTaskPayload):
+    created = []
+    for host_id in payload.host_ids:
+        if not db.get_host(host_id):
+            continue
+        task_id = f"task_{uuid.uuid4().hex[:12]}"
+        t = db.create_task(
+            task_id=task_id,
+            host_id=host_id,
+            title=payload.title.strip(),
+            shell=payload.shell,
+            command=payload.command,
+            timeout_seconds=payload.timeout_seconds,
+        )
+        created.append(t)
+    if not created:
+        raise HTTPException(status_code=400, detail="Nenhum host válido selecionado.")
+    return {"ok": True, "count": len(created), "tasks": created}
+
+
+@app.get("/api/templates")
+def api_templates():
+    return {"templates": TASK_TEMPLATES}
+
+
+@app.get("/api/discovery")
+def api_discovery_state():
+    return {
+        "scan_running": _scan_running,
+        "default_subnet": discovery.detect_default_subnet(),
+        "local_ip": discovery.detect_local_ip(),
+        "latest_scan": db.get_latest_discovery_scan(),
+        "results": db.list_discovery_results(),
+    }
+
+
+def _run_discovery_worker(subnet: str, scan_ports: bool) -> None:
+    global _scan_running
+    scan_id = None
+    try:
+        import ipaddress
+        net = ipaddress.ip_network(subnet.strip(), strict=False)
+        total = max(1, sum(1 for _ in net.hosts()))
+        scan_id = db.save_discovery_scan_start(str(net), total)
+        found, checked = discovery.scan_subnet(str(net), scan_ports=scan_ports)
+        db.upsert_discovery_results(found, str(net))
+        db.save_discovery_scan_finish(scan_id, len(found), status="completed")
+    except Exception:
+        if scan_id is not None:
+            db.save_discovery_scan_finish(scan_id, 0, status="failed")
+    finally:
+        with _scan_lock:
+            _scan_running = False
+
+
+@app.post("/api/discovery/scan")
+def api_start_discovery_scan(payload: ScanRequestPayload):
+    global _scan_running
+    subnet = (payload.subnet or "").strip() or discovery.detect_default_subnet()
+
+    # Validação prévia do CIDR
+    try:
+        import ipaddress
+        net = ipaddress.ip_network(subnet, strict=False)
+        num_hosts = max(1, sum(1 for _ in net.hosts()))
+        if num_hosts > discovery.MAX_SCAN_HOSTS:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Sub-rede muito grande ({num_hosts} hosts). Máximo permitido: {discovery.MAX_SCAN_HOSTS} (ex: /24).",
+            )
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(status_code=400, detail="Formato CIDR inválido. Exemplo válido: 192.168.1.0/24")
+
+    with _scan_lock:
+        if _scan_running:
+            return JSONResponse(status_code=409, content={"ok": False, "detail": "Já existe uma varredura em andamento."})
+        _scan_running = True
+
+    thread = threading.Thread(target=_run_discovery_worker, args=(str(net), payload.scan_ports), daemon=True)
+    thread.start()
+    return {"ok": True, "subnet": str(net), "message": "Varredura iniciada."}
+
+
+@app.get("/api/settings")
+def api_get_settings(request: Request):
+    local_ip = discovery.detect_local_ip()
+    port = request.url.port or 8000
+    server_url = f"{request.url.scheme}://{local_ip}:{port}" if request.url.hostname in ("localhost", "127.0.0.1") else str(request.base_url).rstrip("/")
+    return {
+        "agent_token": db.get_agent_token(),
+        "server_url": server_url,
+        "local_ip": local_ip,
+        "default_subnet": discovery.detect_default_subnet(),
+        "offline_threshold_seconds": db.HOST_OFFLINE_THRESHOLD_SECONDS,
+    }
+
+
+@app.post("/api/settings/rotate-token")
+def api_rotate_token():
+    new_token = db.rotate_agent_token()
+    return {"ok": True, "agent_token": new_token}
+
+
+@app.get("/api/health")
+def api_health():
+    return {"status": "ok"}
+
+
+# Arquivos estáticos e SPA fallback
+app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+
+
+@app.get("/")
+def serve_index():
+    return FileResponse(str(STATIC_DIR / "index.html"))
