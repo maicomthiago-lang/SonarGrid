@@ -603,8 +603,10 @@ def api_discovery_remote_install(payload: RemoteInstallPayload, request: Request
         f'-ServerUrl "{server_url}" -Token "{token}" -Group "{group}"{scan_flag_ps}'
     )
     win_msi_cmd = (
-        f'Invoke-WebRequest -Uri "{server_url}/download/SonarGridAgent.msi" -OutFile "$env:TEMP\\SonarGridAgent.msi" -UseBasicParsing; '
-        f'$p = Start-Process msiexec.exe -ArgumentList \'/i "\' + "$env:TEMP\\SonarGridAgent.msi" + \'" /qn SERVER_URL="{server_url}" AGENT_TOKEN="{token}" GROUP_NAME="{group}" SCAN_LOCAL="{scan_msi_val}"\' -Wait -PassThru; '
+        f'$msi = "$env:TEMP\\SonarGridAgent.msi"; '
+        f'Invoke-WebRequest -Uri "{server_url}/download/SonarGridAgent.msi" -OutFile $msi -UseBasicParsing; '
+        f'$a = "/i `"$msi`" /qn SERVER_URL=`"{server_url}`" AGENT_TOKEN=`"{token}`" GROUP_NAME=`"{group}`" SCAN_LOCAL=`"{scan_msi_val}`""; '
+        f'$p = Start-Process msiexec.exe -ArgumentList $a -Wait -PassThru; '
         f'if ($p.ExitCode -ne 0) {{ throw "MSI exit code $($p.ExitCode)" }} else {{ "OK: MSI instalado com sucesso" }}'
     )
 

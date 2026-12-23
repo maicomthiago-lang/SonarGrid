@@ -538,7 +538,10 @@ function renderAssetPrincipal(container, h) {
 
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:16px;margin-bottom:8px;flex-wrap:wrap;">
           <h3 style="margin:0;">Aquisição &amp; Garantia</h3>
-          <button type="button" class="btn btn-sm" id="btn-warranty-lookup" ${!(h.serial_number || h.manufacturer) ? "disabled" : ""}>Consultar Garantia</button>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" id="btn-import-warranty">Importar texto da Dell</button>
+            <button type="button" class="btn btn-sm" id="btn-warranty-lookup" ${!(h.serial_number || h.manufacturer) ? "disabled" : ""}>Consultar Garantia</button>
+          </div>
         </div>
         <div class="kv-form-row"><label>Data de compra</label><input class="input" name="data_compra" id="inp-data-compra" value="${esc(h.data_compra || "")}" placeholder="DD/MM/AAAA"></div>
         <div class="kv-form-row"><label>Nota fiscal</label><input class="input" name="nota_fiscal" value="${esc(h.nota_fiscal || "")}"></div>
@@ -572,6 +575,68 @@ function renderAssetPrincipal(container, h) {
       </div>
     </form>
   `;
+
+  // Importador rápido de texto copiado da página de garantia da Dell (Ctrl+A / Ctrl+C)
+  const impBtn = document.getElementById("btn-import-warranty");
+  if (impBtn) {
+    impBtn.addEventListener("click", () => {
+      const raw = prompt("Cole aqui o texto copiado da página de garantia da Dell (Ctrl+A, Ctrl+C):");
+      if (!raw || !raw.trim()) return;
+      const monthsPt = {
+        janeiro: "01", fevereiro: "02", "março": "03", marco: "03", abril: "04",
+        maio: "05", junho: "06", julho: "07", agosto: "08",
+        setembro: "09", outubro: "10", novembro: "11", dezembro: "12",
+      };
+      const parsePtDate = (txt) => {
+        if (!txt) return "";
+        const m1 = txt.match(/([a-zç]+)\s+(\d{1,2}),?\s+(\d{4})/i);
+        if (m1 && monthsPt[m1[1].toLowerCase()]) {
+          return `${String(m1[2]).padStart(2, "0")}/${monthsPt[m1[1].toLowerCase()]}/${m1[3]}`;
+        }
+        const m2 = txt.match(/(\d{1,2})\s+de\s+([a-zç]+)\s+de\s+(\d{4})/i);
+        if (m2 && monthsPt[m2[2].toLowerCase()]) {
+          return `${String(m2[1]).padStart(2, "0")}/${monthsPt[m2[2].toLowerCase()]}/${m2[3]}`;
+        }
+        const m3 = txt.match(/(\d{2}\/\d{2}\/\d{4})/);
+        return m3 ? m3[1] : "";
+      };
+      const startMatch = raw.match(/Data\s+de\s+(?:envio|in[ií]cio)\s*[:\-]?\s*([^\r\n]+)/i);
+      const endMatch = raw.match(/Data\s+de\s+t[ée]rmino\s*[:\-]?\s*([^\r\n]+)/i);
+      const expMatch = raw.match(/C[óo]digo\s+de\s+servi[çc]o\s+expresso\s*[:\-]?\s*(\d{6,16})/i);
+      const planMatch = raw.match(/Planejar\s*[:\-]?\s*([^\r\n]+)/i);
+      const dtStart = parsePtDate(startMatch ? startMatch[1] : "");
+      const dtEnd = parsePtDate(endMatch ? endMatch[1] : "");
+      const applied = [];
+      if (dtStart) {
+        const el = document.getElementById("inp-data-compra");
+        if (el) el.value = dtStart;
+        applied.push(`Compra/Envio: ${dtStart}`);
+      }
+      if (dtEnd) {
+        const el = document.querySelector('input[name="data_garantia"]');
+        if (el) el.value = dtEnd;
+        applied.push(`Garantia: ${dtEnd}`);
+      }
+      const notes = [];
+      if (expMatch) notes.push(`Express: ${expMatch[1]}`);
+      if (planMatch) notes.push(`Plano: ${planMatch[1].trim()}`);
+      if (dtEnd) notes.push(`Término garantia: ${dtEnd}`);
+      if (notes.length) {
+        const obsEl = document.querySelector('textarea[name="observacoes"]');
+        if (obsEl) {
+          const line = notes.join(" | ");
+          obsEl.value = obsEl.value.trim() ? `${obsEl.value.trim()}\n${line}` : line;
+        }
+        applied.push("Observações");
+      }
+      if (applied.length) {
+        document.getElementById("inp-data-compra")?.dispatchEvent(new Event("input"));
+        showToast(`Importado (${applied.join(", ")}). Clique em Salvar Alterações!`);
+      } else {
+        showToast("Não encontrei datas no texto colado. Copie a seção 'Dados dos serviços de suporte'.");
+      }
+    });
+  }
 
   // Botão Consultar Garantia no site do fabricante (copia Service Tag / Serial automaticamente)
   const wBtn = document.getElementById("btn-warranty-lookup");
@@ -1225,8 +1290,7 @@ function renderDiscovery() {
   }
 
   const results = d.results || [];
-  // Remove seleção de hosts que já receberam agente
-  const selectableIps = new Set(results.filter((r) => !r.has_agent).map((r) => r.ip_address));
+  const selectableIps = new Set(results.map((r) => r.ip_address));
   [...state.selectedDiscoveryIps].forEach((ip) => {
     if (!selectableIps.has(ip)) state.selectedDiscoveryIps.delete(ip);
   });
@@ -1249,9 +1313,7 @@ function renderDiscovery() {
 
   tbody.innerHTML = results
     .map((r) => {
-      const cbCell = r.has_agent
-        ? `<input type="checkbox" disabled title="Já possui agente instalado">`
-        : `<input type="checkbox" class="disc-select-cb" value="${esc(r.ip_address)}" ${state.selectedDiscoveryIps.has(r.ip_address) ? "checked" : ""} aria-label="Selecionar ${esc(r.ip_address)}">`;
+      const cbCell = `<input type="checkbox" class="disc-select-cb" value="${esc(r.ip_address)}" ${state.selectedDiscoveryIps.has(r.ip_address) ? "checked" : ""} aria-label="Selecionar ${esc(r.ip_address)}" title="${r.has_agent ? "Selecionar para reinstalar/atualizar agente" : "Selecionar para instalar agente"}">`;
       const ports = (r.open_ports || []).length
         ? r.open_ports.map((p) => `<span class="badge badge-muted mono" style="margin-right:3px;">${p}</span>`).join("")
         : `<span style="color:var(--text-muted)">—</span>`;
@@ -1263,7 +1325,7 @@ function renderDiscovery() {
         ? `<span style="font-size:12px;color:var(--text-secondary);" title="${esc(r.http_title)}">${esc(r.http_title.slice(0, 42))}${r.http_title.length > 42 ? "…" : ""}</span>`
         : `<span style="color:var(--text-muted)">—</span>`;
       const agentHtml = r.has_agent
-        ? `<button class="btn btn-sm" onclick="openAssetView('${esc(r.agent_host_id)}')">${statusBadgeHtml(r.agent_status)} ${esc(r.agent_hostname || "")}</button>`
+        ? `<div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;"><button class="btn btn-sm" onclick="openAssetView('${esc(r.agent_host_id)}')">${statusBadgeHtml(r.agent_status)} ${esc(r.agent_hostname || "")}</button><button class="btn btn-sm" onclick="openRemoteInstallModal(['${esc(r.ip_address)}'])" title="Reinstalar ou atualizar agente">Atualizar</button></div>`
         : r.asset_host_id
         ? `<div style="display:flex;gap:4px;flex-wrap:wrap;"><button class="btn btn-sm" onclick="openAssetView('${esc(r.asset_host_id)}')">Editar ativo</button><button class="btn btn-sm" onclick="openRemoteInstallModal(['${esc(r.ip_address)}'])">Instalar agente</button></div>`
         : `<button class="btn btn-sm" onclick="openRemoteInstallModal(['${esc(r.ip_address)}'])">Instalar agente</button>`;
@@ -1552,7 +1614,7 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("disc-select-all").addEventListener("change", (e) => {
     const results = (state.discovery && state.discovery.results) || [];
     if (e.target.checked) {
-      results.filter((r) => !r.has_agent).forEach((r) => state.selectedDiscoveryIps.add(r.ip_address));
+      results.forEach((r) => state.selectedDiscoveryIps.add(r.ip_address));
     } else {
       state.selectedDiscoveryIps.clear();
     }

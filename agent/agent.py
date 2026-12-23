@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-AGENT_VERSION = "2.2.0"
+AGENT_VERSION = "2.2.1"
 
 try:
     import psutil  # type: ignore
@@ -357,46 +357,73 @@ def collect_installed_software(limit: int = 600) -> List[Dict[str, str]]:
             except Exception:
                 pass
     elif system == "windows":
-        # 1) Registro HKLM 64-bit, WOW6432Node e perfis reais de usuário (funciona mesmo como SYSTEM)
-        ps_reg = (
-            "$paths = @("
-            "'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',"
-            "'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',"
-            "'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'"
-            "); "
-            "if (Test-Path 'Registry::HKEY_USERS') { "
-            "  Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | "
-            "  Where-Object { $_.PSChildName -match '^S-1-5-21-\\d+-\\d+-\\d+-\\d+$' } | "
-            "  ForEach-Object { $paths += \"Registry::HKEY_USERS\\$($_.PSChildName)\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*\" } "
-            "}; "
-            "Get-ItemProperty $paths -ErrorAction SilentlyContinue | "
-            "Where-Object { $_.DisplayName -and ($_.SystemComponent -ne 1) -and ($_.ReleaseType -notmatch 'Update|Hotfix') } | "
-            "Select-Object @{n='name';e={[string]$_.DisplayName}}, "
-            "@{n='version';e={[string]$_.DisplayVersion}}, "
-            "@{n='publisher';e={[string]$_.Publisher}}, "
-            "@{n='install_date';e={[string]$_.InstallDate}}, "
-            "@{n='source';e={'registry'}} | "
-            "Sort-Object name -Unique | "
-            f"Select-Object -First {limit} | ConvertTo-Json -Compress"
-        )
-        data = _run_powershell_json(ps_reg, timeout=30)
-        if isinstance(data, dict):
-            data = [data]
-        if isinstance(data, list):
-            for row in data:
-                if isinstance(row, dict) and row.get("name"):
-                    _add(
-                        row.get("name", ""),
-                        row.get("version", ""),
-                        row.get("publisher", ""),
-                        row.get("install_date", ""),
-                        row.get("source", "registry"),
-                    )
+        # 1) Leitura nativa via winreg (ultrarrápida, sem timeout e imune a erros de encoding do PowerShell)
+        try:
+            import winreg  # type: ignore
 
-        # 2) Apps Microsoft Store (UWP / MSIX / Appx)
+            def _scan_uninstall_key(root_hive, subkey_path: str, access_flag: int) -> None:
+                try:
+                    with winreg.OpenKey(root_hive, subkey_path, 0, winreg.KEY_READ | access_flag) as base:
+                        count = winreg.QueryInfoKey(base)[0]
+                        for i in range(count):
+                            try:
+                                child_name = winreg.EnumKey(base, i)
+                                with winreg.OpenKey(base, child_name, 0, winreg.KEY_READ | access_flag) as app_key:
+                                    def _qval(val_name: str, default=""):
+                                        try:
+                                            v, _ = winreg.QueryValueEx(app_key, val_name)
+                                            return v
+                                        except OSError:
+                                            return default
+
+                                    name = str(_qval("DisplayName", "") or "").strip()
+                                    if not name:
+                                        continue
+                                    sys_comp = _qval("SystemComponent", 0)
+                                    if str(sys_comp) == "1":
+                                        continue
+                                    rel_type = str(_qval("ReleaseType", "") or "").lower()
+                                    if "update" in rel_type or "hotfix" in rel_type:
+                                        continue
+                                    version = str(_qval("DisplayVersion", "") or "").strip()
+                                    publisher = str(_qval("Publisher", "") or "").strip()
+                                    install_date = str(_qval("InstallDate", "") or "").strip()
+                                    _add(name, version, publisher, install_date, "registry")
+                            except OSError:
+                                continue
+                except OSError:
+                    pass
+
+            wow64_64 = getattr(winreg, "KEY_WOW64_64KEY", 0x0100)
+            wow64_32 = getattr(winreg, "KEY_WOW64_32KEY", 0x0200)
+            uninstall_rel = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"
+            uninstall_wow = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall"
+
+            _scan_uninstall_key(winreg.HKEY_LOCAL_MACHINE, uninstall_rel, wow64_64)
+            _scan_uninstall_key(winreg.HKEY_LOCAL_MACHINE, uninstall_wow, wow64_32)
+            _scan_uninstall_key(winreg.HKEY_LOCAL_MACHINE, uninstall_rel, wow64_32)
+            _scan_uninstall_key(winreg.HKEY_CURRENT_USER, uninstall_rel, 0)
+
+            # Todos os perfis de usuário carregados (funciona mesmo rodando como SYSTEM no MSI/tarefa agendada)
+            try:
+                with winreg.OpenKey(winreg.HKEY_USERS, "", 0, winreg.KEY_READ) as hku:
+                    num_users = winreg.QueryInfoKey(hku)[0]
+                    for u_idx in range(num_users):
+                        try:
+                            sid = winreg.EnumKey(hku, u_idx)
+                            if sid.startswith("S-1-5-21-") and not sid.endswith("_Classes"):
+                                _scan_uninstall_key(winreg.HKEY_USERS, f"{sid}\\{uninstall_rel}", 0)
+                        except OSError:
+                            continue
+            except OSError:
+                pass
+        except Exception:
+            pass
+
+        # 2) Apps Microsoft Store (UWP / MSIX / Appx) — roda -AllUsers se for SYSTEM/Admin
         ps_appx = (
-            "Get-AppxPackage -ErrorAction SilentlyContinue | "
-            "Where-Object { -not $_.IsFramework -and -not $_.IsResourcePackage -and $_.SignatureKind -ne 'System' } | "
+            "try { $pkgs = Get-AppxPackage -AllUsers -ErrorAction Stop } catch { $pkgs = Get-AppxPackage -ErrorAction SilentlyContinue }; "
+            "$pkgs | Where-Object { -not $_.IsFramework -and -not $_.IsResourcePackage -and $_.SignatureKind -ne 'System' } | "
             "Select-Object @{n='name';e={[string]$_.Name}}, "
             "@{n='version';e={[string]$_.Version}}, "
             "@{n='publisher';e={[string]$_.Publisher}}, "
@@ -404,7 +431,7 @@ def collect_installed_software(limit: int = 600) -> List[Dict[str, str]]:
             "Sort-Object name -Unique | "
             "Select-Object -First 200 | ConvertTo-Json -Compress"
         )
-        appx_data = _run_powershell_json(ps_appx, timeout=20)
+        appx_data = _run_powershell_json(ps_appx, timeout=25)
         if isinstance(appx_data, dict):
             appx_data = [appx_data]
         if isinstance(appx_data, list):
