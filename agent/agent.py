@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-AGENT_VERSION = "2.0.0"
+AGENT_VERSION = "2.2.0"
 
 try:
     import psutil  # type: ignore
@@ -280,8 +280,35 @@ def collect_network_interfaces() -> List[Dict[str, Any]]:
     return ifaces
 
 
-def collect_installed_software(limit: int = 300) -> List[Dict[str, str]]:
+def _format_win_install_date(raw: str) -> str:
+    s = str(raw or "").strip()
+    if len(s) == 8 and s.isdigit():
+        return f"{s[6:8]}/{s[4:6]}/{s[0:4]}"
+    return s[:20]
+
+
+def collect_installed_software(limit: int = 600) -> List[Dict[str, str]]:
     items: List[Dict[str, str]] = []
+    seen = set()
+
+    def _add(name: str, version: str = "", publisher: str = "", install_date: str = "", source: str = "") -> None:
+        clean_name = str(name or "").strip()
+        if not clean_name:
+            return
+        key = clean_name.lower()
+        if key in seen:
+            return
+        seen.add(key)
+        entry = {
+            "name": clean_name,
+            "version": str(version or "").strip(),
+            "publisher": str(publisher or "").strip()[:80],
+            "install_date": _format_win_install_date(install_date),
+        }
+        if source:
+            entry["source"] = source
+        items.append(entry)
+
     system = platform.system().lower()
     if system == "linux":
         if shutil.which("dpkg-query"):
@@ -293,11 +320,7 @@ def collect_installed_software(limit: int = 300) -> List[Dict[str, str]]:
                 for line in (proc.stdout or "").splitlines():
                     parts = line.split("\t")
                     if parts and parts[0].strip():
-                        items.append({
-                            "name": parts[0].strip(),
-                            "version": parts[1].strip() if len(parts) > 1 else "",
-                            "publisher": parts[2].strip()[:80] if len(parts) > 2 else "",
-                        })
+                        _add(parts[0], parts[1] if len(parts) > 1 else "", parts[2] if len(parts) > 2 else "", source="apt")
             except Exception:
                 pass
         elif shutil.which("rpm"):
@@ -309,39 +332,88 @@ def collect_installed_software(limit: int = 300) -> List[Dict[str, str]]:
                 for line in (proc.stdout or "").splitlines():
                     parts = line.split("\t")
                     if parts and parts[0].strip():
-                        items.append({
-                            "name": parts[0].strip(),
-                            "version": parts[1].strip() if len(parts) > 1 else "",
-                            "publisher": parts[2].strip()[:80] if len(parts) > 2 else "",
-                        })
+                        _add(parts[0], parts[1] if len(parts) > 1 else "", parts[2] if len(parts) > 2 else "", source="rpm")
+            except Exception:
+                pass
+        if shutil.which("snap"):
+            try:
+                proc = subprocess.run(["snap", "list"], capture_output=True, text=True, timeout=10, errors="replace")
+                for line in (proc.stdout or "").splitlines()[1:]:
+                    parts = line.split()
+                    if len(parts) >= 2:
+                        _add(parts[0], parts[1], parts[3] if len(parts) > 3 else "", source="snap")
+            except Exception:
+                pass
+        if shutil.which("flatpak"):
+            try:
+                proc = subprocess.run(
+                    ["flatpak", "list", "--app", "--columns=name,version,application"],
+                    capture_output=True, text=True, timeout=10, errors="replace",
+                )
+                for line in (proc.stdout or "").splitlines():
+                    parts = line.split("\t")
+                    if parts and parts[0].strip():
+                        _add(parts[0], parts[1] if len(parts) > 1 else "", "", source="flatpak")
             except Exception:
                 pass
     elif system == "windows":
-        ps = (
+        # 1) Registro HKLM 64-bit, WOW6432Node e perfis reais de usuário (funciona mesmo como SYSTEM)
+        ps_reg = (
             "$paths = @("
             "'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',"
             "'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',"
             "'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'"
             "); "
+            "if (Test-Path 'Registry::HKEY_USERS') { "
+            "  Get-ChildItem 'Registry::HKEY_USERS' -ErrorAction SilentlyContinue | "
+            "  Where-Object { $_.PSChildName -match '^S-1-5-21-\\d+-\\d+-\\d+-\\d+$' } | "
+            "  ForEach-Object { $paths += \"Registry::HKEY_USERS\\$($_.PSChildName)\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*\" } "
+            "}; "
             "Get-ItemProperty $paths -ErrorAction SilentlyContinue | "
-            "Where-Object { $_.DisplayName } | "
+            "Where-Object { $_.DisplayName -and ($_.SystemComponent -ne 1) -and ($_.ReleaseType -notmatch 'Update|Hotfix') } | "
             "Select-Object @{n='name';e={[string]$_.DisplayName}}, "
             "@{n='version';e={[string]$_.DisplayVersion}}, "
-            "@{n='publisher';e={[string]$_.Publisher}} | "
+            "@{n='publisher';e={[string]$_.Publisher}}, "
+            "@{n='install_date';e={[string]$_.InstallDate}}, "
+            "@{n='source';e={'registry'}} | "
             "Sort-Object name -Unique | "
             f"Select-Object -First {limit} | ConvertTo-Json -Compress"
         )
-        data = _run_powershell_json(ps, timeout=25)
+        data = _run_powershell_json(ps_reg, timeout=30)
         if isinstance(data, dict):
             data = [data]
         if isinstance(data, list):
             for row in data:
                 if isinstance(row, dict) and row.get("name"):
-                    items.append({
-                        "name": str(row.get("name", "")).strip(),
-                        "version": str(row.get("version", "")).strip(),
-                        "publisher": str(row.get("publisher", "")).strip()[:80],
-                    })
+                    _add(
+                        row.get("name", ""),
+                        row.get("version", ""),
+                        row.get("publisher", ""),
+                        row.get("install_date", ""),
+                        row.get("source", "registry"),
+                    )
+
+        # 2) Apps Microsoft Store (UWP / MSIX / Appx)
+        ps_appx = (
+            "Get-AppxPackage -ErrorAction SilentlyContinue | "
+            "Where-Object { -not $_.IsFramework -and -not $_.IsResourcePackage -and $_.SignatureKind -ne 'System' } | "
+            "Select-Object @{n='name';e={[string]$_.Name}}, "
+            "@{n='version';e={[string]$_.Version}}, "
+            "@{n='publisher';e={[string]$_.Publisher}}, "
+            "@{n='source';e={'appx'}} | "
+            "Sort-Object name -Unique | "
+            "Select-Object -First 200 | ConvertTo-Json -Compress"
+        )
+        appx_data = _run_powershell_json(ps_appx, timeout=20)
+        if isinstance(appx_data, dict):
+            appx_data = [appx_data]
+        if isinstance(appx_data, list):
+            for row in appx_data:
+                if isinstance(row, dict) and row.get("name"):
+                    pub = str(row.get("publisher", ""))
+                    pub = re.sub(r"^CN=", "", pub).split(",")[0].strip()
+                    _add(row.get("name", ""), row.get("version", ""), pub, "", "appx")
+
     items.sort(key=lambda x: x["name"].lower())
     return items[:limit]
 
@@ -570,6 +642,19 @@ def _linux_read_net_bytes() -> Tuple[int, int]:
     return sent, recv
 
 
+def _windows_read_cpu_fallback() -> float:
+    data = _run_powershell_json(
+        "$p = Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average; "
+        "@{cpu=[double]$p.Average} | ConvertTo-Json -Compress"
+    )
+    if isinstance(data, dict) and data.get("cpu") is not None:
+        try:
+            return round(max(0.0, min(100.0, float(data.get("cpu") or 0))), 1)
+        except Exception:
+            pass
+    return 0.0
+
+
 def _windows_read_ram_fallback() -> Tuple[float, float, float]:
     data = _run_powershell_json(
         "$os=Get-CimInstance Win32_OperatingSystem; "
@@ -625,6 +710,9 @@ class MetricsCollector:
                 cpu_pct = ((dt - di) / dt * 100.0) if dt > 0 else 0.0
             except Exception:
                 cpu_pct = 0.0
+
+        elif os_name.lower() == "windows":
+            cpu_pct = _windows_read_cpu_fallback()
 
         ram_total_mb = ram_used_mb = ram_pct = 0.0
         if HAS_PSUTIL:
@@ -768,6 +856,21 @@ def _read_arp_map() -> Dict[str, str]:
     return arp_map
 
 
+def _check_tcp_ports(ip_str: str, ports: Optional[List[int]] = None, timeout: float = 0.22) -> List[int]:
+    open_ports: List[int] = []
+    for port in (ports or [22, 53, 80, 135, 161, 443, 445, 554, 631, 3389, 5900, 8000, 8080, 9100, 10050]):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(timeout)
+        try:
+            if s.connect_ex((ip_str, port)) == 0:
+                open_ports.append(port)
+        except Exception:
+            pass
+        finally:
+            s.close()
+    return open_ports
+
+
 def _ping_one(ip_str: str) -> Optional[Dict[str, Any]]:
     is_win = platform.system().lower() == "windows"
     cmd = ["ping", "-n", "1", "-w", "400", ip_str] if is_win else ["ping", "-c", "1", "-W", "1", ip_str]
@@ -783,10 +886,31 @@ def _ping_one(ip_str: str) -> Optional[Dict[str, Any]]:
                 hn, _, _ = socket.gethostbyaddr(ip_str)
             except Exception:
                 hn = ""
-            return {"ip_address": ip_str, "hostname": hn, "mac_address": "", "is_alive": True, "open_ports": [], "latency_ms": ms}
+            ports = _check_tcp_ports(ip_str)
+            return {"ip_address": ip_str, "hostname": hn, "mac_address": "", "vendor": "", "model": "", "serial_number": "", "device_type": "", "http_title": "", "is_alive": True, "open_ports": ports, "latency_ms": ms}
     except Exception:
         pass
     return None
+
+
+def _guess_lan_device_type(open_ports: List[int], vendor: str = "", hostname: str = "", http_title: str = "") -> str:
+    ports = set(open_ports or [])
+    blob = f"{vendor} {hostname} {http_title}".lower()
+    if 9100 in ports or 631 in ports or any(k in blob for k in ("brother", "epson", "canon", "laserjet", "printer", "impressora")):
+        return "Impressora"
+    if 554 in ports or any(k in blob for k in ("hikvision", "dahua", "camera", "câmera", "ipcam", "nvr", "dvr", "intelbras")):
+        return "Câmera / DVR"
+    if 53 in ports or any(k in blob for k in ("zte", "zxhn", "mikrotik", "ubiquiti", "tp-link", "d-link", "cisco", "router", "roteador", "fiberhome", "arris", "sagemcom", "technicolor")):
+        return "Roteador / Rede"
+    if 445 in ports or 3389 in ports or 135 in ports:
+        return "Windows"
+    if 22 in ports:
+        return "Linux / SSH"
+    if "mac privado" in blob or any(k in blob for k in ("iphone", "ipad", "android", "galaxy", "xiaomi")):
+        return "Dispositivo Móvel"
+    if 80 in ports or 443 in ports or 8080 in ports:
+        return "Dispositivo Web"
+    return "Desconhecido"
 
 
 def scan_local_subnet(subnet_str: Optional[str] = None) -> Tuple[str, List[Dict[str, Any]]]:
@@ -803,8 +927,38 @@ def scan_local_subnet(subnet_str: Optional[str] = None) -> Tuple[str, List[Dict[
             if res:
                 found.append(res)
     arp = _read_arp_map()
+    found_ips = {item["ip_address"] for item in found}
+    # Inclui hosts que bloquearam ICMP mas responderam ARP na sub-rede local
+    for ip, mac in arp.items():
+        if ip in found_ips:
+            continue
+        try:
+            ip_obj = ipaddress.ip_address(ip)
+            if ip_obj not in net or ip_obj == net.network_address or ip_obj == net.broadcast_address:
+                continue
+        except Exception:
+            continue
+        try:
+            hn, _, _ = socket.gethostbyaddr(ip)
+        except Exception:
+            hn = ""
+        ports = _check_tcp_ports(ip)
+        found.append({"ip_address": ip, "hostname": hn, "mac_address": mac, "vendor": "", "model": "", "serial_number": "", "device_type": "", "http_title": "", "is_alive": True, "open_ports": ports, "latency_ms": None})
+        found_ips.add(ip)
+
     for item in found:
-        item["mac_address"] = arp.get(item["ip_address"], "")
+        mac = arp.get(item["ip_address"], "") or item.get("mac_address", "")
+        item["mac_address"] = mac
+        vendor = ""
+        if mac:
+            try:
+                first_byte = int(mac.split(":")[0], 16)
+                if first_byte & 0x02:
+                    vendor = "MAC Privado / Aleatório"
+            except Exception:
+                pass
+        item["vendor"] = vendor
+        item["device_type"] = _guess_lan_device_type(item.get("open_ports", []), vendor, item.get("hostname", ""), item.get("http_title", ""))
     return str(net), found
 
 

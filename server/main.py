@@ -4,6 +4,8 @@ Inspirado no Zabbix, com foco em laboratórios/redes locais de alunos.
 """
 
 import os
+import shutil
+import subprocess
 import threading
 import uuid
 from pathlib import Path
@@ -159,6 +161,11 @@ class AgentDiscoveryItem(BaseModel):
     ip_address: str
     hostname: str = ""
     mac_address: str = ""
+    vendor: str = ""
+    model: str = ""
+    serial_number: str = ""
+    device_type: str = ""
+    http_title: str = ""
     is_alive: bool = True
     open_ports: List[int] = Field(default_factory=list)
     latency_ms: Optional[float] = None
@@ -196,6 +203,16 @@ class ScanRequestPayload(BaseModel):
     scan_ports: bool = True
 
 
+class RemoteInstallPayload(BaseModel):
+    targets: List[str] = Field(..., min_length=1)
+    method: str = Field(default="command", pattern="^(command|ssh|winrm|winrm_msi)$")
+    username: str = ""
+    password: str = ""
+    server_url: str = ""
+    group_name: str = "Geral"
+    scan_local: bool = False
+
+
 # -----------------------------
 # Rotas do Agente (máquinas dos clientes/alunos)
 # -----------------------------
@@ -220,6 +237,7 @@ def agent_report_discovery(payload: AgentDiscoveryPayload):
     items = [d.model_dump() for d in payload.devices]
     if items:
         db.upsert_discovery_results(items, payload.subnet or "LAN", reported_by_host_id=payload.host_id)
+        db.sync_discovered_to_hosts()
     return {"ok": True, "received": len(items)}
 
 
@@ -512,6 +530,7 @@ def _run_discovery_worker(subnet: str, scan_ports: bool) -> None:
         scan_id = db.save_discovery_scan_start(str(net), total)
         found, checked = discovery.scan_subnet(str(net), scan_ports=scan_ports)
         db.upsert_discovery_results(found, str(net))
+        db.sync_discovered_to_hosts()
         db.save_discovery_scan_finish(scan_id, len(found), status="completed")
     except Exception:
         if scan_id is not None:
@@ -519,6 +538,187 @@ def _run_discovery_worker(subnet: str, scan_ports: bool) -> None:
     finally:
         with _scan_lock:
             _scan_running = False
+
+
+@app.post("/api/discovery/sync-to-hosts")
+def api_sync_discovery_to_hosts():
+    """Importa todos os dispositivos descobertos para a lista de Computadores/Ativos."""
+    count = db.sync_discovered_to_hosts()
+    return {"ok": True, "synced": count}
+
+
+def _diagnose_winrm_error(output_text: str, ip: str, server_url: str) -> str:
+    low = (output_text or "").lower()
+    if "servernottrusted" in low or "trustedhosts" in low:
+        return (
+            f"Destino {ip} não está em TrustedHosts neste servidor. "
+            f"Execute no PowerShell (Admin) DESTE servidor: "
+            f"Set-Item WSMan:\\localhost\\Client\\TrustedHosts -Value \"{ip}\" -Concatenate -Force"
+        )
+    if "winrmoperationtimeout" in low or "5985" in low:
+        return (
+            f"Porta WinRM (5985) inacessível em {ip}. "
+            f"Execute no PowerShell (Admin) de {ip}: Enable-PSRemoting -SkipNetworkProfileCheck -Force"
+        )
+    if "access is denied" in low or "acesso negado" in low or "logon failure" in low:
+        return (
+            f"Acesso negado em {ip}. Verifique usuário/senha de Administrador "
+            f"(o Windows bloqueia login remoto com senha em branco por padrão)."
+        )
+    if "impossível conectar" in low or "unable to connect" in low or "could not connect" in low:
+        return (
+            f"O destino {ip} não conseguiu acessar {server_url}. "
+            f"Confirme se o servidor está rodando com --host 0.0.0.0 e porta liberada no Firewall."
+        )
+    return f"Falha WinRM em {ip}. Verifique se WinRM/PSRemoting está ativo no destino."
+
+
+@app.post("/api/discovery/remote-install")
+def api_discovery_remote_install(payload: RemoteInstallPayload, request: Request):
+    """
+    Gera ou envia comandos de instalação do agente SonarGrid pela rede para hosts selecionados sem agente.
+    As credenciais (usuário/senha) nunca são salvas em disco nem em logs.
+    """
+    token = db.get_agent_token()
+    local_ip = discovery.detect_local_ip()
+    port = request.url.port or 8000
+    default_url = (
+        f"{request.url.scheme}://{local_ip}:{port}"
+        if request.url.hostname in ("localhost", "127.0.0.1")
+        else str(request.base_url).rstrip("/")
+    )
+    server_url = (payload.server_url or default_url).strip().rstrip("/")
+    group = (payload.group_name or "Geral").strip().replace('"', "")
+    scan_flag_sh = " --scan-local" if payload.scan_local else ""
+    scan_flag_ps = " -ScanLocal" if payload.scan_local else ""
+    scan_msi_val = "true" if payload.scan_local else "false"
+
+    linux_cmd = (
+        f'curl -fsSL "{server_url}/download/install_linux.sh" | '
+        f'sudo bash -s -- --server "{server_url}" --token "{token}" --group "{group}"{scan_flag_sh}'
+    )
+    win_cmd = (
+        f'irm "{server_url}/download/install_windows.ps1" -OutFile "$env:TEMP\\install_sg.ps1"; '
+        f'powershell -ExecutionPolicy Bypass -File "$env:TEMP\\install_sg.ps1" '
+        f'-ServerUrl "{server_url}" -Token "{token}" -Group "{group}"{scan_flag_ps}'
+    )
+    win_msi_cmd = (
+        f'Invoke-WebRequest -Uri "{server_url}/download/SonarGridAgent.msi" -OutFile "$env:TEMP\\SonarGridAgent.msi" -UseBasicParsing; '
+        f'$p = Start-Process msiexec.exe -ArgumentList \'/i "\' + "$env:TEMP\\SonarGridAgent.msi" + \'" /qn SERVER_URL="{server_url}" AGENT_TOKEN="{token}" GROUP_NAME="{group}" SCAN_LOCAL="{scan_msi_val}"\' -Wait -PassThru; '
+        f'if ($p.ExitCode -ne 0) {{ throw "MSI exit code $($p.ExitCode)" }} else {{ "OK: MSI instalado com sucesso" }}'
+    )
+
+    targets = [t.strip() for t in payload.targets if t and t.strip()]
+    results = []
+
+    if payload.method == "command":
+        for ip in targets:
+            results.append({
+                "ip": ip,
+                "status": "command_ready",
+                "message": "Comando pronto para copiar e executar no host.",
+                "output": f"Linux:\n{linux_cmd}\n\nWindows (PowerShell Admin):\n{win_cmd}\n\nWindows MSI (sem Python):\n{win_msi_cmd}",
+            })
+        return {"ok": True, "method": "command", "linux_command": linux_cmd, "windows_command": win_cmd, "results": results}
+
+    username = payload.username.strip()
+    password = payload.password
+    if not username:
+        raise HTTPException(status_code=400, detail="Informe o usuário para instalação remota.")
+
+    if payload.method == "ssh":
+        ssh_bin = shutil.which("ssh")
+        sshpass_bin = shutil.which("sshpass")
+        if not ssh_bin:
+            raise HTTPException(status_code=400, detail="Cliente 'ssh' não encontrado no servidor.")
+        for ip in targets:
+            if password and sshpass_bin:
+                env_ssh = os.environ.copy()
+                env_ssh["SSHPASS"] = password
+                cmd = [
+                    sshpass_bin, "-e", ssh_bin,
+                    "-o", "StrictHostKeyChecking=no",
+                    "-o", "ConnectTimeout=8",
+                    f"{username}@{ip}",
+                    linux_cmd,
+                ]
+            elif password and not sshpass_bin:
+                results.append({
+                    "ip": ip,
+                    "status": "manual_required",
+                    "message": "O servidor Windows não possui 'sshpass' instalado para enviar senha automaticamente via SSH. Copie e execute o comando abaixo (ou use chave SSH):",
+                    "output": f'ssh {username}@{ip} \'{linux_cmd}\'',
+                })
+                continue
+            else:
+                env_ssh = os.environ.copy()
+                cmd = [
+                    ssh_bin,
+                    "-o", "BatchMode=yes",
+                    "-o", "StrictHostKeyChecking=no",
+                    "-o", "ConnectTimeout=8",
+                    f"{username}@{ip}",
+                    linux_cmd,
+                ]
+            try:
+                proc = subprocess.run(cmd, env=env_ssh, capture_output=True, text=True, errors="replace", timeout=90)
+                ok = proc.returncode == 0
+                results.append({
+                    "ip": ip,
+                    "status": "success" if ok else "failed",
+                    "message": "Agente instalado via SSH." if ok else f"Falha SSH (código {proc.returncode}).",
+                    "output": ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")).strip()[:2000],
+                })
+            except subprocess.TimeoutExpired:
+                results.append({"ip": ip, "status": "failed", "message": "Timeout na conexão SSH (90s).", "output": ""})
+            except Exception as exc:
+                results.append({"ip": ip, "status": "failed", "message": str(exc), "output": ""})
+        return {"ok": True, "method": "ssh", "linux_command": linux_cmd, "windows_command": win_cmd, "results": results}
+
+    # WinRM (Windows PowerShell Invoke-Command) — senha passada via variável de ambiente efêmera
+    if os.name != "nt" and not shutil.which("pwsh"):
+        raise HTTPException(status_code=400, detail="WinRM requer PowerShell no servidor (Windows ou pwsh).")
+    ps_bin = "powershell" if os.name == "nt" else "pwsh"
+    remote_script = win_msi_cmd if payload.method == "winrm_msi" else win_cmd
+
+    for ip in targets:
+        if not password:
+            results.append({
+                "ip": ip,
+                "status": "manual_required",
+                "message": "Informe a senha para executar via WinRM (o Windows bloqueia login remoto com senha em branco), ou execute o comando abaixo no host:",
+                "output": remote_script,
+            })
+            continue
+        safe_user = username.replace("'", "''")
+        safe_ip = ip.replace("'", "''")
+        ps_env = os.environ.copy()
+        ps_env["SG_WINRM_PASS"] = password
+        ps_script = (
+            f"$sec = ConvertTo-SecureString $env:SG_WINRM_PASS -AsPlainText -Force; "
+            f"$cred = New-Object System.Management.Automation.PSCredential('{safe_user}', $sec); "
+            f"Invoke-Command -ComputerName '{safe_ip}' -Credential $cred -ScriptBlock {{ {remote_script} }}"
+        )
+        try:
+            proc = subprocess.run(
+                [ps_bin, "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_script],
+                env=ps_env,
+                capture_output=True, text=True, errors="replace", timeout=150,
+            )
+            combined_out = ((proc.stdout or "") + ("\n" + proc.stderr if proc.stderr else "")).strip()
+            ok = proc.returncode == 0
+            results.append({
+                "ip": ip,
+                "status": "success" if ok else "failed",
+                "message": "Agente instalado via WinRM." if ok else _diagnose_winrm_error(combined_out, ip, server_url),
+                "output": combined_out[:2500],
+            })
+        except subprocess.TimeoutExpired:
+            results.append({"ip": ip, "status": "failed", "message": "Timeout na execução WinRM (150s).", "output": ""})
+        except Exception as exc:
+            results.append({"ip": ip, "status": "failed", "message": str(exc), "output": ""})
+
+    return {"ok": True, "method": payload.method, "linux_command": linux_cmd, "windows_command": win_cmd, "results": results}
 
 
 @app.post("/api/discovery/scan")

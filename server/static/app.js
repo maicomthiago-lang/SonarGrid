@@ -18,6 +18,7 @@ const state = {
   discovery: null,
   settings: null,
   selectedHostIds: new Set(),
+  selectedDiscoveryIps: new Set(),
   // Filtros de Computadores (Print 1)
   filterLocal: "all",
   selectedSituacoes: new Set(),
@@ -521,7 +522,7 @@ function renderAssetPrincipal(container, h) {
         <div class="kv-form-row"><label class="req">Nome</label><input class="input" name="alias" value="${esc(h.alias || h.hostname)}"></div>
         <div class="kv-form-row"><label>Data de inclusão</label><input class="input" value="${esc(formatTime(h.first_seen))}" readonly></div>
         <div class="kv-form-row"><label>Último inventário</label><div style="display:flex;gap:8px;align-items:center;"><input class="input" value="${esc(formatTime(h.last_seen))}" readonly><select class="select" name="situacao" style="width:140px;">${SITUACOES.map((s) => `<option ${h.situacao === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></div></div>
-        <div class="kv-form-row"><label class="req">Classe</label><select class="select" name="classe">${["NOTEBOOK", "DESKTOP", "SERVIDOR", "VM"].map((c) => `<option ${(h.classe || "DESKTOP") === c ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+        <div class="kv-form-row"><label class="req">Classe</label><select class="select" name="classe">${["NOTEBOOK", "DESKTOP", "SERVIDOR", "VM", "CAMERA", "ROTEADOR", "IMPRESSORA", "MOBILE", "SMART_TV", "IOT", "NAS"].concat(h.classe && !["NOTEBOOK", "DESKTOP", "SERVIDOR", "VM", "CAMERA", "ROTEADOR", "IMPRESSORA", "MOBILE", "SMART_TV", "IOT", "NAS"].includes(h.classe) ? [h.classe] : []).map((c) => `<option ${(h.classe || "DESKTOP") === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
         <div class="kv-form-row"><label>Patrimônio</label><input class="input" name="patrimonio" value="${esc(h.patrimonio || "")}"></div>
         <div class="kv-form-row"><label>Código QR</label><input class="input" name="codigo_qr" value="${esc(h.codigo_qr || "")}"></div>
         <div class="kv-form-row"><label>Código de barras</label><input class="input" name="codigo_barras" value="${esc(h.codigo_barras || "")}"></div>
@@ -535,11 +536,15 @@ function renderAssetPrincipal(container, h) {
         <div class="kv-form-row"><label>Local Físico (Cidade)</label><input class="input" name="local_fisico" value="${esc(h.local_fisico || "")}"></div>
         <div class="kv-form-row"><label>Status</label><input class="input" name="asset_status" value="${esc(h.asset_status || "")}" placeholder="Ex: Em uso, Disponível"></div>
 
-        <h3 style="margin-top:16px;">Aquisição &amp; Garantia</h3>
-        <div class="kv-form-row"><label>Data de compra</label><input class="input" name="data_compra" value="${esc(h.data_compra || "")}" placeholder="DD/MM/AAAA"></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:16px;margin-bottom:8px;flex-wrap:wrap;">
+          <h3 style="margin:0;">Aquisição &amp; Garantia</h3>
+          <button type="button" class="btn btn-sm" id="btn-warranty-lookup" ${!(h.serial_number || h.manufacturer) ? "disabled" : ""}>Consultar Garantia</button>
+        </div>
+        <div class="kv-form-row"><label>Data de compra</label><input class="input" name="data_compra" id="inp-data-compra" value="${esc(h.data_compra || "")}" placeholder="DD/MM/AAAA"></div>
         <div class="kv-form-row"><label>Nota fiscal</label><input class="input" name="nota_fiscal" value="${esc(h.nota_fiscal || "")}"></div>
-        <div class="kv-form-row"><label>Valor compra / Anual</label><div class="kv-pair-inline"><input class="input" name="valor_compra" value="${esc(h.valor_compra || "")}" placeholder="R$ Compra"><input class="input" name="custo_anual" value="${esc(h.custo_anual || "")}" placeholder="R$ Anual"></div></div>
-        <div class="kv-form-row"><label>Depreciação / Resíduo</label><div class="kv-pair-inline"><input class="input" name="meses_depreciacao" type="number" value="${esc(h.meses_depreciacao ?? 36)}" placeholder="Meses"><input class="input" name="residuo" value="${esc(h.residuo || "")}" placeholder="Resíduo R$"></div></div>
+        <div class="kv-form-row"><label>Valor compra / Anual</label><div class="kv-pair-inline"><input class="input" name="valor_compra" id="inp-valor-compra" value="${esc(h.valor_compra || "")}" placeholder="R$ Compra"><input class="input" name="custo_anual" id="inp-custo-anual" value="${esc(h.custo_anual || "")}" placeholder="R$ Anual"></div></div>
+        <div class="kv-form-row"><label>Depreciação / Resíduo</label><div class="kv-pair-inline"><input class="input" name="meses_depreciacao" id="inp-meses-depr" type="number" min="1" value="${esc(h.meses_depreciacao ?? 36)}" placeholder="Meses"><input class="input" name="residuo" id="inp-residuo" value="${esc(h.residuo || "")}" placeholder="Resíduo R$"></div></div>
+        <div id="depreciation-preview" style="margin:8px 0 12px;padding:10px 12px;border-radius:8px;background:rgba(56,189,248,0.06);border:1px solid rgba(56,189,248,0.22);font-size:12px;"></div>
         <div class="kv-form-row"><label>Garantia / Estendida</label><div class="kv-pair-inline"><input class="input" name="data_garantia" value="${esc(h.data_garantia || "")}" placeholder="DD/MM/AAAA"><input class="input" name="garantia_estendida" value="${esc(h.garantia_estendida || "")}" placeholder="Estendida"></div></div>
         <div class="kv-form-row"><label>Observações</label><textarea class="textarea" name="observacoes" style="min-height:68px;font-family:inherit;">${esc(h.observacoes || "")}</textarea></div>
       </div>
@@ -567,6 +572,108 @@ function renderAssetPrincipal(container, h) {
       </div>
     </form>
   `;
+
+  // Botão Consultar Garantia no site do fabricante (copia Service Tag / Serial automaticamente)
+  const wBtn = document.getElementById("btn-warranty-lookup");
+  if (wBtn) {
+    wBtn.addEventListener("click", async () => {
+      const m = String(h.manufacturer || "").toLowerCase();
+      const serial = String(h.serial_number || "").trim();
+      if (serial) {
+        try { await navigator.clipboard.writeText(serial); showToast(`Service Tag / Serial copiado: ${serial}`); } catch {}
+      }
+      const enc = encodeURIComponent(serial);
+      let url = `https://www.google.com/search?q=${encodeURIComponent(`${h.manufacturer || ""} warranty check ${serial}`.trim())}`;
+      if (m.includes("dell")) url = serial ? `https://www.dell.com/support/home/pt-br/product-support/servicetag/${enc}/overview` : "https://www.dell.com/support/home/pt-br";
+      else if (m.includes("lenovo")) url = serial ? `https://pcsupport.lenovo.com/br/pt/warranty-lookup#/` : "https://pcsupport.lenovo.com/br/pt/warranty-lookup";
+      else if (m.includes("hp") || m.includes("hewlett")) url = "https://support.hp.com/br-pt/check-warranty";
+      else if (m.includes("acer")) url = "https://www.acer.com/br-pt/support/warranty";
+      else if (m.includes("asus")) url = "https://www.asus.com/br/support/warranty-status-inquiry/";
+      else if (m.includes("apple")) url = "https://checkcoverage.apple.com/?locale=pt_BR";
+      else if (m.includes("samsung")) url = "https://www.samsung.com/br/support/warranty/";
+      window.open(url, "_blank", "noopener");
+    });
+  }
+
+  // Calculadora automática de depreciação linear (sempre mantendo todos os campos editáveis)
+  const parseMoney = (val) => {
+    const s = String(val || "").replace(/[^\d.,-]/g, "").trim();
+    if (!s) return NaN;
+    if (s.includes(",") && s.includes(".")) return parseFloat(s.replace(/\./g, "").replace(",", "."));
+    if (s.includes(",")) return parseFloat(s.replace(",", "."));
+    return parseFloat(s);
+  };
+  const parseDateBR = (val) => {
+    const s = String(val || "").trim();
+    const br = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (br) return new Date(Number(br[3]), Number(br[2]) - 1, Number(br[1]));
+    const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    if (iso) return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+    return null;
+  };
+  const fmtBRL = (n) => Number(n || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+
+  const updateDepreciation = () => {
+    const box = document.getElementById("depreciation-preview");
+    if (!box) return;
+    const price = parseMoney(document.getElementById("inp-valor-compra")?.value);
+    const monthsTotal = Math.max(1, parseInt(document.getElementById("inp-meses-depr")?.value || "36", 10) || 36);
+    const purchaseDate = parseDateBR(document.getElementById("inp-data-compra")?.value);
+
+    if (!Number.isFinite(price) || price <= 0) {
+      box.innerHTML = `<span style="color:var(--text-secondary);">Informe o <strong>Valor de compra</strong> e a <strong>Data de compra</strong> (DD/MM/AAAA) para estimar a depreciação automaticamente. Todos os campos continuam editáveis.</span>`;
+      return;
+    }
+
+    const monthlyDepr = price / monthsTotal;
+    const annualDepr = monthlyDepr * 12;
+    let monthsUsed = 0;
+    if (purchaseDate && !Number.isNaN(purchaseDate.getTime())) {
+      const now = new Date();
+      monthsUsed = Math.max(0, (now.getFullYear() - purchaseDate.getFullYear()) * 12 + (now.getMonth() - purchaseDate.getMonth()));
+    }
+    const cappedMonths = Math.min(monthsUsed, monthsTotal);
+    const accumulated = purchaseDate ? cappedMonths * monthlyDepr : 0;
+    const pct = Math.min(100, Math.round((accumulated / price) * 100));
+    const currentEst = Math.max(0, price - accumulated);
+    const fmtPlain = (n) => n.toFixed(2).replace(".", ",");
+
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
+        <strong style="color:var(--accent-sky);">Estimativa de Depreciação Linear (${monthsTotal} meses)</strong>
+        <span style="color:var(--text-secondary);">${purchaseDate ? `${monthsUsed} mês(es) de uso · ${pct}% depreciado` : "Informe a data de compra para calcular tempo de uso"}</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:8px;">
+        <div><span style="color:var(--text-muted);display:block;font-size:11px;">Mensal</span><strong>${fmtBRL(monthlyDepr)}</strong></div>
+        <div><span style="color:var(--text-muted);display:block;font-size:11px;">Anual</span><strong>${fmtBRL(annualDepr)}</strong></div>
+        <div><span style="color:var(--text-muted);display:block;font-size:11px;">Acumulada</span><strong style="color:#f59e0b;">${fmtBRL(accumulated)}</strong></div>
+        <div><span style="color:var(--text-muted);display:block;font-size:11px;">Valor atual est.</span><strong style="color:var(--accent-emerald);">${fmtBRL(currentEst)}</strong></div>
+      </div>
+      <div style="height:6px;background:rgba(255,255,255,0.08);border-radius:4px;overflow:hidden;margin-bottom:8px;">
+        <div style="height:100%;width:${pct}%;background:${pct >= 100 ? "#f43f5e" : "#38bdf8"};"></div>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm" id="btn-apply-annual">Sugerir Anual (${fmtBRL(annualDepr)})</button>
+        <button type="button" class="btn btn-sm" id="btn-apply-residual">Aplicar no Resíduo (${fmtBRL(currentEst)})</button>
+      </div>
+    `;
+
+    document.getElementById("btn-apply-annual")?.addEventListener("click", () => {
+      const el = document.getElementById("inp-custo-anual");
+      if (el) el.value = fmtPlain(annualDepr);
+      showToast("Custo anual preenchido (você ainda pode editar e salvar).");
+    });
+    document.getElementById("btn-apply-residual")?.addEventListener("click", () => {
+      const el = document.getElementById("inp-residuo");
+      if (el) el.value = fmtPlain(currentEst);
+      showToast("Valor estimado aplicado no Resíduo (clique em Salvar Alterações).");
+    });
+  };
+
+  ["inp-data-compra", "inp-valor-compra", "inp-meses-depr", "inp-residuo"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("input", updateDepreciation);
+  });
+  updateDepreciation();
 }
 
 // Aba 2: OCORRÊNCIAS
@@ -1118,25 +1225,74 @@ function renderDiscovery() {
   }
 
   const results = d.results || [];
+  // Remove seleção de hosts que já receberam agente
+  const selectableIps = new Set(results.filter((r) => !r.has_agent).map((r) => r.ip_address));
+  [...state.selectedDiscoveryIps].forEach((ip) => {
+    if (!selectableIps.has(ip)) state.selectedDiscoveryIps.delete(ip);
+  });
+
+  const selCountEl = document.getElementById("disc-selected-count");
+  const btnInstall = document.getElementById("btn-disc-remote-install");
+  const selectAllEl = document.getElementById("disc-select-all");
+  if (selCountEl) selCountEl.textContent = `${state.selectedDiscoveryIps.size} selecionado(s)`;
+  if (btnInstall) btnInstall.disabled = state.selectedDiscoveryIps.size === 0;
+  if (selectAllEl) {
+    selectAllEl.checked = selectableIps.size > 0 && state.selectedDiscoveryIps.size === selectableIps.size;
+  }
+
   document.getElementById("discovery-count-badge").textContent = `${results.length} dispositivo${results.length === 1 ? "" : "s"}`;
   const tbody = document.getElementById("discovery-tbody");
   if (!results.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="empty-state">Nenhum dispositivo descoberto ainda.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="11" class="empty-state">Nenhum dispositivo descoberto ainda.</td></tr>`;
     return;
   }
 
   tbody.innerHTML = results
     .map((r) => {
+      const cbCell = r.has_agent
+        ? `<input type="checkbox" disabled title="Já possui agente instalado">`
+        : `<input type="checkbox" class="disc-select-cb" value="${esc(r.ip_address)}" ${state.selectedDiscoveryIps.has(r.ip_address) ? "checked" : ""} aria-label="Selecionar ${esc(r.ip_address)}">`;
       const ports = (r.open_ports || []).length
         ? r.open_ports.map((p) => `<span class="badge badge-muted mono" style="margin-right:3px;">${p}</span>`).join("")
         : `<span style="color:var(--text-muted)">—</span>`;
       const origin = r.reported_by_host_id ? `Agente LAN` : `Servidor`;
+      const dtype = r.device_type
+        ? `<span class="badge badge-info">${esc(r.device_type)}</span>`
+        : `<span style="color:var(--text-muted)">—</span>`;
+      const webTitle = r.http_title
+        ? `<span style="font-size:12px;color:var(--text-secondary);" title="${esc(r.http_title)}">${esc(r.http_title.slice(0, 42))}${r.http_title.length > 42 ? "…" : ""}</span>`
+        : `<span style="color:var(--text-muted)">—</span>`;
       const agentHtml = r.has_agent
         ? `<button class="btn btn-sm" onclick="openAssetView('${esc(r.agent_host_id)}')">${statusBadgeHtml(r.agent_status)} ${esc(r.agent_hostname || "")}</button>`
-        : `<button class="btn btn-sm" onclick="switchView('agent')">Sem agente · Instalar</button>`;
-      return `<tr><td class="mono"><strong>${esc(r.ip_address)}</strong></td><td>${esc(r.hostname || "—")}</td><td class="mono">${esc(r.mac_address || "—")}</td><td>${r.latency_ms != null ? `${r.latency_ms} ms` : "—"}</td><td>${ports}</td><td><span class="badge badge-muted">${origin}</span></td><td>${agentHtml}</td></tr>`;
+        : r.asset_host_id
+        ? `<div style="display:flex;gap:4px;flex-wrap:wrap;"><button class="btn btn-sm" onclick="openAssetView('${esc(r.asset_host_id)}')">Editar ativo</button><button class="btn btn-sm" onclick="openRemoteInstallModal(['${esc(r.ip_address)}'])">Instalar agente</button></div>`
+        : `<button class="btn btn-sm" onclick="openRemoteInstallModal(['${esc(r.ip_address)}'])">Instalar agente</button>`;
+      return `<tr><td>${cbCell}</td><td class="mono"><strong>${esc(r.ip_address)}</strong></td><td>${dtype}</td><td>${esc(r.hostname || "—")}</td><td>${esc(r.vendor || "—")}</td><td class="mono">${esc(r.mac_address || "—")}</td><td>${r.latency_ms != null ? `${r.latency_ms} ms` : "—"}</td><td>${ports}</td><td>${webTitle}</td><td><span class="badge badge-muted">${origin}</span></td><td>${agentHtml}</td></tr>`;
     })
     .join("");
+
+  tbody.querySelectorAll(".disc-select-cb").forEach((cb) => {
+    cb.addEventListener("change", (e) => {
+      if (e.target.checked) state.selectedDiscoveryIps.add(e.target.value);
+      else state.selectedDiscoveryIps.delete(e.target.value);
+      const selCount = document.getElementById("disc-selected-count");
+      const btn = document.getElementById("btn-disc-remote-install");
+      if (selCount) selCount.textContent = `${state.selectedDiscoveryIps.size} selecionado(s)`;
+      if (btn) btn.disabled = state.selectedDiscoveryIps.size === 0;
+    });
+  });
+}
+
+function openRemoteInstallModal(ips) {
+  const targets = (ips || [...state.selectedDiscoveryIps]).filter(Boolean);
+  if (!targets.length) return;
+  targets.forEach((ip) => state.selectedDiscoveryIps.add(ip));
+  const preview = document.getElementById("ri-targets-preview");
+  preview.innerHTML = targets.map((ip) => `<span class="badge badge-info mono">${esc(ip)}</span>`).join("");
+  document.getElementById("ri-modal-title").textContent = `Instalar Agente via Rede (${targets.length} host${targets.length === 1 ? "" : "s"})`;
+  document.getElementById("ri-results-box").innerHTML = "";
+  document.getElementById("ri-password").value = "";
+  document.getElementById("remote-install-modal").classList.add("open");
 }
 
 function renderTemplates() {
@@ -1390,7 +1546,186 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btn-close-occ-modal").addEventListener("click", () => document.getElementById("occ-modal").classList.remove("open"));
   document.getElementById("btn-close-history-modal").addEventListener("click", () => document.getElementById("history-modal").classList.remove("open"));
   document.getElementById("btn-close-task-modal").addEventListener("click", () => document.getElementById("task-modal").classList.remove("open"));
+  document.getElementById("btn-close-ri-modal").addEventListener("click", () => document.getElementById("remote-install-modal").classList.remove("open"));
   document.querySelectorAll(".modal-backdrop").forEach((m) => m.addEventListener("click", (e) => { if (e.target === m) m.classList.remove("open"); }));
+
+  document.getElementById("disc-select-all").addEventListener("change", (e) => {
+    const results = (state.discovery && state.discovery.results) || [];
+    if (e.target.checked) {
+      results.filter((r) => !r.has_agent).forEach((r) => state.selectedDiscoveryIps.add(r.ip_address));
+    } else {
+      state.selectedDiscoveryIps.clear();
+    }
+    renderDiscovery();
+  });
+
+  document.getElementById("btn-disc-remote-install").addEventListener("click", () => {
+    openRemoteInstallModal([...state.selectedDiscoveryIps]);
+  });
+
+  document.getElementById("ri-method").addEventListener("change", (e) => {
+    const method = e.target.value;
+    document.getElementById("ri-creds-box").style.display = method === "command" ? "none" : "grid";
+    document.getElementById("btn-ri-submit").textContent = method === "command" ? "Gerar Comando" : "Enviar Instalação";
+  });
+
+  let _riElapsedTimer = null;
+  let _riPollTimer = null;
+  const stopRiTimers = () => {
+    if (_riElapsedTimer) { clearInterval(_riElapsedTimer); _riElapsedTimer = null; }
+    if (_riPollTimer) { clearInterval(_riPollTimer); _riPollTimer = null; }
+  };
+  document.getElementById("btn-close-ri-modal").addEventListener("click", stopRiTimers);
+
+  document.getElementById("remote-install-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    stopRiTimers();
+    const method = document.getElementById("ri-method").value;
+    const submitBtn = document.getElementById("btn-ri-submit");
+    const box = document.getElementById("ri-results-box");
+    const targetIps = [...state.selectedDiscoveryIps];
+    const startTs = Date.now();
+    const methodLabel = method === "ssh" ? "SSH" : method === "winrm" ? "WinRM / PowerShell" : "Geração de Comando";
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = method === "command" ? "Gerando..." : "Enviando...";
+
+    const renderRunning = () => {
+      const secs = Math.floor((Date.now() - startTs) / 1000);
+      const timerEl = document.getElementById("ri-elapsed-label");
+      if (timerEl) timerEl.textContent = `${String(Math.floor(secs / 60)).padStart(2, "0")}:${String(secs % 60).padStart(2, "0")}`;
+    };
+
+    box.innerHTML = `
+      <div class="ri-status-banner">
+        <span class="sg-spinner"></span>
+        <div style="flex:1;">
+          <strong>Execução iniciada via ${esc(methodLabel)}</strong>
+          <div style="font-size:12px;color:var(--text-secondary);">Enviando comando para ${targetIps.length} host(s)... aguarde a confirmação do destino.</div>
+        </div>
+        <span class="badge badge-running mono" id="ri-elapsed-label">00:00</span>
+      </div>
+      ${targetIps.map((ip) => `
+        <div class="panel" style="margin-bottom:8px;">
+          <div class="panel-header" style="padding:8px 12px;">
+            <strong class="mono">${esc(ip)}</strong>
+            <span class="badge badge-running" style="display:inline-flex;align-items:center;gap:6px;"><span class="sg-spinner" style="width:10px;height:10px;border-width:1.5px;"></span>Executando...</span>
+          </div>
+        </div>
+      `).join("")}
+    `;
+    _riElapsedTimer = setInterval(renderRunning, 1000);
+
+    try {
+      const res = await api("/api/discovery/remote-install", {
+        method: "POST",
+        body: JSON.stringify({
+          targets: targetIps,
+          method,
+          username: document.getElementById("ri-username").value.trim(),
+          password: document.getElementById("ri-password").value,
+          server_url: (document.getElementById("setting-server-url")?.value || "").trim(),
+          group_name: document.getElementById("ri-group").value.trim() || "Geral",
+          scan_local: document.getElementById("ri-scan-local").checked,
+        }),
+      });
+      if (_riElapsedTimer) { clearInterval(_riElapsedTimer); _riElapsedTimer = null; }
+      const totalSecs = Math.max(1, Math.round((Date.now() - startTs) / 1000));
+      document.getElementById("ri-password").value = "";
+
+      const statusLabelMap = {
+        success: "Executado com sucesso",
+        failed: "Falhou",
+        manual_required: "Ação manual",
+        command_ready: "Comando pronto",
+      };
+      const items = res.results || [];
+      const hasSuccess = items.some((x) => x.status === "success");
+      const allFailed = items.length > 0 && items.every((x) => x.status === "failed");
+      const allManual = items.length > 0 && items.every((x) => x.status === "manual_required");
+      const allCommandReady = items.length > 0 && items.every((x) => x.status === "command_ready");
+
+      const bannerClass = allFailed || allManual ? "warn" : "";
+      const bannerTitle = allFailed
+        ? "Finalizado com falhas"
+        : allManual
+        ? "Ação manual necessária"
+        : hasSuccess
+        ? "Instalação enviada com sucesso"
+        : allCommandReady
+        ? "Comandos prontos para copiar e executar"
+        : "Envio concluído";
+
+      box.innerHTML = `
+        <div class="ri-status-banner ${bannerClass}">
+          <strong>${bannerTitle} (${totalSecs}s)</strong>
+          <span id="ri-heartbeat-status" style="margin-left:auto;font-size:12px;color:var(--text-secondary);"></span>
+        </div>
+      ` + items
+        .map((it, idx) => {
+          const bCls = it.status === "success" ? "badge-success" : it.status === "failed" ? "badge-offline" : it.status === "manual_required" ? "badge-warning" : "badge-info";
+          const outId = `ri-out-${idx}`;
+          const copyBtn = it.output
+            ? `<button type="button" class="btn btn-sm" style="margin-top:6px;" onclick="navigator.clipboard.writeText(document.getElementById('${outId}').textContent).then(()=>showToast('Comando copiado!'))">Copiar</button>`
+            : "";
+          return `<div class="panel" style="margin-bottom:8px;">
+            <div class="panel-header" style="padding:8px 12px;">
+              <strong class="mono">${esc(it.ip)}</strong>
+              <span class="badge ${bCls}">${esc(statusLabelMap[it.status] || it.status)}</span>
+            </div>
+            <div class="panel-body" style="padding:8px 12px;">
+              <div style="font-size:12.5px;margin-bottom:6px;color:var(--text-secondary);">${esc(it.message)}</div>
+              ${it.output ? `<div class="code-block" id="${outId}" style="font-size:11.5px;white-space:pre-wrap;">${esc(it.output)}</div>${copyBtn}` : ""}
+            </div>
+          </div>`;
+        })
+        .join("");
+
+      showToast(
+        allManual
+          ? "Ação manual necessária — veja a mensagem no modal."
+          : allCommandReady
+          ? "Comandos gerados!"
+          : hasSuccess
+          ? "Instalação enviada! Aguardando agente..."
+          : "Envio concluído — verifique o resultado."
+      );
+
+      // Monitora chegada do 1º heartbeat por até 90s em qualquer caso (exceto quando todos falharam)
+      if (!allFailed) {
+        const watchIps = new Set(items.filter((x) => x.status !== "failed").map((x) => x.ip));
+        let attempts = 0;
+        const hbEl = document.getElementById("ri-heartbeat-status");
+        if (hbEl) hbEl.textContent = "Aguardando 1º heartbeat do agente...";
+        _riPollTimer = setInterval(async () => {
+          attempts += 1;
+          try {
+            await refreshDiscovery();
+            const foundOnline = ((state.discovery && state.discovery.results) || []).filter((r) => watchIps.has(r.ip_address) && r.has_agent);
+            const curHb = document.getElementById("ri-heartbeat-status");
+            if (foundOnline.length >= watchIps.size) {
+              if (curHb) curHb.innerHTML = `<span class="badge badge-success">Agente conectado!</span>`;
+              showToast(`Agente conectado em ${foundOnline.map((x) => x.ip_address).join(", ")}!`);
+              clearInterval(_riPollTimer);
+              _riPollTimer = null;
+            } else if (foundOnline.length > 0 && curHb) {
+              curHb.textContent = `${foundOnline.length}/${watchIps.size} agente(s) conectado(s)...`;
+            } else if (attempts >= 22) {
+              if (curHb) curHb.textContent = "Sem heartbeat ainda (verifique a execução no host).";
+              clearInterval(_riPollTimer);
+              _riPollTimer = null;
+            }
+          } catch {}
+        }, 4000);
+      }
+    } catch (err) {
+      if (_riElapsedTimer) { clearInterval(_riElapsedTimer); _riElapsedTimer = null; }
+      box.innerHTML = `<div class="ri-status-banner warn"><strong>Erro no envio:</strong> ${esc(err.message)}</div>`;
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = method === "command" ? "Gerar Comando" : "Enviar Instalação";
+    }
+  });
 
   refreshAll();
   state.refreshTimer = setInterval(refreshAll, 15000);
