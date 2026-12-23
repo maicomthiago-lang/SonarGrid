@@ -30,6 +30,10 @@
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="3" width="7" height="7" rx="1"></rect><rect x="14" y="14" width="7" height="7" rx="1"></rect><rect x="3" y="14" width="7" height="7" rx="1"></rect></svg>
           Visão Geral
         </button>
+        <button class="nav-btn" data-view="dashboard" id="nav-dashboard">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 3v18h18"></path><path d="M18 17V9"></path><path d="M13 17V5"></path><path d="M8 17v-3"></path></svg>
+          Dashboard
+        </button>
         <button class="nav-btn" data-view="hosts" id="nav-hosts">
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="4" width="20" height="6" rx="1"></rect><rect x="2" y="14" width="20" height="6" rx="1"></rect><line x1="6" y1="7" x2="6.01" y2="7"></line><line x1="6" y1="17" x2="6.01" y2="17"></line></svg>
           Computadores
@@ -149,6 +153,74 @@
                 <tr><td colspan="8" class="empty-state">Nenhum computador registrado ainda. Vá em "Agente (MSI)" para instalar nas máquinas.</td></tr>
               </tbody>
             </table>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: DASHBOARD EXECUTIVO -->
+      <section class="view" id="view-dashboard">
+        <div class="itam-toolbar no-print" style="margin-bottom:14px;">
+          <div style="display:flex;align-items:center;gap:8px;">
+            <label for="dash-filter-group" style="font-weight:600;color:var(--text-primary);">Local / Grupo:</label>
+            <select class="select" id="dash-filter-group" style="width:200px;padding:5px 9px;">
+              <option value="all">&lt;Todos&gt;</option>
+            </select>
+          </div>
+          <span class="badge badge-info" id="dash-updated-badge">Atualizado agora</span>
+          <button class="btn" id="btn-dash-print" style="margin-left:auto;">Imprimir / PDF</button>
+        </div>
+
+        <div class="dash-kpi-grid" id="dash-kpis"></div>
+
+        <div class="dash-charts-grid">
+          <div class="panel">
+            <div class="panel-header">
+              <h3 class="panel-title">Status da Frota</h3>
+              <span class="badge badge-muted" id="dash-fleet-total-badge">0 ativos</span>
+            </div>
+            <div class="panel-body" id="dash-chart-status"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3 class="panel-title">Distribuição por Classe</h3>
+              <span class="badge badge-muted" id="dash-class-count-badge">0 classes</span>
+            </div>
+            <div class="panel-body" id="dash-chart-classes"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3 class="panel-title">Sistemas Operacionais</h3>
+              <span class="badge badge-muted">Top 6</span>
+            </div>
+            <div class="panel-body" id="dash-chart-os"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3 class="panel-title">Consumo de Recursos por Host (CPU / RAM / Disco)</h3>
+              <span class="badge badge-muted">Com agente</span>
+            </div>
+            <div class="panel-body" id="dash-chart-resources"></div>
+          </div>
+        </div>
+
+        <div class="grid-2" style="margin-top:16px;">
+          <div class="panel">
+            <div class="panel-header">
+              <h3 class="panel-title">Top 5 Hosts por Uso de Recursos</h3>
+              <span class="badge badge-warn">Atenção</span>
+            </div>
+            <div class="panel-body" id="dash-top-hosts"></div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h3 class="panel-title">Resumo de Inventário &amp; Fabricantes</h3>
+              <span class="badge badge-info" id="dash-agent-cov-badge">0% com agente</span>
+            </div>
+            <div class="panel-body" id="dash-vendors"></div>
           </div>
         </div>
       </section>
@@ -296,25 +368,33 @@
         </div>
 
         <div class="panel">
-          <div class="panel-header">
+          <div class="panel-header" style="gap:10px;flex-wrap:wrap;">
             <h2 class="panel-title">Dispositivos Descobertos</h2>
-            <span class="badge badge-info" id="discovery-count-badge">0 dispositivos</span>
+            <div style="display:flex;align-items:center;gap:8px;margin-left:auto;flex-wrap:wrap;">
+              <span class="badge badge-muted" id="disc-selected-count">0 selecionado(s)</span>
+              <button class="btn btn-primary btn-sm" id="btn-disc-remote-install" disabled>Instalar Agente via Rede</button>
+              <span class="badge badge-info" id="discovery-count-badge">0 dispositivos</span>
+            </div>
           </div>
           <div class="table-wrap">
             <table>
               <thead>
                 <tr>
+                  <th style="width:34px;"><input type="checkbox" id="disc-select-all" aria-label="Selecionar hosts sem agente" title="Selecionar todos sem agente"></th>
                   <th>IP</th>
+                  <th>Tipo</th>
                   <th>Hostname</th>
+                  <th>Fabricante</th>
                   <th>MAC Address</th>
                   <th>Latência</th>
                   <th>Portas Abertas</th>
+                  <th>Serviço / Web</th>
                   <th>Origem</th>
                   <th>Agente SonarGrid</th>
                 </tr>
               </thead>
               <tbody id="discovery-tbody">
-                <tr><td colspan="7" class="empty-state">Nenhuma varredura executada ainda.</td></tr>
+                <tr><td colspan="11" class="empty-state">Nenhuma varredura executada ainda.</td></tr>
               </tbody>
             </table>
           </div>
@@ -543,6 +623,57 @@
         <button class="btn btn-sm" id="btn-close-history-modal">Fechar</button>
       </div>
       <div class="modal-body" id="history-modal-body"></div>
+    </div>
+  </div>
+
+  <!-- MODAL: INSTALAÇÃO REMOTA DO AGENTE VIA REDE -->
+  <div class="modal-backdrop" id="remote-install-modal">
+    <div class="modal" role="dialog" aria-modal="true" style="max-width:720px;">
+      <div class="modal-header">
+        <h2 id="ri-modal-title">Instalar Agente via Rede</h2>
+        <button class="btn btn-sm" id="btn-close-ri-modal">Fechar</button>
+      </div>
+      <div class="modal-body">
+        <form id="remote-install-form">
+          <div class="field" style="margin-bottom:10px;">
+            <label>Hosts selecionados (sem agente)</label>
+            <div id="ri-targets-preview" style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px;"></div>
+          </div>
+          <div class="form-grid" style="margin-bottom:10px;">
+            <div class="field">
+              <label for="ri-method">Método de envio</label>
+              <select class="select" id="ri-method">
+                <option value="command">Apenas gerar comando (copiar e rodar)</option>
+                <option value="ssh">Linux / SSH (porta 22)</option>
+                <option value="winrm">Windows / WinRM (PowerShell + Python)</option>
+                <option value="winrm_msi">Windows / WinRM (MSI silencioso, sem Python)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ri-group">Grupo</label>
+              <input class="input" id="ri-group" value="Geral" placeholder="Ex: Matriz">
+            </div>
+          </div>
+          <div id="ri-creds-box" class="form-grid" style="display:none;margin-bottom:10px;">
+            <div class="field">
+              <label for="ri-username">Usuário</label>
+              <input class="input" id="ri-username" placeholder="Ex: root ou Administrador" autocomplete="off">
+            </div>
+            <div class="field">
+              <label for="ri-password">Senha (não é salva)</label>
+              <input class="input" id="ri-password" type="password" placeholder="Senha temporária para envio" autocomplete="new-password">
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:12px;">
+            <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;">
+              <input type="checkbox" id="ri-scan-local" style="accent-color:var(--accent-emerald);">
+              Ativar varredura LAN no agente (--scan-local)
+            </label>
+            <button type="submit" class="btn btn-primary" id="btn-ri-submit">Gerar Comando</button>
+          </div>
+        </form>
+        <div id="ri-results-box" style="margin-top:12px;"></div>
+      </div>
     </div>
   </div>
 

@@ -18,6 +18,7 @@ const state = {
   discovery: null,
   settings: null,
   selectedHostIds: new Set(),
+  selectedDiscoveryIps: new Set(),
   // Filtros de Computadores (Print 1)
   filterLocal: "all",
   selectedSituacoes: new Set(),
@@ -42,6 +43,7 @@ const state = {
 
 const VIEW_META = {
   overview: ["Visão Geral", "Inventário consolidado dos ativos monitorados e descoberta de rede."],
+  dashboard: ["Dashboard Executivo", "Indicadores, gráficos de saúde, distribuição de ativos e conformidade da rede em tempo real."],
   hosts: ["Computadores", "Gerencie todos os ativos inventariados, filtros por situação, colunas e exportação."],
   asset: ["Computadores - Edição", "Ficha completa do ativo: dados cadastrais, ocorrências, softwares, processos, performance e dossiê."],
   discovery: ["Descoberta de Rede", "Localize dispositivos ativos na rede local (servidor ou enviado pelos agentes LAN)."],
@@ -183,10 +185,263 @@ function switchView(view) {
       : title;
   document.getElementById("page-subtitle").textContent = sub;
 
+  if (view === "dashboard") renderDashboard();
   if (view === "agent") renderAgentCommands();
   if (view === "tasks") renderTaskChecklist();
   if (view === "discovery") refreshDiscovery();
   if (view === "billing") refreshBilling();
+}
+
+// -------------------------
+// Dashboard Executivo Profissional (SVG puro)
+// -------------------------
+
+function _dashColorForPct(pct) {
+  const v = Number(pct) || 0;
+  if (v >= 85) return "#f43f5e";
+  if (v >= 65) return "#f59e0b";
+  return "#10b981";
+}
+
+function _dashSvgDonut(segments, centerValue, centerLabel) {
+  const total = segments.reduce((acc, s) => acc + s.value, 0);
+  if (!total) return `<div class="empty-state">Sem dados para exibir.</div>`;
+  const r = 46;
+  const circ = 2 * Math.PI * r;
+  let offset = 0;
+  const circles = segments
+    .filter((s) => s.value > 0)
+    .map((s) => {
+      const len = (s.value / total) * circ;
+      const el = `<circle cx="62" cy="62" r="${r}" fill="none" stroke="${s.color}" stroke-width="18"
+        stroke-dasharray="${len.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}"
+        transform="rotate(-90 62 62)"><title>${esc(s.label)}: ${s.value} (${Math.round((s.value / total) * 100)}%)</title></circle>`;
+      offset += len;
+      return el;
+    })
+    .join("");
+
+  const legend = segments
+    .map((s) => {
+      const pct = total ? Math.round((s.value / total) * 100) : 0;
+      return `<div class="dash-legend-item">
+        <span><span class="dash-legend-dot" style="background:${s.color};"></span>${esc(s.label)}</span>
+        <strong class="mono">${s.value} <span style="color:var(--text-muted);font-weight:400;">(${pct}%)</span></strong>
+      </div>`;
+    })
+    .join("");
+
+  return `<div class="dash-donut-wrap">
+    <svg viewBox="0 0 124 124" width="142" height="142" aria-hidden="true">
+      <circle cx="62" cy="62" r="${r}" fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="18" />
+      ${circles}
+      <text x="62" y="60" text-anchor="middle" fill="#eef2f6" font-size="22" font-weight="700">${esc(centerValue)}</text>
+      <text x="62" y="76" text-anchor="middle" fill="#94a3b8" font-size="9.5">${esc(centerLabel)}</text>
+    </svg>
+    <div class="dash-legend">${legend}</div>
+  </div>`;
+}
+
+function renderDashboard() {
+  const kpisEl = document.getElementById("dash-kpis");
+  if (!kpisEl) return;
+
+  const groupSel = document.getElementById("dash-filter-group");
+  const allHosts = state.hosts || [];
+  const groups = [...new Set(allHosts.map((h) => h.local_nome || h.group_name || "Geral"))].sort();
+  if (groupSel) {
+    const cur = groupSel.value || "all";
+    groupSel.innerHTML = `<option value="all">&lt;Todos&gt;</option>` + groups.map((g) => `<option value="${esc(g)}" ${cur === g ? "selected" : ""}>${esc(g)}</option>`).join("");
+  }
+  const activeGroup = groupSel ? groupSel.value : "all";
+  const hosts = activeGroup === "all" ? allHosts : allHosts.filter((h) => (h.local_nome || h.group_name || "Geral") === activeGroup);
+
+  const total = hosts.length;
+  const withAgent = hosts.filter((h) => h.has_agent);
+  const onlineAgent = withAgent.filter((h) => h.status === "online");
+  const offlineAgent = withAgent.filter((h) => h.status !== "online");
+  const discOnly = hosts.filter((h) => !h.has_agent);
+  const availPct = withAgent.length ? Math.round((onlineAgent.length / withAgent.length) * 100) : 0;
+  const covPct = total ? Math.round((withAgent.length / total) * 100) : 0;
+
+  const avgOf = (arr, key) => (arr.length ? Math.round((arr.reduce((s, h) => s + (Number(h[key]) || 0), 0) / arr.length) * 10) / 10 : 0);
+  const avgCpu = avgOf(withAgent, "last_cpu_pct");
+  const avgRam = avgOf(withAgent, "last_ram_pct");
+  const avgDisk = avgOf(withAgent, "last_disk_pct");
+  const alertsCount = (state.overview && state.overview.alerts ? state.overview.alerts.length : 0);
+
+  const upd = document.getElementById("dash-updated-badge");
+  if (upd) upd.textContent = `Atualizado às ${new Date().toLocaleTimeString("pt-BR")}`;
+  const ftb = document.getElementById("dash-fleet-total-badge");
+  if (ftb) ftb.textContent = `${total} ativo${total === 1 ? "" : "s"}`;
+  const covb = document.getElementById("dash-agent-cov-badge");
+  if (covb) covb.textContent = `${covPct}% com agente`;
+
+  kpisEl.innerHTML = `
+    <div class="dash-kpi-card">
+      <div class="dash-kpi-title">Total de Ativos</div>
+      <div class="dash-kpi-num">${total}</div>
+      <div class="dash-kpi-sub">${withAgent.length} com agente · ${discOnly.length} descobertos</div>
+      <div class="dash-kpi-bar"><span style="width:${covPct}%;background:#38bdf8;"></span></div>
+    </div>
+    <div class="dash-kpi-card">
+      <div class="dash-kpi-title">Disponibilidade</div>
+      <div class="dash-kpi-num" style="color:${availPct >= 80 ? "#10b981" : availPct >= 50 ? "#f59e0b" : "#f43f5e"};">${availPct}%</div>
+      <div class="dash-kpi-sub">${onlineAgent.length} online de ${withAgent.length} monitorados</div>
+      <div class="dash-kpi-bar"><span style="width:${availPct}%;background:${availPct >= 80 ? "#10b981" : availPct >= 50 ? "#f59e0b" : "#f43f5e"};"></span></div>
+    </div>
+    <div class="dash-kpi-card">
+      <div class="dash-kpi-title">CPU Média</div>
+      <div class="dash-kpi-num">${avgCpu}%</div>
+      <div class="dash-kpi-sub">Hosts com agente</div>
+      <div class="dash-kpi-bar"><span style="width:${Math.min(100, avgCpu)}%;background:${_dashColorForPct(avgCpu)};"></span></div>
+    </div>
+    <div class="dash-kpi-card">
+      <div class="dash-kpi-title">RAM Média</div>
+      <div class="dash-kpi-num">${avgRam}%</div>
+      <div class="dash-kpi-sub">Hosts com agente</div>
+      <div class="dash-kpi-bar"><span style="width:${Math.min(100, avgRam)}%;background:${_dashColorForPct(avgRam)};"></span></div>
+    </div>
+    <div class="dash-kpi-card">
+      <div class="dash-kpi-title">Disco Médio</div>
+      <div class="dash-kpi-num">${avgDisk}%</div>
+      <div class="dash-kpi-sub">Capacidade utilizada</div>
+      <div class="dash-kpi-bar"><span style="width:${Math.min(100, avgDisk)}%;background:${_dashColorForPct(avgDisk)};"></span></div>
+    </div>
+    <div class="dash-kpi-card">
+      <div class="dash-kpi-title">Alertas Ativos</div>
+      <div class="dash-kpi-num" style="color:${alertsCount > 0 ? "#f59e0b" : "#10b981"};">${alertsCount}</div>
+      <div class="dash-kpi-sub">${alertsCount > 0 ? "Requerem verificação" : "Tudo operacional"}</div>
+      <div class="dash-kpi-bar"><span style="width:${alertsCount > 0 ? 100 : 10}%;background:${alertsCount > 0 ? "#f59e0b" : "#10b981"};"></span></div>
+    </div>
+  `;
+
+  // Donut 1: Status da frota
+  document.getElementById("dash-chart-status").innerHTML = _dashSvgDonut(
+    [
+      { label: "Online (agente)", value: onlineAgent.length, color: "#10b981" },
+      { label: "Offline (agente)", value: offlineAgent.length, color: "#f43f5e" },
+      { label: "Descobertos (sem agente)", value: discOnly.length, color: "#38bdf8" },
+    ],
+    total,
+    "ativos"
+  );
+
+  // Donut 2: Classes
+  const classPalette = ["#38bdf8", "#10b981", "#a78bfa", "#f59e0b", "#f43f5e", "#22d3ee", "#94a3b8"];
+  const classMap = {};
+  hosts.forEach((h) => {
+    const c = (h.classe || "DESKTOP").toUpperCase();
+    classMap[c] = (classMap[c] || 0) + 1;
+  });
+  const classEntries = Object.entries(classMap).sort((a, b) => b[1] - a[1]);
+  const ccb = document.getElementById("dash-class-count-badge");
+  if (ccb) ccb.textContent = `${classEntries.length} classe${classEntries.length === 1 ? "" : "s"}`;
+  document.getElementById("dash-chart-classes").innerHTML = _dashSvgDonut(
+    classEntries.slice(0, 7).map(([label, value], i) => ({ label, value, color: classPalette[i % classPalette.length] })),
+    classEntries.length,
+    "classes"
+  );
+
+  // Barras horizontais: SO
+  const osMap = {};
+  hosts.forEach((h) => {
+    const o = h.os_name || "Desconhecido";
+    osMap[o] = (osMap[o] || 0) + 1;
+  });
+  const osEntries = Object.entries(osMap).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  document.getElementById("dash-chart-os").innerHTML = osEntries.length
+    ? osEntries.map(([name, cnt], idx) => {
+        const pct = total ? Math.round((cnt / total) * 100) : 0;
+        const col = classPalette[idx % classPalette.length];
+        return `<div class="dash-hbar-row">
+          <span title="${esc(name)}" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(name)}</span>
+          <div class="dash-hbar-track"><div class="dash-hbar-fill" style="width:${pct}%;background:${col};"></div></div>
+          <span class="mono" style="text-align:right;color:var(--text-secondary);">${cnt} (${pct}%)</span>
+        </div>`;
+      }).join("")
+    : `<div class="empty-state">Sem dados de sistema operacional.</div>`;
+
+  // Barras agrupadas: Recursos por Host (CPU / RAM / Disco)
+  const resEl = document.getElementById("dash-chart-resources");
+  if (!withAgent.length) {
+    resEl.innerHTML = `<div class="empty-state">Nenhum host com agente instalado neste filtro.</div>`;
+  } else {
+    const list = withAgent.slice(0, 8);
+    const w = Math.max(360, list.length * 76);
+    const hSvg = 185;
+    const padL = 30;
+    const padB = 34;
+    const plotH = hSvg - padB - 14;
+    const slotW = (w - padL - 10) / list.length;
+    const bw = Math.max(8, Math.min(18, slotW * 0.24));
+    const grid = [0, 25, 50, 75, 100].map((v) => {
+      const y = 12 + plotH - (v / 100) * plotH;
+      return `<line x1="${padL}" y1="${y}" x2="${w - 8}" y2="${y}" stroke="rgba(255,255,255,0.06)" /><text x="${padL - 5}" y="${y + 3}" text-anchor="end" fill="#6c7a8d" font-size="9">${v}%</text>`;
+    }).join("");
+    const bars = list.map((host, i) => {
+      const xBase = padL + i * slotW + (slotW - (bw * 3 + 6)) / 2;
+      const cpu = Math.min(100, Number(host.last_cpu_pct) || 0);
+      const ram = Math.min(100, Number(host.last_ram_pct) || 0);
+      const dsk = Math.min(100, Number(host.last_disk_pct) || 0);
+      const hCpu = (cpu / 100) * plotH;
+      const hRam = (ram / 100) * plotH;
+      const hDsk = (dsk / 100) * plotH;
+      const nm = String(host.alias || host.hostname).slice(0, 11);
+      return `
+        <rect x="${xBase.toFixed(1)}" y="${(12 + plotH - hCpu).toFixed(1)}" width="${bw}" height="${hCpu.toFixed(1)}" fill="#38bdf8" rx="2"><title>${esc(nm)} CPU: ${cpu}%</title></rect>
+        <rect x="${(xBase + bw + 3).toFixed(1)}" y="${(12 + plotH - hRam).toFixed(1)}" width="${bw}" height="${hRam.toFixed(1)}" fill="#10b981" rx="2"><title>${esc(nm)} RAM: ${ram}%</title></rect>
+        <rect x="${(xBase + bw * 2 + 6).toFixed(1)}" y="${(12 + plotH - hDsk).toFixed(1)}" width="${bw}" height="${hDsk.toFixed(1)}" fill="#f59e0b" rx="2"><title>${esc(nm)} Disco: ${dsk}%</title></rect>
+        <text x="${(xBase + bw * 1.5 + 3).toFixed(1)}" y="${hSvg - 12}" text-anchor="middle" fill="#9aa7b8" font-size="9.5">${esc(nm)}</text>
+      `;
+    }).join("");
+    resEl.innerHTML = `
+      <div style="font-size:11.5px;color:var(--text-secondary);margin-bottom:6px;">
+        <span style="color:#38bdf8;">■</span> CPU &nbsp; <span style="color:#10b981;">■</span> RAM &nbsp; <span style="color:#f59e0b;">■</span> Disco
+      </div>
+      <div style="overflow-x:auto;"><svg viewBox="0 0 ${w} ${hSvg}" width="100%" height="${hSvg}">${grid}${bars}</svg></div>
+    `;
+  }
+
+  // Top 5 hosts por pressão de recursos
+  const topEl = document.getElementById("dash-top-hosts");
+  const ranked = [...withAgent].sort((a, b) => {
+    const scoreA = (a.last_cpu_pct || 0) + (a.last_ram_pct || 0) + (a.last_disk_pct || 0);
+    const scoreB = (b.last_cpu_pct || 0) + (b.last_ram_pct || 0) + (b.last_disk_pct || 0);
+    return scoreB - scoreA;
+  }).slice(0, 5);
+  topEl.innerHTML = ranked.length
+    ? ranked.map((h) => `
+      <div class="dash-top-row">
+        <div>
+          <strong>${esc(h.alias || h.hostname)}</strong>
+          <div style="font-size:11px;color:var(--text-muted);" class="mono">${esc(h.ip_address || "-")}</div>
+        </div>
+        <div><span style="font-size:10.5px;color:var(--text-muted);display:block;">CPU</span>${metricBarHtml(h.last_cpu_pct)}</div>
+        <div><span style="font-size:10.5px;color:var(--text-muted);display:block;">RAM</span>${metricBarHtml(h.last_ram_pct)}</div>
+        <div><span style="font-size:10.5px;color:var(--text-muted);display:block;">Disco</span>${metricBarHtml(h.last_disk_pct)}</div>
+        <button class="btn btn-sm" onclick="openAssetView('${esc(h.id)}')">Abrir</button>
+      </div>
+    `).join("")
+    : `<div class="empty-state">Aguardando hosts com agente para ranquear.</div>`;
+
+  // Fabricantes / Inventário
+  const vMap = {};
+  hosts.forEach((h) => {
+    const v = (h.manufacturer || "Não identificado").trim() || "Não identificado";
+    vMap[v] = (vMap[v] || 0) + 1;
+  });
+  const vEntries = Object.entries(vMap).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  document.getElementById("dash-vendors").innerHTML = vEntries.length
+    ? vEntries.map(([name, cnt], idx) => {
+        const pct = total ? Math.round((cnt / total) * 100) : 0;
+        return `<div class="dash-hbar-row">
+          <span title="${esc(name)}" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(name)}</span>
+          <div class="dash-hbar-track"><div class="dash-hbar-fill" style="width:${pct}%;background:${classPalette[idx % classPalette.length]};"></div></div>
+          <span class="mono" style="text-align:right;color:var(--text-secondary);">${cnt} (${pct}%)</span>
+        </div>`;
+      }).join("")
+    : `<div class="empty-state">Sem fabricantes identificados ainda.</div>`;
 }
 
 // -------------------------
@@ -214,7 +469,9 @@ function renderOverview() {
   if (!ov.alerts.length) {
     alertsEl.innerHTML = `<div class="empty-state">Nenhum alerta ativo no momento. Tudo operando normalmente.</div>`;
   } else {
-    alertsEl.innerHTML = ov.alerts
+    const showAllAlerts = Boolean(state.overviewShowAllAlerts);
+    const visibleAlerts = showAllAlerts ? ov.alerts : ov.alerts.slice(0, 5);
+    alertsEl.innerHTML = visibleAlerts
       .map(
         (a) => `
       <div class="alert-item">
@@ -226,7 +483,9 @@ function renderOverview() {
         <button class="btn btn-sm" onclick="openAssetView('${esc(a.host_id)}')">Abrir</button>
       </div>`
       )
-      .join("");
+      .join("") + (ov.alerts.length > 5
+        ? `<div style="margin-top:8px;text-align:center;"><button class="btn btn-sm" onclick="state.overviewShowAllAlerts=!state.overviewShowAllAlerts; renderOverview();">${showAllAlerts ? "Mostrar menos" : `Ver todos (${ov.alerts.length})`}</button></div>`
+        : "");
   }
 
   const osEl = document.getElementById("overview-os");
@@ -234,7 +493,9 @@ function renderOverview() {
   if (!osEntries.length) {
     osEl.innerHTML = `<div class="empty-state">Aguardando primeiro agente conectado.</div>`;
   } else {
-    osEl.innerHTML = osEntries
+    const showAllOs = Boolean(state.overviewShowAllOs);
+    const visibleOs = showAllOs ? osEntries : osEntries.slice(0, 5);
+    osEl.innerHTML = visibleOs
       .map(
         ([name, count]) => `
       <div class="os-row">
@@ -242,7 +503,9 @@ function renderOverview() {
         <span class="badge badge-info">${count} host${count === 1 ? "" : "s"}</span>
       </div>`
       )
-      .join("");
+      .join("") + (osEntries.length > 5
+        ? `<div style="margin-top:8px;text-align:center;"><button class="btn btn-sm" onclick="state.overviewShowAllOs=!state.overviewShowAllOs; renderOverview();">${showAllOs ? "Mostrar menos" : `Ver todos (${osEntries.length})`}</button></div>`
+        : "");
   }
 
   const tbody = document.getElementById("overview-hosts-tbody");
@@ -252,7 +515,7 @@ function renderOverview() {
   }
 
   tbody.innerHTML = state.hosts
-    .slice(0, 8)
+    .slice(0, 5)
     .map(
       (h) => `
     <tr>
@@ -530,7 +793,7 @@ function renderAssetPrincipal(container, h) {
         <div class="kv-form-row"><label class="req">Nome</label><input class="input" name="alias" value="${esc(h.alias || h.hostname)}"></div>
         <div class="kv-form-row"><label>Data de inclusão</label><input class="input" value="${esc(formatTime(h.first_seen))}" readonly></div>
         <div class="kv-form-row"><label>Último inventário</label><div style="display:flex;gap:8px;align-items:center;"><input class="input" value="${esc(formatTime(h.last_seen))}" readonly><select class="select" name="situacao" style="width:140px;">${SITUACOES.map((s) => `<option ${h.situacao === s ? "selected" : ""}>${esc(s)}</option>`).join("")}</select></div></div>
-        <div class="kv-form-row"><label class="req">Classe</label><select class="select" name="classe">${["NOTEBOOK", "DESKTOP", "SERVIDOR", "VM"].map((c) => `<option ${(h.classe || "DESKTOP") === c ? "selected" : ""}>${c}</option>`).join("")}</select></div>
+        <div class="kv-form-row"><label class="req">Classe</label><select class="select" name="classe">${["NOTEBOOK", "DESKTOP", "SERVIDOR", "VM", "CAMERA", "ROTEADOR", "IMPRESSORA", "MOBILE", "SMART_TV", "IOT", "NAS"].concat(h.classe && !["NOTEBOOK", "DESKTOP", "SERVIDOR", "VM", "CAMERA", "ROTEADOR", "IMPRESSORA", "MOBILE", "SMART_TV", "IOT", "NAS"].includes(h.classe) ? [h.classe] : []).map((c) => `<option ${(h.classe || "DESKTOP") === c ? "selected" : ""}>${esc(c)}</option>`).join("")}</select></div>
         <div class="kv-form-row"><label>Patrimônio</label><input class="input" name="patrimonio" value="${esc(h.patrimonio || "")}"></div>
         <div class="kv-form-row"><label>Código QR</label><input class="input" name="codigo_qr" value="${esc(h.codigo_qr || "")}"></div>
         <div class="kv-form-row"><label>Código de barras</label><input class="input" name="codigo_barras" value="${esc(h.codigo_barras || "")}"></div>
@@ -544,11 +807,18 @@ function renderAssetPrincipal(container, h) {
         <div class="kv-form-row"><label>Local Físico (Cidade)</label><input class="input" name="local_fisico" value="${esc(h.local_fisico || "")}"></div>
         <div class="kv-form-row"><label>Status</label><input class="input" name="asset_status" value="${esc(h.asset_status || "")}" placeholder="Ex: Em uso, Disponível"></div>
 
-        <h3 style="margin-top:16px;">Aquisição &amp; Garantia</h3>
-        <div class="kv-form-row"><label>Data de compra</label><input class="input" name="data_compra" value="${esc(h.data_compra || "")}" placeholder="DD/MM/AAAA"></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:16px;margin-bottom:8px;flex-wrap:wrap;">
+          <h3 style="margin:0;">Aquisição &amp; Garantia</h3>
+          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+            <button type="button" class="btn btn-sm" id="btn-import-warranty">Importar texto</button>
+            <button type="button" class="btn btn-sm" id="btn-warranty-lookup" ${!(h.serial_number || h.manufacturer) ? "disabled" : ""}>Consultar Garantia</button>
+          </div>
+        </div>
+        <div class="kv-form-row"><label>Data de compra</label><input class="input" name="data_compra" id="inp-data-compra" value="${esc(h.data_compra || "")}" placeholder="DD/MM/AAAA"></div>
         <div class="kv-form-row"><label>Nota fiscal</label><input class="input" name="nota_fiscal" value="${esc(h.nota_fiscal || "")}"></div>
-        <div class="kv-form-row"><label>Valor compra / Anual</label><div class="kv-pair-inline"><input class="input" name="valor_compra" value="${esc(h.valor_compra || "")}" placeholder="R$ Compra"><input class="input" name="custo_anual" value="${esc(h.custo_anual || "")}" placeholder="R$ Anual"></div></div>
-        <div class="kv-form-row"><label>Depreciação / Resíduo</label><div class="kv-pair-inline"><input class="input" name="meses_depreciacao" type="number" value="${esc(h.meses_depreciacao ?? 36)}" placeholder="Meses"><input class="input" name="residuo" value="${esc(h.residuo || "")}" placeholder="Resíduo R$"></div></div>
+        <div class="kv-form-row"><label>Valor compra / Anual</label><div class="kv-pair-inline"><input class="input" name="valor_compra" id="inp-valor-compra" value="${esc(h.valor_compra || "")}" placeholder="R$ Compra"><input class="input" name="custo_anual" id="inp-custo-anual" value="${esc(h.custo_anual || "")}" placeholder="R$ Anual"></div></div>
+        <div class="kv-form-row"><label>Depreciação / Resíduo</label><div class="kv-pair-inline"><input class="input" name="meses_depreciacao" id="inp-meses-depr" type="number" min="1" value="${esc(h.meses_depreciacao ?? 36)}" placeholder="Meses"><input class="input" name="residuo" id="inp-residuo" value="${esc(h.residuo || "")}" placeholder="Resíduo R$"></div></div>
+        <div id="depreciation-preview" style="margin:8px 0 12px;padding:10px 12px;border-radius:8px;background:rgba(56,189,248,0.06);border:1px solid rgba(56,189,248,0.22);font-size:12px;"></div>
         <div class="kv-form-row"><label>Garantia / Estendida</label><div class="kv-pair-inline"><input class="input" name="data_garantia" value="${esc(h.data_garantia || "")}" placeholder="DD/MM/AAAA"><input class="input" name="garantia_estendida" value="${esc(h.garantia_estendida || "")}" placeholder="Estendida"></div></div>
         <div class="kv-form-row"><label>Observações</label><textarea class="textarea" name="observacoes" style="min-height:68px;font-family:inherit;">${esc(h.observacoes || "")}</textarea></div>
       </div>
@@ -576,6 +846,186 @@ function renderAssetPrincipal(container, h) {
       </div>
     </form>
   `;
+
+  // Importador rápido genérico de texto copiado da página de garantia do fabricante
+  const impBtn = document.getElementById("btn-import-warranty");
+  if (impBtn) {
+    impBtn.addEventListener("click", () => {
+      const raw = prompt("Cole aqui o texto copiado da página de garantia do fabricante (Ctrl+A, Ctrl+C):");
+      if (!raw || !raw.trim()) return;
+      const monthsPt = {
+        janeiro: "01", fevereiro: "02", "março": "03", marco: "03", abril: "04",
+        maio: "05", junho: "06", julho: "07", agosto: "08",
+        setembro: "09", outubro: "10", novembro: "11", dezembro: "12",
+      };
+      const parsePtDate = (txt) => {
+        if (!txt) return "";
+        const m1 = txt.match(/([a-zç]+)\s+(\d{1,2}),?\s+(\d{4})/i);
+        if (m1 && monthsPt[m1[1].toLowerCase()]) {
+          return `${String(m1[2]).padStart(2, "0")}/${monthsPt[m1[1].toLowerCase()]}/${m1[3]}`;
+        }
+        const m2 = txt.match(/(\d{1,2})\s+de\s+([a-zç]+)\s+de\s+(\d{4})/i);
+        if (m2 && monthsPt[m2[2].toLowerCase()]) {
+          return `${String(m2[1]).padStart(2, "0")}/${monthsPt[m2[2].toLowerCase()]}/${m2[3]}`;
+        }
+        const m3 = txt.match(/(\d{2}\/\d{2}\/\d{4})/);
+        return m3 ? m3[1] : "";
+      };
+      const startMatch = raw.match(/(?:Data\s+de\s+(?:envio|in[ií]cio)|Start\s+Date|Ship\s+Date)\s*[:\-]?\s*([^\r\n]+)/i);
+      const endMatch = raw.match(/(?:Data\s+de\s+t[ée]rmino|End\s+Date|Expiration\s+Date|Vencimento)\s*[:\-]?\s*([^\r\n]+)/i);
+      const expMatch = raw.match(/(?:C[óo]digo\s+de\s+servi[çc]o\s+expresso|Express\s+Service\s+Code)\s*[:\-]?\s*(\d{6,16})/i);
+      const planMatch = raw.match(/(?:Planejar|Plano|Plan|Service\s+Level)\s*[:\-]?\s*([^\r\n]+)/i);
+      const dtStart = parsePtDate(startMatch ? startMatch[1] : "");
+      const dtEnd = parsePtDate(endMatch ? endMatch[1] : "");
+      const applied = [];
+      if (dtStart) {
+        const el = document.getElementById("inp-data-compra");
+        if (el) el.value = dtStart;
+        applied.push(`Compra/Envio: ${dtStart}`);
+      }
+      if (dtEnd) {
+        const el = document.querySelector('input[name="data_garantia"]');
+        if (el) el.value = dtEnd;
+        applied.push(`Garantia: ${dtEnd}`);
+      }
+      const notes = [];
+      if (expMatch) notes.push(`Express: ${expMatch[1]}`);
+      if (planMatch) notes.push(`Plano: ${planMatch[1].trim()}`);
+      if (dtEnd) notes.push(`Término garantia: ${dtEnd}`);
+      if (notes.length) {
+        const obsEl = document.querySelector('textarea[name="observacoes"]');
+        if (obsEl) {
+          const line = notes.join(" | ");
+          obsEl.value = obsEl.value.trim() ? `${obsEl.value.trim()}\n${line}` : line;
+        }
+        applied.push("Observações");
+      }
+      if (applied.length) {
+        document.getElementById("inp-data-compra")?.dispatchEvent(new Event("input"));
+        showToast(`Importado (${applied.join(", ")}). Clique em Salvar Alterações!`);
+      } else {
+        showToast("Não encontrei datas no texto colado. Copie a seção 'Dados dos serviços de suporte'.");
+      }
+    });
+  }
+
+  // Botão Consultar Garantia: tenta buscar automaticamente no backend; só abre o site se o automático falhar
+  const wBtn = document.getElementById("btn-warranty-lookup");
+  if (wBtn) {
+    wBtn.addEventListener("click", async () => {
+      const origText = wBtn.textContent;
+      wBtn.disabled = true;
+      wBtn.textContent = "Consultando...";
+      try {
+        const res = await api(`/api/hosts/${encodeURIComponent(h.id)}/warranty-lookup`, { method: "POST" });
+        if (res.found && res.data) {
+          if (res.data.data_compra) {
+            const el = document.getElementById("inp-data-compra");
+            if (el) el.value = res.data.data_compra;
+          }
+          if (res.data.data_garantia) {
+            const el = document.querySelector('input[name="data_garantia"]');
+            if (el) el.value = res.data.data_garantia;
+          }
+          if (res.host) state.activeHost = res.host;
+          document.getElementById("inp-data-compra")?.dispatchEvent(new Event("input"));
+          showToast(res.message || "Garantia preenchida automaticamente!");
+          return;
+        }
+        const serial = String(res.serial_number || h.serial_number || "").trim();
+        if (serial) {
+          try { await navigator.clipboard.writeText(serial); } catch {}
+        }
+        showToast(res.message || "Consulta automática bloqueada — abrindo página oficial (serial copiado).");
+        if (res.warranty_url) window.open(res.warranty_url, "_blank", "noopener");
+      } catch (err) {
+        showToast(`Erro na consulta: ${err.message}`);
+      } finally {
+        wBtn.disabled = !(h.serial_number || h.manufacturer);
+        wBtn.textContent = origText;
+      }
+    });
+  }
+
+  // Calculadora automática de depreciação linear (sempre mantendo todos os campos editáveis)
+  const parseMoney = (val) => {
+    const s = String(val || "").replace(/[^\d.,-]/g, "").trim();
+    if (!s) return NaN;
+    if (s.includes(",") && s.includes(".")) return parseFloat(s.replace(/\./g, "").replace(",", "."));
+    if (s.includes(",")) return parseFloat(s.replace(",", "."));
+    return parseFloat(s);
+  };
+  const parseDateBR = (val) => {
+    const s = String(val || "").trim();
+    const br = s.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+    if (br) return new Date(Number(br[3]), Number(br[2]) - 1, Number(br[1]));
+    const iso = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+    if (iso) return new Date(Number(iso[1]), Number(iso[2]) - 1, Number(iso[3]));
+    return null;
+  };
+  const fmtBRL = (n) => Number(n || 0).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+
+  const updateDepreciation = () => {
+    const box = document.getElementById("depreciation-preview");
+    if (!box) return;
+    const price = parseMoney(document.getElementById("inp-valor-compra")?.value);
+    const monthsTotal = Math.max(1, parseInt(document.getElementById("inp-meses-depr")?.value || "36", 10) || 36);
+    const purchaseDate = parseDateBR(document.getElementById("inp-data-compra")?.value);
+
+    if (!Number.isFinite(price) || price <= 0) {
+      box.innerHTML = `<span style="color:var(--text-secondary);">Informe o <strong>Valor de compra</strong> e a <strong>Data de compra</strong> (DD/MM/AAAA) para estimar a depreciação automaticamente. Todos os campos continuam editáveis.</span>`;
+      return;
+    }
+
+    const monthlyDepr = price / monthsTotal;
+    const annualDepr = monthlyDepr * 12;
+    let monthsUsed = 0;
+    if (purchaseDate && !Number.isNaN(purchaseDate.getTime())) {
+      const now = new Date();
+      monthsUsed = Math.max(0, (now.getFullYear() - purchaseDate.getFullYear()) * 12 + (now.getMonth() - purchaseDate.getMonth()));
+    }
+    const cappedMonths = Math.min(monthsUsed, monthsTotal);
+    const accumulated = purchaseDate ? cappedMonths * monthlyDepr : 0;
+    const pct = Math.min(100, Math.round((accumulated / price) * 100));
+    const currentEst = Math.max(0, price - accumulated);
+    const fmtPlain = (n) => n.toFixed(2).replace(".", ",");
+
+    box.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
+        <strong style="color:var(--accent-sky);">Estimativa de Depreciação Linear (${monthsTotal} meses)</strong>
+        <span style="color:var(--text-secondary);">${purchaseDate ? `${monthsUsed} mês(es) de uso · ${pct}% depreciado` : "Informe a data de compra para calcular tempo de uso"}</span>
+      </div>
+      <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:8px;">
+        <div><span style="color:var(--text-muted);display:block;font-size:11px;">Mensal</span><strong>${fmtBRL(monthlyDepr)}</strong></div>
+        <div><span style="color:var(--text-muted);display:block;font-size:11px;">Anual</span><strong>${fmtBRL(annualDepr)}</strong></div>
+        <div><span style="color:var(--text-muted);display:block;font-size:11px;">Acumulada</span><strong style="color:#f59e0b;">${fmtBRL(accumulated)}</strong></div>
+        <div><span style="color:var(--text-muted);display:block;font-size:11px;">Valor atual est.</span><strong style="color:var(--accent-emerald);">${fmtBRL(currentEst)}</strong></div>
+      </div>
+      <div style="height:6px;background:rgba(255,255,255,0.08);border-radius:4px;overflow:hidden;margin-bottom:8px;">
+        <div style="height:100%;width:${pct}%;background:${pct >= 100 ? "#f43f5e" : "#38bdf8"};"></div>
+      </div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        <button type="button" class="btn btn-sm" id="btn-apply-annual">Sugerir Anual (${fmtBRL(annualDepr)})</button>
+        <button type="button" class="btn btn-sm" id="btn-apply-residual">Aplicar no Resíduo (${fmtBRL(currentEst)})</button>
+      </div>
+    `;
+
+    document.getElementById("btn-apply-annual")?.addEventListener("click", () => {
+      const el = document.getElementById("inp-custo-anual");
+      if (el) el.value = fmtPlain(annualDepr);
+      showToast("Custo anual preenchido (você ainda pode editar e salvar).");
+    });
+    document.getElementById("btn-apply-residual")?.addEventListener("click", () => {
+      const el = document.getElementById("inp-residuo");
+      if (el) el.value = fmtPlain(currentEst);
+      showToast("Valor estimado aplicado no Resíduo (clique em Salvar Alterações).");
+    });
+  };
+
+  ["inp-data-compra", "inp-valor-compra", "inp-meses-depr", "inp-residuo"].forEach((id) => {
+    document.getElementById(id)?.addEventListener("input", updateDepreciation);
+  });
+  updateDepreciation();
 }
 
 // Aba 2: OCORRÊNCIAS
@@ -658,7 +1108,7 @@ function renderAssetSoftwares(container, h) {
         <td>${esc(s.classe || "")}</td>
         <td>
           <select class="sw-inline-select" data-sw="${esc(s.software_name)}" data-field="classificacao">
-            ${["Não gerenciado", "Padrão", "Proibido"].map((opt) => `<option ${s.classificacao === opt ? "selected" : ""}>${opt}</option>`).join("")}
+            ${["Não gerenciado", "Grátis / Sistema", "Grátis / Open Source", "Sistema / Gratuito", "Padrão", "Proibido"].map((opt) => `<option ${s.classificacao === opt ? "selected" : ""}>${opt}</option>`).join("")}
           </select>
         </td>
         <td style="font-size:12px;">${esc(s.data_instalacao || "-")}</td>
@@ -1023,7 +1473,7 @@ function renderAssetDossie(container, h) {
 
         <div class="dossier-block">
           <h4>SO &amp; Segurança</h4>
-          <div class="dossier-kv">SO: <strong>${esc(h.os_name)} ${esc(h.os_version)} (${esc(h.arch)})</strong></div>
+          <div class="dossier-kv">SO: <strong>${esc(h.os_name)} ${esc(h.os_version)} (${esc((() => { const a = String(h.arch || "").toUpperCase(); if (a === "AMD64" || a === "X86_64" || a === "X64") return "64 bits / x64"; if (a === "X86" || a === "I386" || a === "I686") return "32 bits / x86"; if (a === "ARM64" || a === "AARCH64") return "ARM 64 bits"; return h.arch || "-"; })())})</strong></div>
           <div class="dossier-kv">Antivírus: <strong>${esc(inv.antivirus || "-")}</strong></div>
           <div class="dossier-kv">HD Total (GB): <strong>${(h.disk_total_gb || 0).toFixed(1)} GB</strong></div>
           <div class="dossier-kv">HD Livre (%): <strong>${freePct}%</strong></div>
@@ -1127,25 +1577,71 @@ function renderDiscovery() {
   }
 
   const results = d.results || [];
+  const selectableIps = new Set(results.map((r) => r.ip_address));
+  [...state.selectedDiscoveryIps].forEach((ip) => {
+    if (!selectableIps.has(ip)) state.selectedDiscoveryIps.delete(ip);
+  });
+
+  const selCountEl = document.getElementById("disc-selected-count");
+  const btnInstall = document.getElementById("btn-disc-remote-install");
+  const selectAllEl = document.getElementById("disc-select-all");
+  if (selCountEl) selCountEl.textContent = `${state.selectedDiscoveryIps.size} selecionado(s)`;
+  if (btnInstall) btnInstall.disabled = state.selectedDiscoveryIps.size === 0;
+  if (selectAllEl) {
+    selectAllEl.checked = selectableIps.size > 0 && state.selectedDiscoveryIps.size === selectableIps.size;
+  }
+
   document.getElementById("discovery-count-badge").textContent = `${results.length} dispositivo${results.length === 1 ? "" : "s"}`;
   const tbody = document.getElementById("discovery-tbody");
   if (!results.length) {
-    tbody.innerHTML = `<tr><td colspan="7" class="empty-state">Nenhum dispositivo descoberto ainda.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="11" class="empty-state">Nenhum dispositivo descoberto ainda.</td></tr>`;
     return;
   }
 
   tbody.innerHTML = results
     .map((r) => {
+      const cbCell = `<input type="checkbox" class="disc-select-cb" value="${esc(r.ip_address)}" ${state.selectedDiscoveryIps.has(r.ip_address) ? "checked" : ""} aria-label="Selecionar ${esc(r.ip_address)}" title="${r.has_agent ? "Selecionar para reinstalar/atualizar agente" : "Selecionar para instalar agente"}">`;
       const ports = (r.open_ports || []).length
         ? r.open_ports.map((p) => `<span class="badge badge-muted mono" style="margin-right:3px;">${p}</span>`).join("")
         : `<span style="color:var(--text-muted)">—</span>`;
       const origin = r.reported_by_host_id ? `Agente LAN` : `Servidor`;
+      const dtype = r.device_type
+        ? `<span class="badge badge-info">${esc(r.device_type)}</span>`
+        : `<span style="color:var(--text-muted)">—</span>`;
+      const webTitle = r.http_title
+        ? `<span style="font-size:12px;color:var(--text-secondary);" title="${esc(r.http_title)}">${esc(r.http_title.slice(0, 42))}${r.http_title.length > 42 ? "…" : ""}</span>`
+        : `<span style="color:var(--text-muted)">—</span>`;
       const agentHtml = r.has_agent
-        ? `<button class="btn btn-sm" onclick="openAssetView('${esc(r.agent_host_id)}')">${statusBadgeHtml(r.agent_status)} ${esc(r.agent_hostname || "")}</button>`
-        : `<button class="btn btn-sm" onclick="switchView('agent')">Sem agente · Instalar</button>`;
-      return `<tr><td class="mono"><strong>${esc(r.ip_address)}</strong></td><td>${esc(r.hostname || "—")}</td><td class="mono">${esc(r.mac_address || "—")}</td><td>${r.latency_ms != null ? `${r.latency_ms} ms` : "—"}</td><td>${ports}</td><td><span class="badge badge-muted">${origin}</span></td><td>${agentHtml}</td></tr>`;
+        ? `<div style="display:flex;gap:4px;flex-wrap:wrap;align-items:center;"><button class="btn btn-sm" onclick="openAssetView('${esc(r.agent_host_id)}')">${statusBadgeHtml(r.agent_status)} ${esc(r.agent_hostname || "")}</button><button class="btn btn-sm" onclick="openRemoteInstallModal(['${esc(r.ip_address)}'])" title="Reinstalar ou atualizar agente">Atualizar</button></div>`
+        : r.asset_host_id
+        ? `<div style="display:flex;gap:4px;flex-wrap:wrap;"><button class="btn btn-sm" onclick="openAssetView('${esc(r.asset_host_id)}')">Editar ativo</button><button class="btn btn-sm" onclick="openRemoteInstallModal(['${esc(r.ip_address)}'])">Instalar agente</button></div>`
+        : `<button class="btn btn-sm" onclick="openRemoteInstallModal(['${esc(r.ip_address)}'])">Instalar agente</button>`;
+      return `<tr><td>${cbCell}</td><td class="mono"><strong>${esc(r.ip_address)}</strong></td><td>${dtype}</td><td>${esc(r.hostname || "—")}</td><td>${esc(r.vendor || "—")}</td><td class="mono">${esc(r.mac_address || "—")}</td><td>${r.latency_ms != null ? `${r.latency_ms} ms` : "—"}</td><td>${ports}</td><td>${webTitle}</td><td><span class="badge badge-muted">${origin}</span></td><td>${agentHtml}</td></tr>`;
     })
     .join("");
+
+  tbody.querySelectorAll(".disc-select-cb").forEach((cb) => {
+    cb.addEventListener("change", (e) => {
+      if (e.target.checked) state.selectedDiscoveryIps.add(e.target.value);
+      else state.selectedDiscoveryIps.delete(e.target.value);
+      const selCount = document.getElementById("disc-selected-count");
+      const btn = document.getElementById("btn-disc-remote-install");
+      if (selCount) selCount.textContent = `${state.selectedDiscoveryIps.size} selecionado(s)`;
+      if (btn) btn.disabled = state.selectedDiscoveryIps.size === 0;
+    });
+  });
+}
+
+function openRemoteInstallModal(ips) {
+  const targets = (ips || [...state.selectedDiscoveryIps]).filter(Boolean);
+  if (!targets.length) return;
+  targets.forEach((ip) => state.selectedDiscoveryIps.add(ip));
+  const preview = document.getElementById("ri-targets-preview");
+  preview.innerHTML = targets.map((ip) => `<span class="badge badge-info mono">${esc(ip)}</span>`).join("");
+  document.getElementById("ri-modal-title").textContent = `Instalar Agente via Rede (${targets.length} host${targets.length === 1 ? "" : "s"})`;
+  document.getElementById("ri-results-box").innerHTML = "";
+  document.getElementById("ri-password").value = "";
+  document.getElementById("remote-install-modal").classList.add("open");
 }
 
 function renderTemplates() {
@@ -1446,6 +1942,7 @@ async function refreshAll() {
     }
 
     renderOverview();
+    renderDashboard();
     renderHosts();
     renderTemplates();
     renderTaskChecklist();
@@ -1479,6 +1976,8 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("[data-goto]").forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.goto)));
   document.querySelectorAll(".asset-tab-btn").forEach((btn) => btn.addEventListener("click", () => switchAssetTab(btn.dataset.assetTab)));
 
+  document.getElementById("dash-filter-group")?.addEventListener("change", renderDashboard);
+  document.getElementById("btn-dash-print")?.addEventListener("click", () => window.print());
   document.getElementById("btn-refresh").addEventListener("click", refreshAll);
   document.getElementById("btn-comp-reload").addEventListener("click", refreshAll);
   document.getElementById("btn-comp-csv").addEventListener("click", () => exportComputers(";", "csv"));
@@ -1589,8 +2088,261 @@ document.addEventListener("DOMContentLoaded", () => {
   document.getElementById("btn-close-occ-modal").addEventListener("click", () => document.getElementById("occ-modal").classList.remove("open"));
   document.getElementById("btn-close-history-modal").addEventListener("click", () => document.getElementById("history-modal").classList.remove("open"));
   document.getElementById("btn-close-task-modal").addEventListener("click", () => document.getElementById("task-modal").classList.remove("open"));
+  document.getElementById("btn-close-ri-modal").addEventListener("click", () => document.getElementById("remote-install-modal").classList.remove("open"));
   document.querySelectorAll(".modal-backdrop").forEach((m) => m.addEventListener("click", (e) => { if (e.target === m) m.classList.remove("open"); }));
+
+  document.getElementById("disc-select-all").addEventListener("change", (e) => {
+    const results = (state.discovery && state.discovery.results) || [];
+    if (e.target.checked) {
+      results.forEach((r) => state.selectedDiscoveryIps.add(r.ip_address));
+    } else {
+      state.selectedDiscoveryIps.clear();
+    }
+    renderDiscovery();
+  });
+
+  document.getElementById("btn-disc-remote-install").addEventListener("click", () => {
+    openRemoteInstallModal([...state.selectedDiscoveryIps]);
+  });
+
+  document.getElementById("ri-method").addEventListener("change", (e) => {
+    const method = e.target.value;
+    document.getElementById("ri-creds-box").style.display = method === "command" ? "none" : "grid";
+    document.getElementById("btn-ri-submit").textContent = method === "command" ? "Gerar Comando" : "Enviar Instalação";
+  });
+
+  let _riElapsedTimer = null;
+  let _riPollTimer = null;
+  const stopRiTimers = () => {
+    if (_riElapsedTimer) { clearInterval(_riElapsedTimer); _riElapsedTimer = null; }
+    if (_riPollTimer) { clearInterval(_riPollTimer); _riPollTimer = null; }
+  };
+  document.getElementById("btn-close-ri-modal").addEventListener("click", stopRiTimers);
+
+  document.getElementById("remote-install-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    stopRiTimers();
+    const method = document.getElementById("ri-method").value;
+    const submitBtn = document.getElementById("btn-ri-submit");
+    const box = document.getElementById("ri-results-box");
+    const targetIps = [...state.selectedDiscoveryIps];
+    const startTs = Date.now();
+    const methodLabel = method === "ssh" ? "SSH" : method === "winrm" ? "WinRM / PowerShell" : "Geração de Comando";
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = method === "command" ? "Gerando..." : "Enviando...";
+
+    const renderRunning = () => {
+      const secs = Math.floor((Date.now() - startTs) / 1000);
+      const timerEl = document.getElementById("ri-elapsed-label");
+      if (timerEl) timerEl.textContent = `${String(Math.floor(secs / 60)).padStart(2, "0")}:${String(secs % 60).padStart(2, "0")}`;
+    };
+
+    box.innerHTML = `
+      <div class="ri-status-banner">
+        <span class="sg-spinner"></span>
+        <div style="flex:1;">
+          <strong>Execução iniciada via ${esc(methodLabel)}</strong>
+          <div style="font-size:12px;color:var(--text-secondary);">Enviando comando para ${targetIps.length} host(s)... aguarde a confirmação do destino.</div>
+        </div>
+        <span class="badge badge-running mono" id="ri-elapsed-label">00:00</span>
+      </div>
+      ${targetIps.map((ip) => `
+        <div class="panel" style="margin-bottom:8px;">
+          <div class="panel-header" style="padding:8px 12px;">
+            <strong class="mono">${esc(ip)}</strong>
+            <span class="badge badge-running" style="display:inline-flex;align-items:center;gap:6px;"><span class="sg-spinner" style="width:10px;height:10px;border-width:1.5px;"></span>Executando...</span>
+          </div>
+        </div>
+      `).join("")}
+    `;
+    _riElapsedTimer = setInterval(renderRunning, 1000);
+
+    try {
+      const res = await api("/api/discovery/remote-install", {
+        method: "POST",
+        body: JSON.stringify({
+          targets: targetIps,
+          method,
+          username: document.getElementById("ri-username").value.trim(),
+          password: document.getElementById("ri-password").value,
+          server_url: (document.getElementById("setting-server-url")?.value || "").trim(),
+          group_name: document.getElementById("ri-group").value.trim() || "Geral",
+          scan_local: document.getElementById("ri-scan-local").checked,
+        }),
+      });
+      if (_riElapsedTimer) { clearInterval(_riElapsedTimer); _riElapsedTimer = null; }
+      const totalSecs = Math.max(1, Math.round((Date.now() - startTs) / 1000));
+      document.getElementById("ri-password").value = "";
+
+      const statusLabelMap = {
+        success: "Executado com sucesso",
+        failed: "Falhou",
+        manual_required: "Ação manual",
+        command_ready: "Comando pronto",
+      };
+      const items = res.results || [];
+      const hasSuccess = items.some((x) => x.status === "success");
+      const allFailed = items.length > 0 && items.every((x) => x.status === "failed");
+      const allManual = items.length > 0 && items.every((x) => x.status === "manual_required");
+      const allCommandReady = items.length > 0 && items.every((x) => x.status === "command_ready");
+
+      const bannerClass = allFailed || allManual ? "warn" : "";
+      const bannerTitle = allFailed
+        ? "Finalizado com falhas"
+        : allManual
+        ? "Ação manual necessária"
+        : hasSuccess
+        ? "Instalação enviada com sucesso"
+        : allCommandReady
+        ? "Comandos prontos para copiar e executar"
+        : "Envio concluído";
+
+      box.innerHTML = `
+        <div class="ri-status-banner ${bannerClass}">
+          <strong>${bannerTitle} (${totalSecs}s)</strong>
+          <span id="ri-heartbeat-status" style="margin-left:auto;font-size:12px;color:var(--text-secondary);"></span>
+        </div>
+      ` + items
+        .map((it, idx) => {
+          const bCls = it.status === "success" ? "badge-success" : it.status === "failed" ? "badge-offline" : it.status === "manual_required" ? "badge-warning" : "badge-info";
+          const outId = `ri-out-${idx}`;
+          const copyBtn = it.output
+            ? `<button type="button" class="btn btn-sm" style="margin-top:6px;" onclick="navigator.clipboard.writeText(document.getElementById('${outId}').textContent).then(()=>showToast('Comando copiado!'))">Copiar</button>`
+            : "";
+          return `<div class="panel" style="margin-bottom:8px;">
+            <div class="panel-header" style="padding:8px 12px;">
+              <strong class="mono">${esc(it.ip)}</strong>
+              <span class="badge ${bCls}">${esc(statusLabelMap[it.status] || it.status)}</span>
+            </div>
+            <div class="panel-body" style="padding:8px 12px;">
+              <div style="font-size:12.5px;margin-bottom:6px;color:var(--text-secondary);">${esc(it.message)}</div>
+              ${it.output ? `<div class="code-block" id="${outId}" style="font-size:11.5px;white-space:pre-wrap;">${esc(it.output)}</div>${copyBtn}` : ""}
+            </div>
+          </div>`;
+        })
+        .join("");
+
+      showToast(
+        allManual
+          ? "Ação manual necessária — veja a mensagem no modal."
+          : allCommandReady
+          ? "Comandos gerados!"
+          : hasSuccess
+          ? "Instalação enviada! Aguardando agente..."
+          : "Envio concluído — verifique o resultado."
+      );
+
+      // Monitora chegada do 1º heartbeat por até 90s em qualquer caso (exceto quando todos falharam)
+      if (!allFailed) {
+        const watchIps = new Set(items.filter((x) => x.status !== "failed").map((x) => x.ip));
+        let attempts = 0;
+        const hbEl = document.getElementById("ri-heartbeat-status");
+        if (hbEl) hbEl.textContent = "Aguardando 1º heartbeat do agente...";
+        _riPollTimer = setInterval(async () => {
+          attempts += 1;
+          try {
+            await refreshDiscovery();
+            const foundOnline = ((state.discovery && state.discovery.results) || []).filter((r) => watchIps.has(r.ip_address) && r.has_agent);
+            const curHb = document.getElementById("ri-heartbeat-status");
+            if (foundOnline.length >= watchIps.size) {
+              if (curHb) curHb.innerHTML = `<span class="badge badge-success">Agente conectado!</span>`;
+              showToast(`Agente conectado em ${foundOnline.map((x) => x.ip_address).join(", ")}!`);
+              clearInterval(_riPollTimer);
+              _riPollTimer = null;
+            } else if (foundOnline.length > 0 && curHb) {
+              curHb.textContent = `${foundOnline.length}/${watchIps.size} agente(s) conectado(s)...`;
+            } else if (attempts >= 22) {
+              if (curHb) curHb.textContent = "Sem heartbeat ainda (verifique a execução no host).";
+              clearInterval(_riPollTimer);
+              _riPollTimer = null;
+            }
+          } catch {}
+        }, 4000);
+      }
+    } catch (err) {
+      if (_riElapsedTimer) { clearInterval(_riElapsedTimer); _riElapsedTimer = null; }
+      box.innerHTML = `<div class="ri-status-banner warn"><strong>Erro no envio:</strong> ${esc(err.message)}</div>`;
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = method === "command" ? "Gerar Comando" : "Enviar Instalação";
+    }
+  });
 
   refreshAll();
   state.refreshTimer = setInterval(refreshAll, 15000);
+  initFloatingHorizontalScroll();
 });
+
+// Barra de rolagem horizontal flutuante (acompanha qualquer tabela larga visível na tela)
+function initFloatingHorizontalScroll() {
+  if (document.getElementById("floating-hscroll")) return;
+  const bar = document.createElement("div");
+  bar.id = "floating-hscroll";
+  bar.className = "floating-hscroll";
+  const inner = document.createElement("div");
+  inner.className = "floating-hscroll-inner";
+  bar.appendChild(inner);
+  document.body.appendChild(bar);
+
+  let activeWrap = null;
+  let syncing = false;
+
+  const findVisibleWideTable = () => {
+    const wraps = [...document.querySelectorAll(".view.active .table-wrap")];
+    for (const w of wraps) {
+      const rect = w.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      if (w.scrollWidth <= w.clientWidth + 4) continue;
+      // Mostra apenas se a tabela está visível na tela e o rodapé dela ainda não está colado na janela
+      if (rect.top < window.innerHeight - 24 && rect.bottom > 100) {
+        return w;
+      }
+    }
+    return null;
+  };
+
+  const syncBar = () => {
+    const w = findVisibleWideTable();
+    if (!w) {
+      bar.classList.remove("visible");
+      activeWrap = null;
+      return;
+    }
+    const rect = w.getBoundingClientRect();
+    // Esconde apenas quando a barra nativa do próprio wrapper já está totalmente visível
+    if (rect.bottom <= window.innerHeight + 2) {
+      bar.classList.remove("visible");
+      activeWrap = null;
+      return;
+    }
+    if (activeWrap !== w) {
+      if (activeWrap) activeWrap.removeEventListener("scroll", onWrapScroll);
+      activeWrap = w;
+      activeWrap.addEventListener("scroll", onWrapScroll, { passive: true });
+    }
+    bar.style.left = `${Math.max(0, rect.left)}px`;
+    bar.style.width = `${rect.width}px`;
+    inner.style.width = `${w.scrollWidth}px`;
+    bar.scrollLeft = w.scrollLeft;
+    bar.classList.add("visible");
+  };
+
+  const onWrapScroll = () => {
+    if (syncing || !activeWrap) return;
+    syncing = true;
+    bar.scrollLeft = activeWrap.scrollLeft;
+    syncing = false;
+  };
+
+  bar.addEventListener("scroll", () => {
+    if (syncing || !activeWrap) return;
+    syncing = true;
+    activeWrap.scrollLeft = bar.scrollLeft;
+    syncing = false;
+  }, { passive: true });
+
+  window.addEventListener("scroll", syncBar, { passive: true });
+  window.addEventListener("resize", syncBar, { passive: true });
+  setInterval(syncBar, 400);
+}
