@@ -1145,6 +1145,37 @@ def get_host_history(host_id: str, limit: int = 100) -> List[Dict[str, Any]]:
         return [dict(r) for r in rows]
 
 
+FREE_OR_SYSTEM_SOFTWARE_PATTERNS = (
+    "7-zip", "python", "git ", "vlc", "google chrome", "mozilla firefox", "microsoft edge",
+    "node.js", "visual studio code", "notepad++", "putty", "winscp", "filezilla",
+    "adobe acrobat reader", "visual c++", ".net ", "java ", "driver", "intel(", "realtek",
+    "nvidia", "amd ", "microsoft update", "windows sdk", "libreoffice", "gimp", "inkscape",
+    "postman", "wireshark", "openvpn", "tailscale", "anydesk", "teamviewer", "zoom",
+    "spotify", "discord", "whatsapp", "telegram", "slack", "obs studio", "audacity",
+    "winrar", "curl", "ffmpeg", "defender", "webview2", "onenote", "teams", "msteams",
+    "powershell", "windows terminal", "wsl", "docker", "xampp", "mysql", "postgresql",
+    "sqlite", "dbeaver", "keepass", "bitwarden", "ublock", "ccleaner", "hwmonitor",
+    "cpu-z", "gpu-z", "directx", "vulkan", "openal", "bonsoir", "bonjour",
+)
+
+
+def _auto_classify_software_license(name: str, publisher: str, source: str = "") -> tuple:
+    """
+    Infere automaticamente se um software é gratuito/open-source/sistema (licenciado=1)
+    ou comercial/não verificado (licenciado=0, classificacao='Não gerenciado').
+    """
+    blob = f"{name} {publisher}".lower()
+    if source in ("apt", "rpm", "snap", "flatpak"):
+        return ("Grátis / Open Source", 1)
+    if any(k in blob for k in FREE_OR_SYSTEM_SOFTWARE_PATTERNS):
+        return ("Grátis / Sistema", 1)
+    if "microsoft" in blob and any(k in blob for k in ("redistributable", "runtime", "framework", "windows", "edge", "teams", "store", "photos", "calc", "terminal", "paint", "notepad")):
+        return ("Sistema / Gratuito", 1)
+    if source == "appx" and any(k in blob for k in ("microsoft.", "windows.", "realtek", "intel", "nvidia", "dell", "acer", "hp", "lenovo")):
+        return ("Sistema / Gratuito", 1)
+    return ("Não gerenciado", 0)
+
+
 def sync_host_software_meta(host_id: str, software_list: List[Dict[str, Any]]) -> None:
     if not software_list:
         return
@@ -1157,17 +1188,26 @@ def sync_host_software_meta(host_id: str, software_list: List[Dict[str, Any]]) -
             version = str(sw.get("version") or "").strip()
             publisher = str(sw.get("publisher") or "").strip()
             install_date = str(sw.get("install_date") or "").strip()
+            source = str(sw.get("source") or "").strip().lower()
+            auto_class, auto_lic = _auto_classify_software_license(name, publisher, source)
             conn.execute(
                 """
                 INSERT INTO host_software_meta (
-                    host_id, software_name, version, publisher, data_instalacao, primeiro_inventario
-                ) VALUES (?, ?, ?, ?, ?, ?)
+                    host_id, software_name, version, publisher, classificacao,
+                    licenciado, data_instalacao, primeiro_inventario
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(host_id, software_name) DO UPDATE SET
                     version = COALESCE(NULLIF(excluded.version, ''), host_software_meta.version),
                     publisher = COALESCE(NULLIF(excluded.publisher, ''), host_software_meta.publisher),
-                    data_instalacao = COALESCE(NULLIF(excluded.data_instalacao, ''), host_software_meta.data_instalacao)
+                    data_instalacao = COALESCE(NULLIF(excluded.data_instalacao, ''), host_software_meta.data_instalacao),
+                    classificacao = CASE
+                        WHEN host_software_meta.classificacao IN ('', 'Não gerenciado') AND excluded.classificacao != 'Não gerenciado'
+                        THEN excluded.classificacao ELSE host_software_meta.classificacao END,
+                    licenciado = CASE
+                        WHEN host_software_meta.licenciado = 0 AND host_software_meta.classificacao IN ('', 'Não gerenciado') AND excluded.licenciado = 1
+                        THEN 1 ELSE host_software_meta.licenciado END
                 """,
-                (host_id, name, version, publisher, install_date, today),
+                (host_id, name, version, publisher, auto_class, auto_lic, install_date, today),
             )
 
 

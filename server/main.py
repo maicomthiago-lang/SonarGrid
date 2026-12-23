@@ -473,6 +473,147 @@ def api_host_performance(host_id: str, days: int = Query(default=90, ge=1, le=36
     return perf
 
 
+def _warranty_portal_url(manufacturer: str, serial: str) -> str:
+    import urllib.parse
+    m = (manufacturer or "").lower()
+    s = (serial or "").strip()
+    enc = urllib.parse.quote(s)
+    if "dell" in m:
+        return f"https://www.dell.com/support/home/pt-br/product-support/servicetag/{enc}/overview" if s else "https://www.dell.com/support/home/pt-br"
+    if "lenovo" in m:
+        return "https://pcsupport.lenovo.com/br/pt/warranty-lookup"
+    if "hp" in m or "hewlett" in m:
+        return "https://support.hp.com/br-pt/check-warranty"
+    if "acer" in m:
+        return "https://www.acer.com/br-pt/support/warranty"
+    if "asus" in m:
+        return "https://www.asus.com/br/support/warranty-status-inquiry/"
+    if "apple" in m:
+        return "https://checkcoverage.apple.com/?locale=pt_BR"
+    if "samsung" in m:
+        return "https://www.samsung.com/br/support/warranty/"
+    return f"https://www.google.com/search?q={urllib.parse.quote(f'{manufacturer} warranty check {s}'.strip())}"
+
+
+def _try_dell_techdirect_api(serial: str) -> Optional[Dict[str, str]]:
+    """Usa a API oficial Dell TechDirect se DELL_TECHDIRECT_CLIENT_ID e SECRET estiverem configurados."""
+    import json
+    import urllib.parse
+    import urllib.request
+
+    cid = os.environ.get("DELL_TECHDIRECT_CLIENT_ID", "").strip()
+    csec = os.environ.get("DELL_TECHDIRECT_CLIENT_SECRET", "").strip()
+    if not cid or not csec or not serial:
+        return None
+    try:
+        token_data = urllib.parse.urlencode({
+            "grant_type": "client_credentials",
+            "client_id": cid,
+            "client_secret": csec,
+        }).encode("utf-8")
+        t_req = urllib.request.Request(
+            "https://apigtwb2c.us.dell.com/auth/oauth/v2/token",
+            data=token_data,
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+            method="POST",
+        )
+        with urllib.request.urlopen(t_req, timeout=10) as resp:
+            tok = json.loads(resp.read().decode("utf-8")).get("access_token")
+        if not tok:
+            return None
+        w_req = urllib.request.Request(
+            f"https://apigtwb2c.us.dell.com/PROD/sbil/eapi/v5/asset-entitlements?servicetags={urllib.parse.quote(serial)}",
+            headers={"Authorization": f"Bearer {tok}", "Accept": "application/json"},
+        )
+        with urllib.request.urlopen(w_req, timeout=10) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        if isinstance(payload, list) and payload:
+            asset = payload[0]
+            ship = str(asset.get("shipDate") or "")[:10]
+            ents = asset.get("entitlements") or []
+            end_dates = [str(e.get("endDate") or "")[:10] for e in ents if e.get("endDate")]
+            end_best = max(end_dates) if end_dates else ""
+            plan = str(ents[0].get("serviceLevelDescription") or "") if ents else ""
+
+            def _iso_to_br(d: str) -> str:
+                parts = d.split("-")
+                return f"{parts[2]}/{parts[1]}/{parts[0]}" if len(parts) == 3 else ""
+
+            return {
+                "data_compra": _iso_to_br(ship),
+                "data_garantia": _iso_to_br(end_best),
+                "plan": plan,
+                "source": "Dell TechDirect API",
+            }
+    except Exception:
+        return None
+    return None
+
+
+@app.post("/api/hosts/{host_id}/warranty-lookup")
+def api_host_warranty_lookup(host_id: str):
+    """
+    Tenta consultar automaticamente a garantia no fabricante usando manufacturer + serial_number.
+    - Se encontrar (ex.: Dell TechDirect API configurada ou resposta pública), já salva no ativo e retorna found=True.
+    - Se o portal bloquear (anti-bot/CAPTCHA ou sem API key), retorna found=False + URL oficial para fallback manual.
+    """
+    host = db.get_host(host_id)
+    if not host:
+        raise HTTPException(status_code=404, detail="Host não encontrado.")
+    manufacturer = str(host.get("manufacturer") or "").strip()
+    serial = str(host.get("serial_number") or "").strip()
+    portal_url = _warranty_portal_url(manufacturer, serial)
+
+    if not serial:
+        return {
+            "ok": True,
+            "found": False,
+            "manufacturer": manufacturer,
+            "serial_number": "",
+            "warranty_url": portal_url,
+            "message": "Este host não possui número de série / Service Tag coletado.",
+        }
+
+    # 1) Tenta API oficial Dell TechDirect se configurada
+    auto_data = None
+    if "dell" in manufacturer.lower():
+        auto_data = _try_dell_techdirect_api(serial)
+
+    if auto_data and (auto_data.get("data_compra") or auto_data.get("data_garantia")):
+        updates: Dict[str, Any] = {}
+        if auto_data.get("data_compra"):
+            updates["data_compra"] = auto_data["data_compra"]
+        if auto_data.get("data_garantia"):
+            updates["data_garantia"] = auto_data["data_garantia"]
+        obs_prev = str(host.get("observacoes") or "").strip()
+        note = f"Garantia via {auto_data.get('source', 'API')} | Tag: {serial}"
+        if auto_data.get("plan"):
+            note += f" | Plano: {auto_data['plan']}"
+        if note not in obs_prev:
+            updates["observacoes"] = f"{obs_prev}\n{note}".strip() if obs_prev else note
+        updated_host = db.update_host_asset(host_id, updates)
+        return {
+            "ok": True,
+            "found": True,
+            "data": auto_data,
+            "host": updated_host,
+            "warranty_url": portal_url,
+            "message": "Informações de garantia obtidas e preenchidas automaticamente!",
+        }
+
+    return {
+        "ok": True,
+        "found": False,
+        "manufacturer": manufacturer,
+        "serial_number": serial,
+        "warranty_url": portal_url,
+        "message": (
+            f"O portal de {manufacturer or 'fabricante'} exige navegador/CAPTCHA (ou API key corporativa). "
+            "A página oficial será aberta e o Serial foi copiado — use 'Importar texto' para preencher em 1 clique."
+        ),
+    }
+
+
 @app.get("/api/tasks")
 def api_list_tasks(host_id: Optional[str] = None, limit: int = Query(default=100, ge=1, le=500)):
     return {"tasks": db.list_tasks(host_id=host_id, limit=limit)}

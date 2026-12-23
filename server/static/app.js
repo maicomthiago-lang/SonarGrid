@@ -40,6 +40,7 @@ const state = {
 
 const VIEW_META = {
   overview: ["Visão Geral", "Inventário consolidado dos ativos monitorados e descoberta de rede."],
+  dashboard: ["Dashboard Executivo", "Indicadores, gráficos de saúde, distribuição de ativos e conformidade da rede em tempo real."],
   hosts: ["Computadores", "Gerencie todos os ativos inventariados, filtros por situação, colunas e exportação."],
   asset: ["Computadores - Edição", "Ficha completa do ativo: dados cadastrais, ocorrências, softwares, processos, performance e dossiê."],
   discovery: ["Descoberta de Rede", "Localize dispositivos ativos na rede local (servidor ou enviado pelos agentes LAN)."],
@@ -176,9 +177,262 @@ function switchView(view) {
       : title;
   document.getElementById("page-subtitle").textContent = sub;
 
+  if (view === "dashboard") renderDashboard();
   if (view === "agent") renderAgentCommands();
   if (view === "tasks") renderTaskChecklist();
   if (view === "discovery") refreshDiscovery();
+}
+
+// -------------------------
+// Dashboard Executivo Profissional (SVG puro)
+// -------------------------
+
+function _dashColorForPct(pct) {
+  const v = Number(pct) || 0;
+  if (v >= 85) return "#f43f5e";
+  if (v >= 65) return "#f59e0b";
+  return "#10b981";
+}
+
+function _dashSvgDonut(segments, centerValue, centerLabel) {
+  const total = segments.reduce((acc, s) => acc + s.value, 0);
+  if (!total) return `<div class="empty-state">Sem dados para exibir.</div>`;
+  const r = 46;
+  const circ = 2 * Math.PI * r;
+  let offset = 0;
+  const circles = segments
+    .filter((s) => s.value > 0)
+    .map((s) => {
+      const len = (s.value / total) * circ;
+      const el = `<circle cx="62" cy="62" r="${r}" fill="none" stroke="${s.color}" stroke-width="18"
+        stroke-dasharray="${len.toFixed(2)} ${circ.toFixed(2)}" stroke-dashoffset="${(-offset).toFixed(2)}"
+        transform="rotate(-90 62 62)"><title>${esc(s.label)}: ${s.value} (${Math.round((s.value / total) * 100)}%)</title></circle>`;
+      offset += len;
+      return el;
+    })
+    .join("");
+
+  const legend = segments
+    .map((s) => {
+      const pct = total ? Math.round((s.value / total) * 100) : 0;
+      return `<div class="dash-legend-item">
+        <span><span class="dash-legend-dot" style="background:${s.color};"></span>${esc(s.label)}</span>
+        <strong class="mono">${s.value} <span style="color:var(--text-muted);font-weight:400;">(${pct}%)</span></strong>
+      </div>`;
+    })
+    .join("");
+
+  return `<div class="dash-donut-wrap">
+    <svg viewBox="0 0 124 124" width="142" height="142" aria-hidden="true">
+      <circle cx="62" cy="62" r="${r}" fill="none" stroke="rgba(255,255,255,0.06)" stroke-width="18" />
+      ${circles}
+      <text x="62" y="60" text-anchor="middle" fill="#eef2f6" font-size="22" font-weight="700">${esc(centerValue)}</text>
+      <text x="62" y="76" text-anchor="middle" fill="#94a3b8" font-size="9.5">${esc(centerLabel)}</text>
+    </svg>
+    <div class="dash-legend">${legend}</div>
+  </div>`;
+}
+
+function renderDashboard() {
+  const kpisEl = document.getElementById("dash-kpis");
+  if (!kpisEl) return;
+
+  const groupSel = document.getElementById("dash-filter-group");
+  const allHosts = state.hosts || [];
+  const groups = [...new Set(allHosts.map((h) => h.local_nome || h.group_name || "Geral"))].sort();
+  if (groupSel) {
+    const cur = groupSel.value || "all";
+    groupSel.innerHTML = `<option value="all">&lt;Todos&gt;</option>` + groups.map((g) => `<option value="${esc(g)}" ${cur === g ? "selected" : ""}>${esc(g)}</option>`).join("");
+  }
+  const activeGroup = groupSel ? groupSel.value : "all";
+  const hosts = activeGroup === "all" ? allHosts : allHosts.filter((h) => (h.local_nome || h.group_name || "Geral") === activeGroup);
+
+  const total = hosts.length;
+  const withAgent = hosts.filter((h) => h.has_agent);
+  const onlineAgent = withAgent.filter((h) => h.status === "online");
+  const offlineAgent = withAgent.filter((h) => h.status !== "online");
+  const discOnly = hosts.filter((h) => !h.has_agent);
+  const availPct = withAgent.length ? Math.round((onlineAgent.length / withAgent.length) * 100) : 0;
+  const covPct = total ? Math.round((withAgent.length / total) * 100) : 0;
+
+  const avgOf = (arr, key) => (arr.length ? Math.round((arr.reduce((s, h) => s + (Number(h[key]) || 0), 0) / arr.length) * 10) / 10 : 0);
+  const avgCpu = avgOf(withAgent, "last_cpu_pct");
+  const avgRam = avgOf(withAgent, "last_ram_pct");
+  const avgDisk = avgOf(withAgent, "last_disk_pct");
+  const alertsCount = (state.overview && state.overview.alerts ? state.overview.alerts.length : 0);
+
+  const upd = document.getElementById("dash-updated-badge");
+  if (upd) upd.textContent = `Atualizado às ${new Date().toLocaleTimeString("pt-BR")}`;
+  const ftb = document.getElementById("dash-fleet-total-badge");
+  if (ftb) ftb.textContent = `${total} ativo${total === 1 ? "" : "s"}`;
+  const covb = document.getElementById("dash-agent-cov-badge");
+  if (covb) covb.textContent = `${covPct}% com agente`;
+
+  kpisEl.innerHTML = `
+    <div class="dash-kpi-card">
+      <div class="dash-kpi-title">Total de Ativos</div>
+      <div class="dash-kpi-num">${total}</div>
+      <div class="dash-kpi-sub">${withAgent.length} com agente · ${discOnly.length} descobertos</div>
+      <div class="dash-kpi-bar"><span style="width:${covPct}%;background:#38bdf8;"></span></div>
+    </div>
+    <div class="dash-kpi-card">
+      <div class="dash-kpi-title">Disponibilidade</div>
+      <div class="dash-kpi-num" style="color:${availPct >= 80 ? "#10b981" : availPct >= 50 ? "#f59e0b" : "#f43f5e"};">${availPct}%</div>
+      <div class="dash-kpi-sub">${onlineAgent.length} online de ${withAgent.length} monitorados</div>
+      <div class="dash-kpi-bar"><span style="width:${availPct}%;background:${availPct >= 80 ? "#10b981" : availPct >= 50 ? "#f59e0b" : "#f43f5e"};"></span></div>
+    </div>
+    <div class="dash-kpi-card">
+      <div class="dash-kpi-title">CPU Média</div>
+      <div class="dash-kpi-num">${avgCpu}%</div>
+      <div class="dash-kpi-sub">Hosts com agente</div>
+      <div class="dash-kpi-bar"><span style="width:${Math.min(100, avgCpu)}%;background:${_dashColorForPct(avgCpu)};"></span></div>
+    </div>
+    <div class="dash-kpi-card">
+      <div class="dash-kpi-title">RAM Média</div>
+      <div class="dash-kpi-num">${avgRam}%</div>
+      <div class="dash-kpi-sub">Hosts com agente</div>
+      <div class="dash-kpi-bar"><span style="width:${Math.min(100, avgRam)}%;background:${_dashColorForPct(avgRam)};"></span></div>
+    </div>
+    <div class="dash-kpi-card">
+      <div class="dash-kpi-title">Disco Médio</div>
+      <div class="dash-kpi-num">${avgDisk}%</div>
+      <div class="dash-kpi-sub">Capacidade utilizada</div>
+      <div class="dash-kpi-bar"><span style="width:${Math.min(100, avgDisk)}%;background:${_dashColorForPct(avgDisk)};"></span></div>
+    </div>
+    <div class="dash-kpi-card">
+      <div class="dash-kpi-title">Alertas Ativos</div>
+      <div class="dash-kpi-num" style="color:${alertsCount > 0 ? "#f59e0b" : "#10b981"};">${alertsCount}</div>
+      <div class="dash-kpi-sub">${alertsCount > 0 ? "Requerem verificação" : "Tudo operacional"}</div>
+      <div class="dash-kpi-bar"><span style="width:${alertsCount > 0 ? 100 : 10}%;background:${alertsCount > 0 ? "#f59e0b" : "#10b981"};"></span></div>
+    </div>
+  `;
+
+  // Donut 1: Status da frota
+  document.getElementById("dash-chart-status").innerHTML = _dashSvgDonut(
+    [
+      { label: "Online (agente)", value: onlineAgent.length, color: "#10b981" },
+      { label: "Offline (agente)", value: offlineAgent.length, color: "#f43f5e" },
+      { label: "Descobertos (sem agente)", value: discOnly.length, color: "#38bdf8" },
+    ],
+    total,
+    "ativos"
+  );
+
+  // Donut 2: Classes
+  const classPalette = ["#38bdf8", "#10b981", "#a78bfa", "#f59e0b", "#f43f5e", "#22d3ee", "#94a3b8"];
+  const classMap = {};
+  hosts.forEach((h) => {
+    const c = (h.classe || "DESKTOP").toUpperCase();
+    classMap[c] = (classMap[c] || 0) + 1;
+  });
+  const classEntries = Object.entries(classMap).sort((a, b) => b[1] - a[1]);
+  const ccb = document.getElementById("dash-class-count-badge");
+  if (ccb) ccb.textContent = `${classEntries.length} classe${classEntries.length === 1 ? "" : "s"}`;
+  document.getElementById("dash-chart-classes").innerHTML = _dashSvgDonut(
+    classEntries.slice(0, 7).map(([label, value], i) => ({ label, value, color: classPalette[i % classPalette.length] })),
+    classEntries.length,
+    "classes"
+  );
+
+  // Barras horizontais: SO
+  const osMap = {};
+  hosts.forEach((h) => {
+    const o = h.os_name || "Desconhecido";
+    osMap[o] = (osMap[o] || 0) + 1;
+  });
+  const osEntries = Object.entries(osMap).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  document.getElementById("dash-chart-os").innerHTML = osEntries.length
+    ? osEntries.map(([name, cnt], idx) => {
+        const pct = total ? Math.round((cnt / total) * 100) : 0;
+        const col = classPalette[idx % classPalette.length];
+        return `<div class="dash-hbar-row">
+          <span title="${esc(name)}" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(name)}</span>
+          <div class="dash-hbar-track"><div class="dash-hbar-fill" style="width:${pct}%;background:${col};"></div></div>
+          <span class="mono" style="text-align:right;color:var(--text-secondary);">${cnt} (${pct}%)</span>
+        </div>`;
+      }).join("")
+    : `<div class="empty-state">Sem dados de sistema operacional.</div>`;
+
+  // Barras agrupadas: Recursos por Host (CPU / RAM / Disco)
+  const resEl = document.getElementById("dash-chart-resources");
+  if (!withAgent.length) {
+    resEl.innerHTML = `<div class="empty-state">Nenhum host com agente instalado neste filtro.</div>`;
+  } else {
+    const list = withAgent.slice(0, 8);
+    const w = Math.max(360, list.length * 76);
+    const hSvg = 185;
+    const padL = 30;
+    const padB = 34;
+    const plotH = hSvg - padB - 14;
+    const slotW = (w - padL - 10) / list.length;
+    const bw = Math.max(8, Math.min(18, slotW * 0.24));
+    const grid = [0, 25, 50, 75, 100].map((v) => {
+      const y = 12 + plotH - (v / 100) * plotH;
+      return `<line x1="${padL}" y1="${y}" x2="${w - 8}" y2="${y}" stroke="rgba(255,255,255,0.06)" /><text x="${padL - 5}" y="${y + 3}" text-anchor="end" fill="#6c7a8d" font-size="9">${v}%</text>`;
+    }).join("");
+    const bars = list.map((host, i) => {
+      const xBase = padL + i * slotW + (slotW - (bw * 3 + 6)) / 2;
+      const cpu = Math.min(100, Number(host.last_cpu_pct) || 0);
+      const ram = Math.min(100, Number(host.last_ram_pct) || 0);
+      const dsk = Math.min(100, Number(host.last_disk_pct) || 0);
+      const hCpu = (cpu / 100) * plotH;
+      const hRam = (ram / 100) * plotH;
+      const hDsk = (dsk / 100) * plotH;
+      const nm = String(host.alias || host.hostname).slice(0, 11);
+      return `
+        <rect x="${xBase.toFixed(1)}" y="${(12 + plotH - hCpu).toFixed(1)}" width="${bw}" height="${hCpu.toFixed(1)}" fill="#38bdf8" rx="2"><title>${esc(nm)} CPU: ${cpu}%</title></rect>
+        <rect x="${(xBase + bw + 3).toFixed(1)}" y="${(12 + plotH - hRam).toFixed(1)}" width="${bw}" height="${hRam.toFixed(1)}" fill="#10b981" rx="2"><title>${esc(nm)} RAM: ${ram}%</title></rect>
+        <rect x="${(xBase + bw * 2 + 6).toFixed(1)}" y="${(12 + plotH - hDsk).toFixed(1)}" width="${bw}" height="${hDsk.toFixed(1)}" fill="#f59e0b" rx="2"><title>${esc(nm)} Disco: ${dsk}%</title></rect>
+        <text x="${(xBase + bw * 1.5 + 3).toFixed(1)}" y="${hSvg - 12}" text-anchor="middle" fill="#9aa7b8" font-size="9.5">${esc(nm)}</text>
+      `;
+    }).join("");
+    resEl.innerHTML = `
+      <div style="font-size:11.5px;color:var(--text-secondary);margin-bottom:6px;">
+        <span style="color:#38bdf8;">■</span> CPU &nbsp; <span style="color:#10b981;">■</span> RAM &nbsp; <span style="color:#f59e0b;">■</span> Disco
+      </div>
+      <div style="overflow-x:auto;"><svg viewBox="0 0 ${w} ${hSvg}" width="100%" height="${hSvg}">${grid}${bars}</svg></div>
+    `;
+  }
+
+  // Top 5 hosts por pressão de recursos
+  const topEl = document.getElementById("dash-top-hosts");
+  const ranked = [...withAgent].sort((a, b) => {
+    const scoreA = (a.last_cpu_pct || 0) + (a.last_ram_pct || 0) + (a.last_disk_pct || 0);
+    const scoreB = (b.last_cpu_pct || 0) + (b.last_ram_pct || 0) + (b.last_disk_pct || 0);
+    return scoreB - scoreA;
+  }).slice(0, 5);
+  topEl.innerHTML = ranked.length
+    ? ranked.map((h) => `
+      <div class="dash-top-row">
+        <div>
+          <strong>${esc(h.alias || h.hostname)}</strong>
+          <div style="font-size:11px;color:var(--text-muted);" class="mono">${esc(h.ip_address || "-")}</div>
+        </div>
+        <div><span style="font-size:10.5px;color:var(--text-muted);display:block;">CPU</span>${metricBarHtml(h.last_cpu_pct)}</div>
+        <div><span style="font-size:10.5px;color:var(--text-muted);display:block;">RAM</span>${metricBarHtml(h.last_ram_pct)}</div>
+        <div><span style="font-size:10.5px;color:var(--text-muted);display:block;">Disco</span>${metricBarHtml(h.last_disk_pct)}</div>
+        <button class="btn btn-sm" onclick="openAssetView('${esc(h.id)}')">Abrir</button>
+      </div>
+    `).join("")
+    : `<div class="empty-state">Aguardando hosts com agente para ranquear.</div>`;
+
+  // Fabricantes / Inventário
+  const vMap = {};
+  hosts.forEach((h) => {
+    const v = (h.manufacturer || "Não identificado").trim() || "Não identificado";
+    vMap[v] = (vMap[v] || 0) + 1;
+  });
+  const vEntries = Object.entries(vMap).sort((a, b) => b[1] - a[1]).slice(0, 5);
+  document.getElementById("dash-vendors").innerHTML = vEntries.length
+    ? vEntries.map(([name, cnt], idx) => {
+        const pct = total ? Math.round((cnt / total) * 100) : 0;
+        return `<div class="dash-hbar-row">
+          <span title="${esc(name)}" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${esc(name)}</span>
+          <div class="dash-hbar-track"><div class="dash-hbar-fill" style="width:${pct}%;background:${classPalette[idx % classPalette.length]};"></div></div>
+          <span class="mono" style="text-align:right;color:var(--text-secondary);">${cnt} (${pct}%)</span>
+        </div>`;
+      }).join("")
+    : `<div class="empty-state">Sem fabricantes identificados ainda.</div>`;
 }
 
 // -------------------------
@@ -206,7 +460,9 @@ function renderOverview() {
   if (!ov.alerts.length) {
     alertsEl.innerHTML = `<div class="empty-state">Nenhum alerta ativo no momento. Tudo operando normalmente.</div>`;
   } else {
-    alertsEl.innerHTML = ov.alerts
+    const showAllAlerts = Boolean(state.overviewShowAllAlerts);
+    const visibleAlerts = showAllAlerts ? ov.alerts : ov.alerts.slice(0, 5);
+    alertsEl.innerHTML = visibleAlerts
       .map(
         (a) => `
       <div class="alert-item">
@@ -218,7 +474,9 @@ function renderOverview() {
         <button class="btn btn-sm" onclick="openAssetView('${esc(a.host_id)}')">Abrir</button>
       </div>`
       )
-      .join("");
+      .join("") + (ov.alerts.length > 5
+        ? `<div style="margin-top:8px;text-align:center;"><button class="btn btn-sm" onclick="state.overviewShowAllAlerts=!state.overviewShowAllAlerts; renderOverview();">${showAllAlerts ? "Mostrar menos" : `Ver todos (${ov.alerts.length})`}</button></div>`
+        : "");
   }
 
   const osEl = document.getElementById("overview-os");
@@ -226,7 +484,9 @@ function renderOverview() {
   if (!osEntries.length) {
     osEl.innerHTML = `<div class="empty-state">Aguardando primeiro agente conectado.</div>`;
   } else {
-    osEl.innerHTML = osEntries
+    const showAllOs = Boolean(state.overviewShowAllOs);
+    const visibleOs = showAllOs ? osEntries : osEntries.slice(0, 5);
+    osEl.innerHTML = visibleOs
       .map(
         ([name, count]) => `
       <div class="os-row">
@@ -234,7 +494,9 @@ function renderOverview() {
         <span class="badge badge-info">${count} host${count === 1 ? "" : "s"}</span>
       </div>`
       )
-      .join("");
+      .join("") + (osEntries.length > 5
+        ? `<div style="margin-top:8px;text-align:center;"><button class="btn btn-sm" onclick="state.overviewShowAllOs=!state.overviewShowAllOs; renderOverview();">${showAllOs ? "Mostrar menos" : `Ver todos (${osEntries.length})`}</button></div>`
+        : "");
   }
 
   const tbody = document.getElementById("overview-hosts-tbody");
@@ -244,7 +506,7 @@ function renderOverview() {
   }
 
   tbody.innerHTML = state.hosts
-    .slice(0, 8)
+    .slice(0, 5)
     .map(
       (h) => `
     <tr>
@@ -539,7 +801,7 @@ function renderAssetPrincipal(container, h) {
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:16px;margin-bottom:8px;flex-wrap:wrap;">
           <h3 style="margin:0;">Aquisição &amp; Garantia</h3>
           <div style="display:flex;gap:6px;flex-wrap:wrap;">
-            <button type="button" class="btn btn-sm" id="btn-import-warranty">Importar texto da Dell</button>
+            <button type="button" class="btn btn-sm" id="btn-import-warranty">Importar texto</button>
             <button type="button" class="btn btn-sm" id="btn-warranty-lookup" ${!(h.serial_number || h.manufacturer) ? "disabled" : ""}>Consultar Garantia</button>
           </div>
         </div>
@@ -576,11 +838,11 @@ function renderAssetPrincipal(container, h) {
     </form>
   `;
 
-  // Importador rápido de texto copiado da página de garantia da Dell (Ctrl+A / Ctrl+C)
+  // Importador rápido genérico de texto copiado da página de garantia do fabricante
   const impBtn = document.getElementById("btn-import-warranty");
   if (impBtn) {
     impBtn.addEventListener("click", () => {
-      const raw = prompt("Cole aqui o texto copiado da página de garantia da Dell (Ctrl+A, Ctrl+C):");
+      const raw = prompt("Cole aqui o texto copiado da página de garantia do fabricante (Ctrl+A, Ctrl+C):");
       if (!raw || !raw.trim()) return;
       const monthsPt = {
         janeiro: "01", fevereiro: "02", "março": "03", marco: "03", abril: "04",
@@ -600,10 +862,10 @@ function renderAssetPrincipal(container, h) {
         const m3 = txt.match(/(\d{2}\/\d{2}\/\d{4})/);
         return m3 ? m3[1] : "";
       };
-      const startMatch = raw.match(/Data\s+de\s+(?:envio|in[ií]cio)\s*[:\-]?\s*([^\r\n]+)/i);
-      const endMatch = raw.match(/Data\s+de\s+t[ée]rmino\s*[:\-]?\s*([^\r\n]+)/i);
-      const expMatch = raw.match(/C[óo]digo\s+de\s+servi[çc]o\s+expresso\s*[:\-]?\s*(\d{6,16})/i);
-      const planMatch = raw.match(/Planejar\s*[:\-]?\s*([^\r\n]+)/i);
+      const startMatch = raw.match(/(?:Data\s+de\s+(?:envio|in[ií]cio)|Start\s+Date|Ship\s+Date)\s*[:\-]?\s*([^\r\n]+)/i);
+      const endMatch = raw.match(/(?:Data\s+de\s+t[ée]rmino|End\s+Date|Expiration\s+Date|Vencimento)\s*[:\-]?\s*([^\r\n]+)/i);
+      const expMatch = raw.match(/(?:C[óo]digo\s+de\s+servi[çc]o\s+expresso|Express\s+Service\s+Code)\s*[:\-]?\s*(\d{6,16})/i);
+      const planMatch = raw.match(/(?:Planejar|Plano|Plan|Service\s+Level)\s*[:\-]?\s*([^\r\n]+)/i);
       const dtStart = parsePtDate(startMatch ? startMatch[1] : "");
       const dtEnd = parsePtDate(endMatch ? endMatch[1] : "");
       const applied = [];
@@ -638,25 +900,41 @@ function renderAssetPrincipal(container, h) {
     });
   }
 
-  // Botão Consultar Garantia no site do fabricante (copia Service Tag / Serial automaticamente)
+  // Botão Consultar Garantia: tenta buscar automaticamente no backend; só abre o site se o automático falhar
   const wBtn = document.getElementById("btn-warranty-lookup");
   if (wBtn) {
     wBtn.addEventListener("click", async () => {
-      const m = String(h.manufacturer || "").toLowerCase();
-      const serial = String(h.serial_number || "").trim();
-      if (serial) {
-        try { await navigator.clipboard.writeText(serial); showToast(`Service Tag / Serial copiado: ${serial}`); } catch {}
+      const origText = wBtn.textContent;
+      wBtn.disabled = true;
+      wBtn.textContent = "Consultando...";
+      try {
+        const res = await api(`/api/hosts/${encodeURIComponent(h.id)}/warranty-lookup`, { method: "POST" });
+        if (res.found && res.data) {
+          if (res.data.data_compra) {
+            const el = document.getElementById("inp-data-compra");
+            if (el) el.value = res.data.data_compra;
+          }
+          if (res.data.data_garantia) {
+            const el = document.querySelector('input[name="data_garantia"]');
+            if (el) el.value = res.data.data_garantia;
+          }
+          if (res.host) state.activeHost = res.host;
+          document.getElementById("inp-data-compra")?.dispatchEvent(new Event("input"));
+          showToast(res.message || "Garantia preenchida automaticamente!");
+          return;
+        }
+        const serial = String(res.serial_number || h.serial_number || "").trim();
+        if (serial) {
+          try { await navigator.clipboard.writeText(serial); } catch {}
+        }
+        showToast(res.message || "Consulta automática bloqueada — abrindo página oficial (serial copiado).");
+        if (res.warranty_url) window.open(res.warranty_url, "_blank", "noopener");
+      } catch (err) {
+        showToast(`Erro na consulta: ${err.message}`);
+      } finally {
+        wBtn.disabled = !(h.serial_number || h.manufacturer);
+        wBtn.textContent = origText;
       }
-      const enc = encodeURIComponent(serial);
-      let url = `https://www.google.com/search?q=${encodeURIComponent(`${h.manufacturer || ""} warranty check ${serial}`.trim())}`;
-      if (m.includes("dell")) url = serial ? `https://www.dell.com/support/home/pt-br/product-support/servicetag/${enc}/overview` : "https://www.dell.com/support/home/pt-br";
-      else if (m.includes("lenovo")) url = serial ? `https://pcsupport.lenovo.com/br/pt/warranty-lookup#/` : "https://pcsupport.lenovo.com/br/pt/warranty-lookup";
-      else if (m.includes("hp") || m.includes("hewlett")) url = "https://support.hp.com/br-pt/check-warranty";
-      else if (m.includes("acer")) url = "https://www.acer.com/br-pt/support/warranty";
-      else if (m.includes("asus")) url = "https://www.asus.com/br/support/warranty-status-inquiry/";
-      else if (m.includes("apple")) url = "https://checkcoverage.apple.com/?locale=pt_BR";
-      else if (m.includes("samsung")) url = "https://www.samsung.com/br/support/warranty/";
-      window.open(url, "_blank", "noopener");
     });
   }
 
@@ -821,7 +1099,7 @@ function renderAssetSoftwares(container, h) {
         <td>${esc(s.classe || "")}</td>
         <td>
           <select class="sw-inline-select" data-sw="${esc(s.software_name)}" data-field="classificacao">
-            ${["Não gerenciado", "Padrão", "Proibido"].map((opt) => `<option ${s.classificacao === opt ? "selected" : ""}>${opt}</option>`).join("")}
+            ${["Não gerenciado", "Grátis / Sistema", "Grátis / Open Source", "Sistema / Gratuito", "Padrão", "Proibido"].map((opt) => `<option ${s.classificacao === opt ? "selected" : ""}>${opt}</option>`).join("")}
           </select>
         </td>
         <td style="font-size:12px;">${esc(s.data_instalacao || "-")}</td>
@@ -1186,7 +1464,7 @@ function renderAssetDossie(container, h) {
 
         <div class="dossier-block">
           <h4>SO &amp; Segurança</h4>
-          <div class="dossier-kv">SO: <strong>${esc(h.os_name)} ${esc(h.os_version)} (${esc(h.arch)})</strong></div>
+          <div class="dossier-kv">SO: <strong>${esc(h.os_name)} ${esc(h.os_version)} (${esc((() => { const a = String(h.arch || "").toUpperCase(); if (a === "AMD64" || a === "X86_64" || a === "X64") return "64 bits / x64"; if (a === "X86" || a === "I386" || a === "I686") return "32 bits / x86"; if (a === "ARM64" || a === "AARCH64") return "ARM 64 bits"; return h.arch || "-"; })())})</strong></div>
           <div class="dossier-kv">Antivírus: <strong>${esc(inv.antivirus || "-")}</strong></div>
           <div class="dossier-kv">HD Total (GB): <strong>${(h.disk_total_gb || 0).toFixed(1)} GB</strong></div>
           <div class="dossier-kv">HD Livre (%): <strong>${freePct}%</strong></div>
@@ -1472,6 +1750,7 @@ async function refreshAll() {
     }
 
     renderOverview();
+    renderDashboard();
     renderHosts();
     renderTemplates();
     renderTaskChecklist();
@@ -1498,6 +1777,8 @@ document.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll("[data-goto]").forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.goto)));
   document.querySelectorAll(".asset-tab-btn").forEach((btn) => btn.addEventListener("click", () => switchAssetTab(btn.dataset.assetTab)));
 
+  document.getElementById("dash-filter-group")?.addEventListener("change", renderDashboard);
+  document.getElementById("btn-dash-print")?.addEventListener("click", () => window.print());
   document.getElementById("btn-refresh").addEventListener("click", refreshAll);
   document.getElementById("btn-comp-reload").addEventListener("click", refreshAll);
   document.getElementById("btn-comp-csv").addEventListener("click", () => exportComputers(";", "csv"));
@@ -1791,4 +2072,78 @@ document.addEventListener("DOMContentLoaded", () => {
 
   refreshAll();
   state.refreshTimer = setInterval(refreshAll, 15000);
+  initFloatingHorizontalScroll();
 });
+
+// Barra de rolagem horizontal flutuante (acompanha qualquer tabela larga visível na tela)
+function initFloatingHorizontalScroll() {
+  if (document.getElementById("floating-hscroll")) return;
+  const bar = document.createElement("div");
+  bar.id = "floating-hscroll";
+  bar.className = "floating-hscroll";
+  const inner = document.createElement("div");
+  inner.className = "floating-hscroll-inner";
+  bar.appendChild(inner);
+  document.body.appendChild(bar);
+
+  let activeWrap = null;
+  let syncing = false;
+
+  const findVisibleWideTable = () => {
+    const wraps = [...document.querySelectorAll(".view.active .table-wrap")];
+    for (const w of wraps) {
+      const rect = w.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      if (w.scrollWidth <= w.clientWidth + 4) continue;
+      // Mostra apenas se a tabela está visível na tela e o rodapé dela ainda não está colado na janela
+      if (rect.top < window.innerHeight - 24 && rect.bottom > 100) {
+        return w;
+      }
+    }
+    return null;
+  };
+
+  const syncBar = () => {
+    const w = findVisibleWideTable();
+    if (!w) {
+      bar.classList.remove("visible");
+      activeWrap = null;
+      return;
+    }
+    const rect = w.getBoundingClientRect();
+    // Esconde apenas quando a barra nativa do próprio wrapper já está totalmente visível
+    if (rect.bottom <= window.innerHeight + 2) {
+      bar.classList.remove("visible");
+      activeWrap = null;
+      return;
+    }
+    if (activeWrap !== w) {
+      if (activeWrap) activeWrap.removeEventListener("scroll", onWrapScroll);
+      activeWrap = w;
+      activeWrap.addEventListener("scroll", onWrapScroll, { passive: true });
+    }
+    bar.style.left = `${Math.max(0, rect.left)}px`;
+    bar.style.width = `${rect.width}px`;
+    inner.style.width = `${w.scrollWidth}px`;
+    bar.scrollLeft = w.scrollLeft;
+    bar.classList.add("visible");
+  };
+
+  const onWrapScroll = () => {
+    if (syncing || !activeWrap) return;
+    syncing = true;
+    bar.scrollLeft = activeWrap.scrollLeft;
+    syncing = false;
+  };
+
+  bar.addEventListener("scroll", () => {
+    if (syncing || !activeWrap) return;
+    syncing = true;
+    activeWrap.scrollLeft = bar.scrollLeft;
+    syncing = false;
+  }, { passive: true });
+
+  window.addEventListener("scroll", syncBar, { passive: true });
+  window.addEventListener("resize", syncBar, { passive: true });
+  setInterval(syncBar, 400);
+}
