@@ -4,7 +4,7 @@
     Id="*"
     Name="SonarGrid Agent"
     Language="1046"
-    Version="2.0.0.0"
+    Version="2.2.0.0"
     Manufacturer="SonarGrid"
     UpgradeCode="8F5D4A12-3B6E-4C9A-9D21-7E4F1B8C2A55">
 
@@ -44,11 +44,10 @@
     </Feature>
 
     <!-- Custom Actions: gravam config.json e registram/removem a Tarefa Agendada SYSTEM -->
-    <Property Id="ConfigureAgentData" Value="placeholder" />
     <CustomAction
       Id="SetConfigureAgentCmd"
       Property="ConfigureAgent"
-      Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]configure_agent.ps1&quot; -Action install -InstallDir &quot;[INSTALLFOLDER].&quot; -ServerUrl &quot;[SERVER_URL]&quot; -Token &quot;[AGENT_TOKEN]&quot; -Group &quot;[GROUP_NAME]&quot; -ScanLocal &quot;[SCAN_LOCAL]&quot; -Interval &quot;[INTERVAL_SECONDS]&quot;" />
+      Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -ExecutionPolicy Bypass -File &quot;[INSTALLFOLDER]configure_agent.ps1&quot; -Action install -InstallDir &quot;[INSTALLFOLDER]&quot; -ServerUrl &quot;[SERVER_URL]&quot; -Token &quot;[AGENT_TOKEN]&quot; -Group &quot;[GROUP_NAME]&quot; -ScanLocal &quot;[SCAN_LOCAL]&quot; -Interval &quot;[INTERVAL_SECONDS]&quot;" />
     <CustomAction
       Id="ConfigureAgent"
       BinaryKey="WixCA"

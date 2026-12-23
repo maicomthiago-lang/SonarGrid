@@ -231,8 +231,17 @@ def init_db() -> None:
         existing_disc_cols = {
             r["name"] for r in conn.execute("PRAGMA table_info(discovery_results)").fetchall()
         }
-        if "reported_by_host_id" not in existing_disc_cols:
-            conn.execute("ALTER TABLE discovery_results ADD COLUMN reported_by_host_id TEXT DEFAULT ''")
+        disc_migrations = [
+            ("reported_by_host_id", "TEXT DEFAULT ''"),
+            ("vendor", "TEXT DEFAULT ''"),
+            ("model", "TEXT DEFAULT ''"),
+            ("serial_number", "TEXT DEFAULT ''"),
+            ("device_type", "TEXT DEFAULT ''"),
+            ("http_title", "TEXT DEFAULT ''"),
+        ]
+        for col_name, col_def in disc_migrations:
+            if col_name not in existing_disc_cols:
+                conn.execute(f"ALTER TABLE discovery_results ADD COLUMN {col_name} {col_def}")
 
         # Garante existência de um token de agente padrão
         row = conn.execute("SELECT value FROM settings WHERE key = 'agent_token'").fetchone()
@@ -287,9 +296,40 @@ def rotate_agent_token() -> str:
     return new_token
 
 
+def _is_real_agent_host(host_dict: Dict[str, Any]) -> bool:
+    return bool(host_dict.get("agent_version")) and not str(host_dict.get("id") or "").startswith("disc-")
+
+
+def _map_device_type_to_class(device_type: str) -> str:
+    dt = (device_type or "").lower()
+    if "impressora" in dt:
+        return "IMPRESSORA"
+    if "câmera" in dt or "camera" in dt or "dvr" in dt:
+        return "CAMERA"
+    if "roteador" in dt or "rede" in dt:
+        return "ROTEADOR"
+    if "nas" in dt or "storage" in dt:
+        return "NAS"
+    if "servidor" in dt or "ssh" in dt:
+        return "SERVIDOR"
+    if "virtual" in dt:
+        return "VM"
+    if "móvel" in dt or "movel" in dt:
+        return "MOBILE"
+    if "tv" in dt or "mídia" in dt:
+        return "SMART_TV"
+    if "iot" in dt or "automação" in dt:
+        return "IOT"
+    if "notebook" in dt:
+        return "NOTEBOOK"
+    return "DESKTOP"
+
+
 def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
     now = time.time()
     host_id = payload["host_id"]
+    mac_in = (payload.get("mac_address") or "").strip().lower()
+    ip_in = (payload.get("ip_address") or "").strip()
     tags_json = json.dumps(payload.get("tags") or [], ensure_ascii=False)
     extra_json = json.dumps(payload.get("extra") or {}, ensure_ascii=False)
     inv_incoming = payload.get("inventory")
@@ -297,12 +337,26 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
     inv_json = json.dumps(inv_incoming or {}, ensure_ascii=False)
     software_list = (inv_incoming or {}).get("installed_software") if has_inventory else None
     sw_count = len(software_list) if isinstance(software_list, list) else int(payload.get("software_count") or 0)
+    correlated_from: Optional[str] = None
 
     with get_conn() as conn:
         existing = conn.execute(
             "SELECT id, alias, group_name, tags_json, inventory_json, software_count FROM hosts WHERE id = ?",
             (host_id,),
         ).fetchone()
+        disc_match = None
+        if not existing:
+            # Correlação automática com dispositivo já descoberto (prioridade: MAC, depois IP)
+            if mac_in:
+                disc_match = conn.execute(
+                    "SELECT * FROM hosts WHERE id LIKE 'disc-%' AND LOWER(mac_address) = ? LIMIT 1",
+                    (mac_in,),
+                ).fetchone()
+            if not disc_match and ip_in:
+                disc_match = conn.execute(
+                    "SELECT * FROM hosts WHERE id LIKE 'disc-%' AND ip_address = ? LIMIT 1",
+                    (ip_in,),
+                ).fetchone()
         if existing:
             final_inv_json = inv_json if has_inventory else (existing["inventory_json"] or "{}")
             final_sw_count = sw_count if has_inventory else int(existing["software_count"] or 0)
@@ -416,6 +470,42 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
                     now,
                 ),
             )
+            if disc_match:
+                disc_id = disc_match["id"]
+                correlated_from = disc_id
+                old = dict(disc_match)
+                preserve_fields = [
+                    "alias", "situacao", "patrimonio", "codigo_qr", "codigo_barras", "codigo_rfid",
+                    "local_nome", "departamento", "subdepartamento", "pessoa", "vinculo",
+                    "responsavel", "local_fisico", "observacoes", "data_compra", "nota_fiscal",
+                    "valor_compra", "custo_anual", "meses_depreciacao", "residuo",
+                    "data_garantia", "garantia_estendida",
+                ]
+                set_clauses = []
+                set_vals: List[Any] = []
+                for pf in preserve_fields:
+                    val = old.get(pf)
+                    if val not in (None, ""):
+                        set_clauses.append(f"{pf} = ?")
+                        set_vals.append(val)
+                if old.get("group_name") and old.get("group_name") != "Descobertos":
+                    set_clauses.append("group_name = ?")
+                    set_vals.append(old["group_name"])
+                if old.get("first_seen"):
+                    set_clauses.append("first_seen = ?")
+                    set_vals.append(old["first_seen"])
+                set_clauses.append("asset_status = ?")
+                set_vals.append("Monitorado (agente instalado)")
+                if set_clauses:
+                    set_vals.append(host_id)
+                    conn.execute(f"UPDATE hosts SET {', '.join(set_clauses)} WHERE id = ?", set_vals)
+                conn.execute("UPDATE occurrences SET host_id = ? WHERE host_id = ?", (host_id, disc_id))
+                conn.execute("UPDATE host_history SET host_id = ? WHERE host_id = ?", (host_id, disc_id))
+                conn.execute(
+                    "INSERT INTO host_history (host_id, campo, valor_anterior, valor_novo, autor, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+                    (host_id, "Correlação automática", disc_id, "Agente instalado e dados mesclados", "Sistema", now),
+                )
+                conn.execute("DELETE FROM hosts WHERE id = ?", (disc_id,))
 
         conn.execute(
             """
@@ -472,7 +562,7 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
     if isinstance(software_list, list) and software_list:
         sync_host_software_meta(host_id, software_list)
 
-    return {"host_id": host_id, "server_time": now}
+    return {"host_id": host_id, "server_time": now, "correlated_from": correlated_from}
 
 
 def _format_host(row: sqlite3.Row, now: Optional[float] = None, include_inventory: bool = False) -> Dict[str, Any]:
@@ -488,6 +578,7 @@ def _format_host(row: sqlite3.Row, now: Optional[float] = None, include_inventor
             d["inventory"] = {}
     age = max(0.0, now - (d.get("last_seen") or 0))
     d["seconds_since_seen"] = round(age, 1)
+    d["has_agent"] = _is_real_agent_host(d)
     d["status"] = "online" if age <= HOST_OFFLINE_THRESHOLD_SECONDS else "offline"
     return d
 
@@ -672,8 +763,9 @@ def upsert_discovery_results(results: List[Dict[str, Any]], subnet: str, reporte
                 """
                 INSERT INTO discovery_results (
                     ip_address, hostname, mac_address, is_alive,
-                    open_ports_json, latency_ms, subnet, reported_by_host_id, discovered_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    open_ports_json, latency_ms, subnet, reported_by_host_id,
+                    vendor, model, serial_number, device_type, http_title, discovered_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(ip_address) DO UPDATE SET
                     hostname = COALESCE(NULLIF(excluded.hostname, ''), discovery_results.hostname),
                     mac_address = COALESCE(NULLIF(excluded.mac_address, ''), discovery_results.mac_address),
@@ -682,6 +774,11 @@ def upsert_discovery_results(results: List[Dict[str, Any]], subnet: str, reporte
                     latency_ms = excluded.latency_ms,
                     subnet = excluded.subnet,
                     reported_by_host_id = COALESCE(NULLIF(excluded.reported_by_host_id, ''), discovery_results.reported_by_host_id),
+                    vendor = COALESCE(NULLIF(excluded.vendor, ''), discovery_results.vendor),
+                    model = COALESCE(NULLIF(excluded.model, ''), discovery_results.model),
+                    serial_number = COALESCE(NULLIF(excluded.serial_number, ''), discovery_results.serial_number),
+                    device_type = COALESCE(NULLIF(excluded.device_type, ''), discovery_results.device_type),
+                    http_title = COALESCE(NULLIF(excluded.http_title, ''), discovery_results.http_title),
                     discovered_at = excluded.discovered_at
                 """,
                 (
@@ -693,15 +790,120 @@ def upsert_discovery_results(results: List[Dict[str, Any]], subnet: str, reporte
                     item.get("latency_ms"),
                     subnet,
                     reported_by_host_id or item.get("reported_by_host_id") or "",
+                    item.get("vendor") or "",
+                    item.get("model") or "",
+                    item.get("serial_number") or "",
+                    item.get("device_type") or "",
+                    item.get("http_title") or "",
                     now,
                 ),
             )
 
 
+def sync_discovered_to_hosts() -> int:
+    """
+    Garante que todos os dispositivos descobertos na rede existam na tabela `hosts`
+    (permitindo editar patrimônio, local, responsável, observações, etc. antes mesmo do agente).
+    Quando o agente for instalado futuramente, ele correlaciona automaticamente por MAC ou IP.
+    """
+    now = time.time()
+    all_hosts = list_hosts()
+    real_by_ip = {h["ip_address"]: h for h in all_hosts if h.get("has_agent") and h.get("ip_address")}
+    real_by_mac = {h["mac_address"].lower(): h for h in all_hosts if h.get("has_agent") and h.get("mac_address")}
+    synced = 0
+
+    with get_conn() as conn:
+        disc_rows = conn.execute("SELECT * FROM discovery_results").fetchall()
+        for dr in disc_rows:
+            r = dict(dr)
+            ip = (r.get("ip_address") or "").strip()
+            mac = (r.get("mac_address") or "").strip().lower()
+            if not ip:
+                continue
+            # Já possui agente real -> não cria duplicata nem sobrescreve dados ricos do agente
+            if (mac and mac in real_by_mac) or (ip in real_by_ip):
+                continue
+
+            disc_id = f"disc-{mac.replace(':', '')}" if mac else f"disc-ip-{ip.replace('.', '-')}"
+            existing = conn.execute(
+                "SELECT id, alias, manufacturer, classe FROM hosts WHERE id = ? OR (id LIKE 'disc-%' AND ((? != '' AND LOWER(mac_address) = ?) OR ip_address = ?)) LIMIT 1",
+                (disc_id, mac, mac, ip),
+            ).fetchone()
+
+            ports = json.loads(r.get("open_ports_json") or "[]")
+            dtype = (r.get("device_type") or "").strip()
+            vendor = (r.get("vendor") or "").strip()
+            model = (r.get("model") or "").strip()
+            serial_num = (r.get("serial_number") or "").strip()
+            http_title = (r.get("http_title") or "").strip()
+            hostname = (r.get("hostname") or "").strip() or http_title or model or ip
+            classe = _map_device_type_to_class(dtype)
+            os_guess = "Windows" if any(p in ports for p in (135, 445, 3389)) else ("Linux / Unix" if 22 in ports else "Sem agente")
+            extra_json = json.dumps(
+                {
+                    "source": "discovery",
+                    "open_ports": ports,
+                    "http_title": http_title,
+                    "vendor": vendor,
+                    "model": model,
+                    "serial_number": serial_num,
+                    "device_type": dtype,
+                    "latency_ms": r.get("latency_ms"),
+                    "subnet": r.get("subnet") or "",
+                },
+                ensure_ascii=False,
+            )
+
+            if existing:
+                conn.execute(
+                    """
+                    UPDATE hosts SET
+                        ip_address = ?,
+                        mac_address = COALESCE(NULLIF(?, ''), mac_address),
+                        manufacturer = COALESCE(NULLIF(?, ''), manufacturer),
+                        model = COALESCE(NULLIF(?, ''), model),
+                        serial_number = COALESCE(NULLIF(?, ''), serial_number),
+                        classe = CASE WHEN classe IN ('', 'DESKTOP') AND ? != '' THEN ? ELSE classe END,
+                        extra_json = ?,
+                        last_seen = ?
+                    WHERE id = ?
+                    """,
+                    (ip, mac, vendor, model, serial_num, classe, classe, extra_json, r.get("discovered_at") or now, existing["id"]),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT INTO hosts (
+                        id, hostname, ip_address, mac_address, os_name,
+                        agent_version, group_name, situacao, classe,
+                        manufacturer, model, serial_number, asset_status, extra_json, first_seen, last_seen
+                    ) VALUES (?, ?, ?, ?, ?, '', 'Descobertos', 'Descoberto', ?, ?, ?, ?, 'Descoberto (sem agente)', ?, ?, ?)
+                    """,
+                    (
+                        disc_id,
+                        hostname,
+                        ip,
+                        mac,
+                        os_guess,
+                        classe,
+                        vendor,
+                        model,
+                        serial_num,
+                        extra_json,
+                        r.get("discovered_at") or now,
+                        r.get("discovered_at") or now,
+                    ),
+                )
+            synced += 1
+    return synced
+
+
 def list_discovery_results() -> List[Dict[str, Any]]:
     hosts = list_hosts()
-    by_ip = {h["ip_address"]: h for h in hosts if h.get("ip_address")}
-    by_mac = {h["mac_address"].lower(): h for h in hosts if h.get("mac_address")}
+    real_by_ip = {h["ip_address"]: h for h in hosts if h.get("has_agent") and h.get("ip_address")}
+    real_by_mac = {h["mac_address"].lower(): h for h in hosts if h.get("has_agent") and h.get("mac_address")}
+    disc_by_ip = {h["ip_address"]: h for h in hosts if not h.get("has_agent") and h.get("ip_address")}
+    disc_by_mac = {h["mac_address"].lower(): h for h in hosts if not h.get("has_agent") and h.get("mac_address")}
 
     with get_conn() as conn:
         rows = conn.execute("SELECT * FROM discovery_results ORDER BY discovered_at DESC, ip_address ASC").fetchall()
@@ -710,19 +912,27 @@ def list_discovery_results() -> List[Dict[str, Any]]:
             d = dict(r)
             d["open_ports"] = json.loads(d.pop("open_ports_json", "[]") or "[]")
             d["is_alive"] = bool(d["is_alive"])
-            matched = by_ip.get(d["ip_address"]) or (
-                by_mac.get(d["mac_address"].lower()) if d.get("mac_address") else None
-            )
-            if matched:
+            mac_l = d["mac_address"].lower() if d.get("mac_address") else ""
+            matched_agent = real_by_ip.get(d["ip_address"]) or (real_by_mac.get(mac_l) if mac_l else None)
+            matched_disc = disc_by_ip.get(d["ip_address"]) or (disc_by_mac.get(mac_l) if mac_l else None)
+            if matched_agent:
                 d["has_agent"] = True
-                d["agent_host_id"] = matched["id"]
-                d["agent_status"] = matched["status"]
-                d["agent_hostname"] = matched.get("alias") or matched.get("hostname")
+                d["agent_host_id"] = matched_agent["id"]
+                d["agent_status"] = matched_agent["status"]
+                d["agent_hostname"] = matched_agent.get("alias") or matched_agent.get("hostname")
+                d["asset_host_id"] = matched_agent["id"]
+            elif matched_disc:
+                d["has_agent"] = False
+                d["agent_host_id"] = None
+                d["agent_status"] = None
+                d["agent_hostname"] = None
+                d["asset_host_id"] = matched_disc["id"]
             else:
                 d["has_agent"] = False
                 d["agent_host_id"] = None
                 d["agent_status"] = None
                 d["agent_hostname"] = None
+                d["asset_host_id"] = None
             results.append(d)
         return results
 

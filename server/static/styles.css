@@ -671,6 +671,38 @@ tbody tr:hover {
   transform: translateY(0);
 }
 
+@keyframes sg-spin {
+  to { transform: rotate(360deg); }
+}
+
+.sg-spinner {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid rgba(255, 255, 255, 0.2);
+  border-top-color: var(--accent-emerald);
+  border-radius: 50%;
+  animation: sg-spin 0.75s linear infinite;
+  flex-shrink: 0;
+}
+
+.ri-status-banner {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(16, 185, 129, 0.1);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  font-size: 13px;
+  margin-bottom: 10px;
+}
+
+.ri-status-banner.warn {
+  background: rgba(245, 158, 11, 0.1);
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
 .toolbar {
   display: flex;
   align-items: center;

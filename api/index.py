@@ -1,4 +1,5 @@
-"""
+"""Melhoria na Varedura
+
 Entrypoint serverless para deploy do SonarGrid na Vercel.
 """
 
