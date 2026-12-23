@@ -15,6 +15,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+import billing
 import database as db
 import discovery
 
@@ -30,7 +31,7 @@ MSI_GITHUB_RELEASE_URL = os.environ.get(
 # v1: Foco em inventário e descoberta de rede (execução remota desabilitada por padrão no SaaS)
 ENABLE_REMOTE_TASKS = os.environ.get("SONARGRID_ENABLE_REMOTE_TASKS", "false").strip().lower() in ("1", "true", "yes")
 
-app = FastAPI(title="SonarGrid API", version="2.0.0")
+app = FastAPI(title="SonarGrid API", version="2.2.0")
 
 app.add_middleware(
     CORSMiddleware,
@@ -38,6 +39,39 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+BILLING_EXEMPT_PREFIXES = (
+    "/api/health",
+    "/api/config",
+    "/api/billing",
+    "/api/webhooks",
+    "/api/agent",
+    "/api/settings",
+)
+
+
+@app.middleware("http")
+async def subscription_gate_middleware(request: Request, call_next):
+    path = request.url.path
+    if (
+        request.method != "OPTIONS"
+        and path.startswith("/api/")
+        and not path.startswith(BILLING_EXEMPT_PREFIXES)
+    ):
+        tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
+        access = billing.evaluate_subscription_access(tenant_id)
+        if not access["allowed"]:
+            return JSONResponse(
+                status_code=402,
+                content={
+                    "detail": access["message"],
+                    "code": "PAYMENT_REQUIRED",
+                    "status": access["status"],
+                    "in_grace_period": access["in_grace_period"],
+                },
+            )
+    return await call_next(request)
+
 
 # Estado em memória para acompanhar scan ativo
 _scan_lock = threading.Lock()
@@ -204,6 +238,10 @@ class ScanRequestPayload(BaseModel):
 @app.post("/api/agent/heartbeat", dependencies=[Depends(verify_agent_token)])
 def agent_heartbeat(payload: HeartbeatPayload, request: Request):
     data = payload.model_dump()
+    tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
+    allowed, reason = billing.check_asset_limit(tenant_id, data["host_id"])
+    if not allowed:
+        raise HTTPException(status_code=402, detail=reason)
     forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
     client_ip = forwarded or (request.client.host if request.client else "")
     if not data.get("ip_address") and client_ip:
@@ -569,6 +607,107 @@ def api_get_settings(request: Request):
 def api_rotate_token():
     new_token = db.rotate_agent_token()
     return {"ok": True, "agent_token": new_token}
+
+
+# -----------------------------
+# Assinatura, Planos & Webhooks (Asaas / Stripe)
+# -----------------------------
+
+
+class ChangePlanPayload(BaseModel):
+    plan_id: str = Field(..., min_length=1)
+    gateway: str = "manual"
+    gateway_subscription_id: str = ""
+
+
+class SimulateStatusPayload(BaseModel):
+    status: str = Field(..., pattern="^(trialing|active|past_due|canceled)$")
+    period_offset_days: Optional[int] = None
+
+
+@app.get("/api/billing/plans")
+def api_billing_plans():
+    return {"plans": billing.list_plans()}
+
+
+@app.get("/api/billing/status")
+def api_billing_status(request: Request):
+    tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
+    return billing.evaluate_subscription_access(tenant_id)
+
+
+@app.get("/api/billing/events")
+def api_billing_events(request: Request, limit: int = Query(default=50, ge=1, le=200)):
+    tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
+    return {"events": billing.list_payment_events(tenant_id=tenant_id, limit=limit)}
+
+
+@app.post("/api/billing/change-plan")
+def api_billing_change_plan(payload: ChangePlanPayload, request: Request):
+    tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
+    try:
+        access = billing.change_plan(
+            tenant_id=tenant_id,
+            plan_id=payload.plan_id,
+            gateway=payload.gateway,
+            gateway_subscription_id=payload.gateway_subscription_id,
+        )
+        return {"ok": True, **access}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.post("/api/billing/cancel")
+def api_billing_cancel(request: Request):
+    tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
+    try:
+        access = billing.set_subscription_status(tenant_id=tenant_id, status="canceled")
+        return {"ok": True, **access}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.post("/api/billing/simulate-status")
+def api_billing_simulate_status(payload: SimulateStatusPayload, request: Request):
+    if not billing.ALLOW_BILLING_SIMULATION:
+        raise HTTPException(status_code=403, detail="Simulação de assinatura desabilitada em produção.")
+    tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
+    try:
+        access = billing.set_subscription_status(
+            tenant_id=tenant_id,
+            status=payload.status,
+            period_offset_days=payload.period_offset_days,
+        )
+        return {"ok": True, **access}
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@app.post("/api/webhooks/payments")
+async def api_payments_webhook(
+    request: Request,
+    gateway: str = Query(default=""),
+    asaas_access_token: Optional[str] = Header(default=None, alias="asaas-access-token"),
+    stripe_signature: Optional[str] = Header(default=None, alias="stripe-signature"),
+):
+    raw_body = await request.body()
+    try:
+        import json as _json
+        payload = _json.loads(raw_body.decode("utf-8")) if raw_body else {}
+    except Exception:
+        raise HTTPException(status_code=400, detail="Payload JSON inválido.")
+
+    try:
+        res = billing.process_payment_webhook(
+            gateway=gateway,
+            payload=payload,
+            raw_body=raw_body,
+            asaas_token_header=asaas_access_token,
+            stripe_sig_header=stripe_signature,
+        )
+        return res
+    except PermissionError as e:
+        raise HTTPException(status_code=401, detail=str(e))
 
 
 @app.get("/api/health")

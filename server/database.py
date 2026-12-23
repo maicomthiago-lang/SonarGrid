@@ -172,6 +172,61 @@ def init_db() -> None:
                 PRIMARY KEY (host_id, software_name),
                 FOREIGN KEY (host_id) REFERENCES hosts(id) ON DELETE CASCADE
             );
+
+            -- Controle de Assinatura / Billing SaaS
+            CREATE TABLE IF NOT EXISTS tenants (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                slug TEXT UNIQUE NOT NULL,
+                document TEXT DEFAULT '',
+                email TEXT DEFAULT '',
+                agent_token TEXT DEFAULT '',
+                created_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS plans (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                description TEXT DEFAULT '',
+                price_cents INTEGER NOT NULL DEFAULT 0,
+                billing_cycle TEXT NOT NULL DEFAULT 'monthly',
+                limits_json TEXT NOT NULL DEFAULT '{}',
+                is_recommended INTEGER NOT NULL DEFAULT 0,
+                is_active INTEGER NOT NULL DEFAULT 1,
+                sort_order INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS subscriptions (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                plan_id TEXT NOT NULL,
+                gateway TEXT NOT NULL DEFAULT 'manual',
+                gateway_subscription_id TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'trialing',
+                current_period_start REAL NOT NULL,
+                current_period_end REAL NOT NULL,
+                grace_period_days INTEGER NOT NULL DEFAULT 5,
+                canceled_at REAL,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE,
+                FOREIGN KEY (plan_id) REFERENCES plans(id)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_subscriptions_tenant
+                ON subscriptions(tenant_id, updated_at DESC);
+
+            CREATE TABLE IF NOT EXISTS payment_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                gateway TEXT NOT NULL,
+                event_id TEXT UNIQUE NOT NULL,
+                event_type TEXT NOT NULL,
+                tenant_id TEXT DEFAULT 'default',
+                subscription_id TEXT DEFAULT '',
+                payload_json TEXT DEFAULT '{}',
+                status TEXT NOT NULL DEFAULT 'processed',
+                created_at REAL NOT NULL
+            );
             """
         )
 
@@ -187,6 +242,7 @@ def init_db() -> None:
             ("logged_user", "TEXT DEFAULT ''"),
             ("software_count", "INTEGER DEFAULT 0"),
             ("inventory_json", "TEXT DEFAULT '{}'"),
+            ("tenant_id", "TEXT DEFAULT 'default'"),
             # Gestão de Ativos (conforme prints)
             ("situacao", "TEXT DEFAULT 'Novo'"),
             ("classe", "TEXT DEFAULT 'DESKTOP'"),
@@ -226,13 +282,108 @@ def init_db() -> None:
             conn.execute("ALTER TABLE discovery_results ADD COLUMN reported_by_host_id TEXT DEFAULT ''")
 
         # Garante existência de um token de agente padrão
+        now = time.time()
         row = conn.execute("SELECT value FROM settings WHERE key = 'agent_token'").fetchone()
         if not row:
             env_token = os.environ.get("SONARGRID_AGENT_TOKEN", "").strip()
             token = env_token if env_token else f"lw_{secrets.token_hex(16)}"
             conn.execute(
                 "INSERT INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
-                ("agent_token", token, time.time()),
+                ("agent_token", token, now),
+            )
+        else:
+            token = row["value"]
+
+        # Seed de Planos B2B padrão
+        default_plans = [
+            (
+                "trial",
+                "Trial Grátis (14 dias)",
+                "Teste completo sem cartão de crédito para validar o inventário da sua rede.",
+                0,
+                "trial",
+                json.dumps({"max_users": 3, "max_assets": 25, "lan_discovery": True, "reports_export": True, "priority_support": False}),
+                0,
+                1,
+                1,
+            ),
+            (
+                "starter_monthly",
+                "Básico",
+                "Ideal para pequenas operações, escolas ou escritórios.",
+                9900,
+                "monthly",
+                json.dumps({"max_users": 5, "max_assets": 100, "lan_discovery": True, "reports_export": True, "priority_support": False}),
+                0,
+                1,
+                2,
+            ),
+            (
+                "pro_monthly",
+                "Pro",
+                "Nosso plano carro-chefe: mais ativos, relatórios completos e suporte prioritário.",
+                24900,
+                "monthly",
+                json.dumps({"max_users": 20, "max_assets": 500, "lan_discovery": True, "reports_export": True, "priority_support": True}),
+                1,
+                1,
+                3,
+            ),
+            (
+                "enterprise_yearly",
+                "Enterprise",
+                "Ativos ilimitados, contrato anual e onboarding assistido.",
+                199000,
+                "yearly",
+                json.dumps({"max_users": -1, "max_assets": -1, "lan_discovery": True, "reports_export": True, "priority_support": True}),
+                0,
+                1,
+                4,
+            ),
+        ]
+        for plan in default_plans:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO plans (
+                    id, name, description, price_cents, billing_cycle,
+                    limits_json, is_recommended, is_active, sort_order
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                plan,
+            )
+
+        # Seed do tenant default e assinatura trial de 14 dias
+        conn.execute(
+            """
+            INSERT OR IGNORE INTO tenants (id, name, slug, agent_token, created_at)
+            VALUES (?, ?, ?, ?, ?)
+            """,
+            ("default", "Organização Principal", "default", token, now),
+        )
+        sub_row = conn.execute("SELECT id FROM subscriptions WHERE tenant_id = 'default' LIMIT 1").fetchone()
+        if not sub_row:
+            grace_days = int(os.environ.get("SONARGRID_GRACE_PERIOD_DAYS", "5"))
+            conn.execute(
+                """
+                INSERT INTO subscriptions (
+                    id, tenant_id, plan_id, gateway, gateway_subscription_id,
+                    status, current_period_start, current_period_end,
+                    grace_period_days, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    f"sub_{secrets.token_hex(8)}",
+                    "default",
+                    "trial",
+                    "manual",
+                    "",
+                    "trialing",
+                    now,
+                    now + 14 * 86400,
+                    grace_days,
+                    now,
+                    now,
+                ),
             )
 
 

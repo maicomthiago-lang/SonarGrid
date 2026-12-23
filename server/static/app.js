@@ -34,6 +34,9 @@ const state = {
   perfLast15Days: false,
   swColFilters: {},
   dossierOpts: { softwares: false, ocorrencias: false, processos: false },
+  billing: null,
+  billingPlans: [],
+  billingEvents: [],
   refreshTimer: null,
 };
 
@@ -44,6 +47,7 @@ const VIEW_META = {
   discovery: ["Descoberta de Rede", "Localize dispositivos ativos na rede local (servidor ou enviado pelos agentes LAN)."],
   tasks: ["Tarefas & Deploy", "Execute scripts, atualizações e instalações de subsistemas remotamente nos hosts."],
   agent: ["Agente (MSI / Instalação)", "Baixe o instalador Windows .msi ou instale o agente nas máquinas da rede."],
+  billing: ["Assinatura & Faturamento", "Controle de planos, limites do SaaS, período de carência e webhooks de pagamento (Asaas/Stripe)."],
 };
 
 // -------------------------
@@ -160,6 +164,10 @@ function downloadFile(filename, content, mimeType) {
 // -------------------------
 
 function switchView(view) {
+  if (state.billing && state.billing.allowed === false && view !== "billing") {
+    showToast("Assinatura pendente/cancelada. Renove seu plano para acessar esta área.");
+    view = "billing";
+  }
   state.currentView = view;
   document.querySelectorAll(".nav-btn").forEach((b) => {
     const active = b.dataset.view === view || (view === "asset" && b.dataset.view === "hosts");
@@ -178,6 +186,7 @@ function switchView(view) {
   if (view === "agent") renderAgentCommands();
   if (view === "tasks") renderTaskChecklist();
   if (view === "discovery") refreshDiscovery();
+  if (view === "billing") refreshBilling();
 }
 
 // -------------------------
@@ -1219,18 +1228,189 @@ async function refreshDiscovery() {
   } catch {}
 }
 
+function formatBrl(cents) {
+  if (!cents) return "Grátis";
+  return (cents / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+}
+
+function billingStatusBadge(status) {
+  const map = {
+    active: ["badge-online", "Ativa"],
+    trialing: ["badge-info", "Trial Grátis"],
+    past_due: ["badge-warn", "Pagamento Pendente (Carência)"],
+    canceled: ["badge-offline", "Cancelada / Bloqueada"],
+  };
+  const [cls, label] = map[status] || ["badge-muted", status];
+  return `<span class="badge ${cls}">${esc(label)}</span>`;
+}
+
+function renderBillingBanner() {
+  const banner = document.getElementById("billing-global-banner");
+  if (!banner || !state.billing) return;
+  const b = state.billing;
+  if (!b.allowed) {
+    banner.style.display = "flex";
+    banner.className = "billing-banner crit";
+    banner.innerHTML = `<div><strong>Acesso bloqueado:</strong> ${esc(b.message)}</div><button class="btn btn-sm btn-primary" onclick="switchView('billing')">Renovar Agora</button>`;
+  } else if (b.in_grace_period) {
+    banner.style.display = "flex";
+    banner.className = "billing-banner warn";
+    banner.innerHTML = `<div><strong>Aviso de pagamento:</strong> ${esc(b.message)}</div><button class="btn btn-sm btn-primary" onclick="switchView('billing')">Regularizar</button>`;
+  } else {
+    banner.style.display = "none";
+  }
+}
+
+function renderBilling() {
+  const b = state.billing;
+  if (!b) return;
+  const sub = b.subscription || {};
+  const usage = b.usage || {};
+  const limits = b.limits || {};
+  const maxAssets = Number(limits.max_assets ?? -1);
+  const assetsUsed = Number(usage.assets_count ?? 0);
+  const usagePct = maxAssets > 0 ? Math.min(100, (assetsUsed / maxAssets) * 100) : 0;
+
+  const badgeEl = document.getElementById("billing-status-badge");
+  if (badgeEl) {
+    badgeEl.outerHTML = `<span id="billing-status-badge">${billingStatusBadge(b.status)}</span>`;
+  }
+
+  const curBody = document.getElementById("billing-current-body");
+  if (curBody) {
+    const simButtons = b.allow_simulation
+      ? `
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:14px;padding-top:12px;border-top:1px solid var(--border-subtle);">
+          <span style="font-size:12px;color:var(--text-muted);align-self:center;">Testar trava comercial:</span>
+          <button class="btn btn-sm" onclick="simulateBilling('active', 30)">Simular Ativa (+30d)</button>
+          <button class="btn btn-sm" onclick="simulateBilling('past_due', 2)">Simular Carência (past_due)</button>
+          <button class="btn btn-sm btn-danger" onclick="simulateBilling('canceled', -1)">Simular Bloqueio (402)</button>
+        </div>`
+      : "";
+
+    curBody.innerHTML = `
+      <div class="info-grid">
+        <div class="info-box"><span>Plano Atual</span><strong>${esc(sub.plan_name || "Nenhum")}</strong></div>
+        <div class="info-box"><span>Valor</span><strong>${formatBrl(sub.price_cents || 0)} ${sub.billing_cycle === "yearly" ? "/ano" : sub.billing_cycle === "monthly" ? "/mês" : ""}</strong></div>
+        <div class="info-box"><span>Vencimento</span><strong>${sub.current_period_end ? formatTime(sub.current_period_end) : "-"}</strong></div>
+        <div class="info-box"><span>Carência</span><strong>${sub.grace_period_days ?? 5} dia(s) após vencimento</strong></div>
+        <div class="info-box"><span>Ativos em uso</span><strong>${assetsUsed} / ${maxAssets < 0 ? "Ilimitado" : maxAssets}</strong></div>
+        <div class="info-box"><span>Usuários permitidos</span><strong>${Number(limits.max_users ?? -1) < 0 ? "Ilimitado" : limits.max_users}</strong></div>
+      </div>
+      ${maxAssets > 0 ? `<div style="margin-top:10px;"><div class="metric-top"><span>Uso de ativos do plano</span><span>${usagePct.toFixed(0)}%</span></div><div class="bar-track"><div class="bar-fill ${barClass(usagePct)}" style="width:${usagePct}%"></div></div></div>` : ""}
+      <p style="margin:12px 0 0;font-size:13px;color:var(--text-secondary);">${esc(b.message)}</p>
+      ${simButtons}
+    `;
+  }
+
+  const whEl = document.getElementById("billing-webhook-url");
+  if (whEl) whEl.textContent = `${window.location.origin}/api/webhooks/payments`;
+
+  const grid = document.getElementById("billing-plans-grid");
+  if (grid) {
+    grid.innerHTML = state.billingPlans
+      .map((p) => {
+        const isCurrent = sub.plan_id === p.id && b.status !== "canceled";
+        const lim = p.limits || {};
+        const cycleLabel = p.billing_cycle === "yearly" ? "/ano" : p.billing_cycle === "monthly" ? "/mês" : " (14 dias)";
+        return `
+        <div class="plan-card ${p.is_recommended ? "recommended" : ""} ${isCurrent ? "current" : ""}">
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <strong style="font-size:16px;">${esc(p.name)}</strong>
+            ${p.is_recommended ? `<span class="badge badge-online">Recomendado</span>` : isCurrent ? `<span class="badge badge-info">Atual</span>` : ""}
+          </div>
+          <div class="plan-price">${formatBrl(p.price_cents)}<small>${cycleLabel}</small></div>
+          <p style="margin:0;font-size:12.5px;color:var(--text-secondary);">${esc(p.description)}</p>
+          <ul class="plan-features">
+            <li>${Number(lim.max_assets) < 0 ? "Ativos ilimitados" : `Até ${lim.max_assets} ativos monitorados`}</li>
+            <li>${Number(lim.max_users) < 0 ? "Usuários ilimitados" : `Até ${lim.max_users} usuários`}</li>
+            <li>Descoberta LAN &amp; Inventário completo</li>
+            <li>${lim.priority_support ? "Suporte prioritário" : "Suporte padrão"}</li>
+          </ul>
+          <button class="btn ${p.is_recommended ? "btn-primary" : ""}" ${isCurrent ? "disabled" : ""} onclick="selectBillingPlan('${esc(p.id)}')">
+            ${isCurrent ? "Plano Atual" : p.price_cents === 0 ? "Ativar Trial" : "Selecionar Plano"}
+          </button>
+        </div>`;
+      })
+      .join("");
+  }
+
+  const evBody = document.getElementById("billing-events-tbody");
+  if (evBody) {
+    evBody.innerHTML = state.billingEvents.length
+      ? state.billingEvents
+          .map(
+            (ev) => `<tr><td style="font-size:12px;white-space:nowrap;">${formatTime(ev.created_at)}</td><td class="mono">${esc(ev.gateway)}</td><td class="mono">${esc(ev.event_type)}</td><td><span class="badge badge-muted">${esc(ev.status)}</span></td></tr>`
+          )
+          .join("")
+      : `<tr><td colspan="4" class="empty-state">Nenhum evento de pagamento registrado.</td></tr>`;
+  }
+}
+
+async function refreshBilling() {
+  try {
+    const [status, plansRes, eventsRes] = await Promise.all([
+      api("/api/billing/status"),
+      api("/api/billing/plans"),
+      api("/api/billing/events"),
+    ]);
+    state.billing = status;
+    state.billingPlans = plansRes.plans || [];
+    state.billingEvents = eventsRes.events || [];
+    renderBillingBanner();
+    renderBilling();
+  } catch (e) {
+    console.error(e);
+  }
+}
+
+async function selectBillingPlan(planId) {
+  try {
+    const res = await api("/api/billing/change-plan", {
+      method: "POST",
+      body: JSON.stringify({ plan_id: planId, gateway: "manual" }),
+    });
+    state.billing = res;
+    showToast("Plano atualizado com sucesso!");
+    await refreshBilling();
+    await refreshAll();
+  } catch (e) {
+    showToast(`Erro: ${e.message}`);
+  }
+}
+
+async function simulateBilling(status, offsetDays) {
+  try {
+    const res = await api("/api/billing/simulate-status", {
+      method: "POST",
+      body: JSON.stringify({ status, period_offset_days: offsetDays }),
+    });
+    state.billing = res;
+    showToast(`Status simulado: ${status}`);
+    renderBillingBanner();
+    await refreshBilling();
+    if (res.allowed) await refreshAll();
+    else switchView("billing");
+  } catch (e) {
+    showToast(`Erro: ${e.message}`);
+  }
+}
+
 async function refreshAll() {
   try {
-    const [cfg, ov, hostsRes, tasksRes, tplRes, settingsRes] = await Promise.all([
+    const [cfg, billingStatus, settingsRes] = await Promise.all([
       api("/api/config").catch(() => ({ mode: "inventory", enable_remote_tasks: false })),
-      api("/api/overview"),
-      api("/api/hosts"),
-      api("/api/tasks?limit=100"),
-      state.templates.length ? Promise.resolve({ templates: state.templates }) : api("/api/templates"),
+      api("/api/billing/status").catch(() => null),
       api("/api/settings"),
     ]);
 
     state.config = cfg;
+    state.settings = settingsRes;
+    if (billingStatus) {
+      state.billing = billingStatus;
+      renderBillingBanner();
+    }
+
     const remoteEnabled = Boolean(cfg.enable_remote_tasks);
     const navTasks = document.getElementById("nav-tasks");
     const btnQuick = document.getElementById("btn-quick-task");
@@ -1242,11 +1422,23 @@ async function refreshAll() {
     if (kpiTasks) kpiTasks.style.display = remoteEnabled ? "" : "none";
     if (!remoteEnabled && state.currentView === "tasks") switchView("overview");
 
+    if (state.billing && state.billing.allowed === false) {
+      await refreshBilling();
+      if (state.currentView !== "billing") switchView("billing");
+      return;
+    }
+
+    const [ov, hostsRes, tasksRes, tplRes] = await Promise.all([
+      api("/api/overview"),
+      api("/api/hosts"),
+      api("/api/tasks?limit=100"),
+      state.templates.length ? Promise.resolve({ templates: state.templates }) : api("/api/templates"),
+    ]);
+
     state.overview = ov;
     state.hosts = hostsRes.hosts || [];
     state.tasks = tasksRes.tasks || [];
     state.templates = tplRes.templates || [];
-    state.settings = settingsRes;
 
     const validIds = new Set(state.hosts.map((h) => h.id));
     for (const id of [...state.selectedHostIds]) {
@@ -1263,10 +1455,17 @@ async function refreshAll() {
     if (state.currentView === "discovery" || state.discovery?.scan_running) {
       await refreshDiscovery();
     }
+    if (state.currentView === "billing") {
+      await refreshBilling();
+    }
 
     document.getElementById("last-refresh-label").textContent =
       `Atualizado às ${new Date().toLocaleTimeString("pt-BR")}`;
   } catch (e) {
+    if (String(e.message || "").includes("402")) {
+      await refreshBilling();
+      switchView("billing");
+    }
     console.error(e);
   }
 }

@@ -46,6 +46,10 @@
           <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line></svg>
           Agente (MSI)
         </button>
+        <button class="nav-btn" data-view="billing" id="nav-billing">
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="5" width="20" height="14" rx="2"></rect><line x1="2" y1="10" x2="22" y2="10"></line></svg>
+          Assinatura
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -68,6 +72,8 @@
           <button class="btn btn-primary" id="btn-quick-task">+ Nova Tarefa</button>
         </div>
       </header>
+
+      <div id="billing-global-banner" style="display:none;"></div>
 
       <!-- VIEW: VISÃO GERAL -->
       <section class="view active" id="view-overview">
@@ -444,6 +450,49 @@
             <div class="panel-body">
               <p style="margin:0 0 10px;color:var(--text-secondary);font-size:13px;">Use caso prefira rodar via script Python em vez do instalador MSI:</p>
               <div class="code-block" id="cmd-windows"></div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW: ASSINATURA & FATURAMENTO (SaaS) -->
+      <section class="view" id="view-billing">
+        <div class="panel">
+          <div class="panel-header">
+            <h2 class="panel-title">Sua Assinatura Atual</h2>
+            <span class="badge badge-muted" id="billing-status-badge">-</span>
+          </div>
+          <div class="panel-body" id="billing-current-body">
+            <div class="empty-state">Carregando dados da assinatura...</div>
+          </div>
+        </div>
+
+        <h2 style="font-size:16px;margin:18px 0 12px;">Planos Disponíveis</h2>
+        <div class="plans-grid" id="billing-plans-grid"></div>
+
+        <div class="grid-2">
+          <div class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title">Integração de Pagamentos (Asaas / Stripe)</h2>
+            </div>
+            <div class="panel-body">
+              <p style="margin:0 0 8px;color:var(--text-secondary);font-size:13px;">Configure seu gateway para enviar webhooks POST para:</p>
+              <div class="code-block" id="billing-webhook-url"></div>
+              <p style="margin:10px 0 0;color:var(--text-muted);font-size:12px;">
+                Eventos suportados: <code>PAYMENT_CONFIRMED</code>, <code>PAYMENT_RECEIVED</code>, <code>PAYMENT_OVERDUE</code> (Asaas) e <code>invoice.paid</code>, <code>invoice.payment_failed</code>, <code>customer.subscription.deleted</code> (Stripe). Proteja via env vars <code>ASAAS_WEBHOOK_TOKEN</code> / <code>STRIPE_WEBHOOK_SECRET</code>.
+              </p>
+            </div>
+          </div>
+
+          <div class="panel">
+            <div class="panel-header">
+              <h2 class="panel-title">Eventos de Pagamento Recentes</h2>
+            </div>
+            <div class="table-wrap" style="max-height:220px;overflow-y:auto;">
+              <table>
+                <thead><tr><th>Data</th><th>Gateway</th><th>Evento</th><th>Ação</th></tr></thead>
+                <tbody id="billing-events-tbody"><tr><td colspan="4" class="empty-state">Nenhum evento de pagamento registrado.</td></tr></tbody>
+              </table>
             </div>
           </div>
         </div>
