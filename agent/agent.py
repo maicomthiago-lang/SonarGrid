@@ -1264,7 +1264,45 @@ def execute_task(task: Dict[str, Any]) -> Dict[str, Any]:
         return {"status": "failed", "exit_code": -1, "stdout": "", "stderr": str(exc)}
 
 
+def _setup_safe_stdio(state_dir: Path) -> None:
+    """Evita AttributeError com PyInstaller --noconsole (onde sys.stdout/stderr são None)."""
+    log_file = None
+    if sys.stdout is None or sys.stderr is None:
+        log_path = state_dir / "agent.log"
+        try:
+            if log_path.exists() and log_path.stat().st_size > 2 * 1024 * 1024:
+                bak = state_dir / "agent.log.bak"
+                if bak.exists():
+                    bak.unlink()
+                log_path.rename(bak)
+            log_file = open(log_path, "a", encoding="utf-8", buffering=1)
+        except Exception:
+            try:
+                log_file = open(os.devnull, "w", encoding="utf-8")
+            except Exception:
+                log_file = None
+        if sys.stdout is None:
+            sys.stdout = log_file  # type: ignore[assignment]
+        if sys.stderr is None:
+            sys.stderr = log_file  # type: ignore[assignment]
+
+
+def _safe_print(msg: str, is_error: bool = False) -> None:
+    stream = sys.stderr if is_error else sys.stdout
+    if stream is None:
+        return
+    try:
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        stream.write(f"[{ts}] {msg}\n")
+        stream.flush()
+    except Exception:
+        pass
+
+
 def main() -> None:
+    state_dir = get_state_dir()
+    _setup_safe_stdio(state_dir)
+
     parser = argparse.ArgumentParser(description="SonarGrid Agent v2 (Inventário & Descoberta)")
     parser.add_argument("--config", default=None, help="Caminho para config.json")
     parser.add_argument("--server", default=None, help="URL do servidor SonarGrid SaaS")
@@ -1290,21 +1328,23 @@ def main() -> None:
     scan_interval = int(args.scan_interval or cfg.get("scan_interval") or 900)
     allow_remote = bool(args.allow_remote or cfg.get("allow_remote", False))
 
-    state_dir = get_state_dir()
     host_id = get_host_id(state_dir)
     collector = MetricsCollector(inventory_interval=inv_interval)
     last_scan_ts = 0.0
+    first_ok_logged = False
 
-    print(
+    _safe_print(
         f"[SonarGrid Agent v{AGENT_VERSION}] host_id={host_id} server={server_url} "
-        f"group={group_name} mode={'full' if allow_remote else 'inventory'} scan_local={scan_local} psutil={HAS_PSUTIL}",
-        flush=True,
+        f"group={group_name} mode={'full' if allow_remote else 'inventory'} scan_local={scan_local} psutil={HAS_PSUTIL}"
     )
 
     while True:
         try:
             payload = collector.collect(host_id=host_id, group_name=group_name, force_inventory=args.once)
             http_json("POST", f"{server_url}/api/agent/heartbeat", token, body=payload, timeout=30)
+            if not first_ok_logged:
+                _safe_print(f"[SonarGrid] Heartbeat OK enviado para {server_url} (host_id={host_id})")
+                first_ok_logged = True
 
             if scan_local and (args.once or (time.time() - last_scan_ts) >= scan_interval):
                 subnet, devices = scan_local_subnet(scan_subnet)
@@ -1316,7 +1356,7 @@ def main() -> None:
                     timeout=30,
                 )
                 last_scan_ts = time.time()
-                print(f"[SonarGrid] Scan LAN enviado: {subnet} ({len(devices)} dispositivos)", flush=True)
+                _safe_print(f"[SonarGrid] Scan LAN enviado: {subnet} ({len(devices)} dispositivos)")
 
             if allow_remote:
                 res = http_json("GET", f"{server_url}/api/agent/tasks/{host_id}", token)
@@ -1325,9 +1365,9 @@ def main() -> None:
                     outcome = execute_task(task)
                     http_json("POST", f"{server_url}/api/agent/tasks/{tid}/result", token, body=outcome, timeout=30)
         except urllib.error.HTTPError as e:
-            print(f"[SonarGrid] Erro HTTP {e.code}: {e.reason}", file=sys.stderr, flush=True)
+            _safe_print(f"[SonarGrid] Erro HTTP {e.code}: {e.reason}", is_error=True)
         except Exception as e:
-            print(f"[SonarGrid] Falha na comunicação: {e}", file=sys.stderr, flush=True)
+            _safe_print(f"[SonarGrid] Falha na comunicação: {e}", is_error=True)
 
         if args.once:
             break
