@@ -49,7 +49,29 @@ $WxsFile = Join-Path $ScriptDir "SonarGridAgent.wxs"
 $WixObj = Join-Path $BuildDir "SonarGridAgent.wixobj"
 $MsiOut = Join-Path $DistDir "SonarGridAgent.msi"
 
-& $Candle.Source -nologo -arch x64 -dDistDir="$DistDir" -dSourceDir="$ScriptDir" -ext WixUtilExtension -out $WixObj $WxsFile
+$ServerUrlDefault = if ($env:SONARGRID_SERVER_URL) { $env:SONARGRID_SERVER_URL.Trim().TrimEnd('/') } else { "https://seu-servidor.sonargrid.app" }
+$AgentTokenDefault = if ($env:SONARGRID_AGENT_TOKEN) { $env:SONARGRID_AGENT_TOKEN.Trim() } else { "" }
+$GroupNameDefault = if ($env:SONARGRID_WIN_GROUP_NAME) { $env:SONARGRID_WIN_GROUP_NAME.Trim() } else { "Geral" }
+$ScanLocalDefault = if ($env:SONARGRID_SCAN_LOCAL) { $env:SONARGRID_SCAN_LOCAL.Trim().ToLower() } else { "true" }
+
+$CandleArgs = @(
+    "-nologo",
+    "-arch", "x64",
+    "-dDistDir=$DistDir",
+    "-dSourceDir=$ScriptDir",
+    "-dDefaultServerUrl=$ServerUrlDefault",
+    "-dDefaultGroupName=$GroupNameDefault",
+    "-dDefaultScanLocal=$ScanLocalDefault"
+)
+if ($AgentTokenDefault) {
+    $CandleArgs += "-dDefaultAgentToken=$AgentTokenDefault"
+    Write-Host "Pre-configuracao embutida no MSI: server=$ServerUrlDefault, group=$GroupNameDefault, scan_local=$ScanLocalDefault, token=CONFIGURADO" -ForegroundColor Green
+} else {
+    Write-Host "AVISO: SONARGRID_AGENT_TOKEN nao definido; o MSI sera gerado sem token embutido." -ForegroundColor Yellow
+}
+$CandleArgs += @("-ext", "WixUtilExtension", "-out", $WixObj, $WxsFile)
+
+& $Candle.Source @CandleArgs
 if ($LASTEXITCODE -ne 0) { throw "candle.exe falhou com codigo $LASTEXITCODE" }
 
 & $Light.Source -nologo -ext WixUIExtension -ext WixUtilExtension -out $MsiOut $WixObj

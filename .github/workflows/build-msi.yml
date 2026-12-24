@@ -37,6 +37,11 @@ jobs:
 
       - name: Build sonargrid-agent.exe and SonarGridAgent.msi
         shell: pwsh
+        env:
+          SONARGRID_SERVER_URL: ${{ secrets.SONARGRID_SERVER_URL }}
+          SONARGRID_AGENT_TOKEN: ${{ secrets.SONARGRID_AGENT_TOKEN }}
+          SONARGRID_WIN_GROUP_NAME: "Geral"
+          SONARGRID_SCAN_LOCAL: "true"
         run: |
           .\installer\windows\build_msi.ps1
 
