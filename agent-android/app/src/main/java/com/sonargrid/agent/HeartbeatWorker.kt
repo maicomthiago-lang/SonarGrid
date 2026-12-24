@@ -83,7 +83,7 @@ class HeartbeatWorker(
                         }
                     } catch (_: Exception) {
                     }
-                    val msg = "Enviado com sucesso às $now (HTTP $code)$updateNote"
+                    val msg = "Enviado com sucesso às $now$updateNote"
                     config.lastStatus = msg
                     Pair(true, msg)
                 } else {
