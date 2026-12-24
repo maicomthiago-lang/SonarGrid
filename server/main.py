@@ -3,10 +3,12 @@ SonarGrid - Servidor Central de Monitoramento e Automação de Rede Local.
 Inspirado no Zabbix, com foco em laboratórios/redes locais de alunos.
 """
 
+import json
 import os
 import shutil
 import subprocess
 import threading
+import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -253,6 +255,162 @@ class RemoteInstallPayload(BaseModel):
 
 
 # -----------------------------
+# Atualização automática de agentes (OTA via GitHub Releases)
+# -----------------------------
+
+_GITHUB_REPO = os.environ.get("SONARGRID_GITHUB_REPO", "maicomthiago-lang/SonarGrid").strip()
+_RELEASE_CACHE: Dict[str, Any] = {"ts": 0.0, "data": None}
+_RELEASE_CACHE_TTL = 300.0
+
+
+def _parse_semver(ver: str) -> tuple:
+    import re as _re
+    cleaned = str(ver or "").strip().lstrip("vV").split("-", 1)[0]
+    nums = [int(p) for p in _re.findall(r"\d+", cleaned)[:4]]
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums[:3])
+
+
+def _fetch_latest_release(force: bool = False) -> Dict[str, Any]:
+    now = time.time()
+    if not force and _RELEASE_CACHE["data"] and (now - _RELEASE_CACHE["ts"]) < _RELEASE_CACHE_TTL:
+        return _RELEASE_CACHE["data"]
+
+    fallback: Dict[str, Any] = {
+        "tag": "",
+        "version": "",
+        "release_url": f"https://github.com/{_GITHUB_REPO}/releases/latest",
+        "published_at": "",
+        "msi_url": f"https://github.com/{_GITHUB_REPO}/releases/latest/download/SonarGridAgent.msi",
+        "msi_sha256": "",
+        "apk_url": f"https://github.com/{_GITHUB_REPO}/releases/latest/download/SonarGridAgent.apk",
+        "apk_sha256": "",
+    }
+    try:
+        import urllib.request as _urlreq
+        req = _urlreq.Request(
+            f"https://api.github.com/repos/{_GITHUB_REPO}/releases/latest",
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "SonarGrid-Server"},
+        )
+        with _urlreq.urlopen(req, timeout=6) as resp:
+            rel = json.loads(resp.read().decode("utf-8"))
+        tag = str(rel.get("tag_name") or "").strip()
+        version = tag.lstrip("vV").strip()
+        msi_url = fallback["msi_url"]
+        apk_url = fallback["apk_url"]
+        msi_sha = ""
+        apk_sha = ""
+        for asset in (rel.get("assets") or []):
+            name = str(asset.get("name") or "").lower()
+            dl = str(asset.get("browser_download_url") or "").strip()
+            digest = str(asset.get("digest") or "").strip()
+            sha = digest.split("sha256:", 1)[1].strip() if digest.startswith("sha256:") else ""
+            if name == "sonargridagent.msi" and dl:
+                msi_url = dl
+                msi_sha = sha
+            elif name == "sonargridagent.apk" and dl:
+                apk_url = dl
+                apk_sha = sha
+        data = {
+            "tag": tag,
+            "version": version,
+            "release_url": str(rel.get("html_url") or fallback["release_url"]),
+            "published_at": str(rel.get("published_at") or ""),
+            "msi_url": msi_url,
+            "msi_sha256": msi_sha,
+            "apk_url": apk_url,
+            "apk_sha256": apk_sha,
+        }
+        _RELEASE_CACHE["ts"] = now
+        _RELEASE_CACHE["data"] = data
+        return data
+    except Exception:
+        return _RELEASE_CACHE["data"] or fallback
+
+
+def _get_ota_settings() -> Dict[str, Any]:
+    enabled_raw = db.get_setting("auto_update_enabled", "true") or "true"
+    auto_enabled = enabled_raw.strip().lower() in ("1", "true", "yes", "sim")
+    req_raw = db.get_setting("update_requested_at", "0") or "0"
+    try:
+        global_req_ts = float(req_raw)
+    except Exception:
+        global_req_ts = 0.0
+    return {
+        "auto_update_enabled": auto_enabled,
+        "update_requested_at": global_req_ts,
+    }
+
+
+def _build_update_info(host_id: str, current_version: str) -> Dict[str, Any]:
+    ota = _get_ota_settings()
+    rel = _fetch_latest_release()
+    latest_ver = rel.get("version") or ""
+    available = bool(latest_ver) and (_parse_semver(latest_ver) > _parse_semver(current_version))
+    host_req_raw = db.get_setting(f"update_target_{host_id}", "0") or "0"
+    try:
+        host_req_ts = float(host_req_raw)
+    except Exception:
+        host_req_ts = 0.0
+    now = time.time()
+    # Considera "forçado" se solicitado nos últimos 60 minutos (global ou por host)
+    force = (
+        (ota["update_requested_at"] > 0 and (now - ota["update_requested_at"]) < 3600)
+        or (host_req_ts > 0 and (now - host_req_ts) < 3600)
+    )
+    return {
+        "available": available,
+        "auto_update": bool(ota["auto_update_enabled"]),
+        "force": force,
+        "current_version": current_version,
+        "latest_version": latest_ver,
+        "tag": rel.get("tag") or "",
+        "msi_url": rel.get("msi_url") or "",
+        "msi_sha256": rel.get("msi_sha256") or "",
+        "apk_url": rel.get("apk_url") or "",
+        "apk_sha256": rel.get("apk_sha256") or "",
+        "release_url": rel.get("release_url") or "",
+    }
+
+
+class UpdateSettingsPayload(BaseModel):
+    auto_update_enabled: bool
+
+
+class TriggerUpdatePayload(BaseModel):
+    host_id: Optional[str] = None
+
+
+@app.get("/api/agent/latest")
+def api_agent_latest(refresh: bool = False):
+    rel = _fetch_latest_release(force=refresh)
+    ota = _get_ota_settings()
+    return {**rel, **ota}
+
+
+@app.get("/api/agent/update-settings")
+def api_get_update_settings():
+    return {**_get_ota_settings(), "latest": _fetch_latest_release()}
+
+
+@app.post("/api/agent/update-settings")
+def api_set_update_settings(payload: UpdateSettingsPayload):
+    db.set_setting("auto_update_enabled", "true" if payload.auto_update_enabled else "false")
+    return {**_get_ota_settings(), "latest": _fetch_latest_release()}
+
+
+@app.post("/api/agent/trigger-update")
+def api_trigger_agent_update(payload: TriggerUpdatePayload = TriggerUpdatePayload()):
+    now = time.time()
+    if payload.host_id:
+        db.set_setting(f"update_target_{payload.host_id.strip()}", str(now))
+        return {"ok": True, "scope": "host", "host_id": payload.host_id.strip(), "requested_at": now}
+    db.set_setting("update_requested_at", str(now))
+    return {"ok": True, "scope": "all", "requested_at": now}
+
+
+# -----------------------------
 # Rotas do Agente (máquinas dos clientes/alunos)
 # -----------------------------
 
@@ -277,7 +435,8 @@ def agent_heartbeat(payload: HeartbeatPayload, request: Request):
             status_code=500,
             detail=f"Erro ao gravar heartbeat ({type(exc).__name__}): {str(exc)[:240]}",
         )
-    return {"ok": True, "mode": "full" if ENABLE_REMOTE_TASKS else "inventory", **res}
+    update_info = _build_update_info(data["host_id"], str(data.get("agent_version") or ""))
+    return {"ok": True, "mode": "full" if ENABLE_REMOTE_TASKS else "inventory", "update": update_info, **res}
 
 
 @app.post("/api/agent/discovery", dependencies=[Depends(verify_agent_token)])

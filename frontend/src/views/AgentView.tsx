@@ -1,7 +1,18 @@
-import { useState } from "react";
-import { Copy, Download, RefreshCw } from "lucide-react";
+import { useEffect, useState } from "react";
+import { ArrowUpCircle, Copy, Download, RefreshCw, Sparkles } from "lucide-react";
 import { api } from "../api";
 import type { SettingsData } from "../types";
+
+type OtaLatest = {
+  tag?: string;
+  version?: string;
+  release_url?: string;
+  published_at?: string;
+  msi_url?: string;
+  apk_url?: string;
+  msi_sha256?: string;
+  auto_update_enabled?: boolean;
+};
 
 export function AgentView({
   settings,
@@ -15,6 +26,9 @@ export function AgentView({
   const [serverUrl, setServerUrl] = useState(settings?.server_url || window.location.origin);
   const [group, setGroup] = useState("Geral");
   const [scanLocal, setScanLocal] = useState(false);
+  const [ota, setOta] = useState<OtaLatest | null>(null);
+  const [otaLoading, setOtaLoading] = useState(false);
+  const [triggering, setTriggering] = useState(false);
 
   const cleanUrl = (serverUrl || settings?.server_url || window.location.origin).replace(/\/+$/, "");
   const token = settings?.agent_token || "";
@@ -22,6 +36,48 @@ export function AgentView({
   const msiCmd = `msiexec /i SonarGridAgent.msi /qn SERVER_URL="${cleanUrl}" AGENT_TOKEN="${token}" GROUP_NAME="${group}" SCAN_LOCAL="${scanLocal ? "true" : "false"}"`;
   const psCmd = `irm "${cleanUrl}/download/install_windows.ps1" -OutFile "$env:TEMP\\install_sg.ps1"; powershell -ExecutionPolicy Bypass -File "$env:TEMP\\install_sg.ps1" -ServerUrl "${cleanUrl}" -Token "${token}" -Group "${group}"${scanLocal ? " -ScanLocal" : ""}`;
   const linuxCmd = `curl -fsSL "${cleanUrl}/download/install_linux.sh" | sudo bash -s -- --server "${cleanUrl}" --token "${token}" --group "${group}"${scanLocal ? " --scan-local" : ""}`;
+
+  const loadOta = async (refresh = false) => {
+    setOtaLoading(true);
+    try {
+      const data = await api<OtaLatest>(`/api/agent/latest${refresh ? "?refresh=true" : ""}`);
+      setOta(data);
+    } catch {
+      // silencioso se offline
+    } finally {
+      setOtaLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    loadOta(false);
+  }, []);
+
+  const toggleAutoUpdate = async (enabled: boolean) => {
+    try {
+      await api("/api/agent/update-settings", {
+        method: "POST",
+        body: JSON.stringify({ auto_update_enabled: enabled }),
+      });
+      setOta((prev) => ({ ...(prev || {}), auto_update_enabled: enabled }));
+      onToast(enabled ? "Atualização automática ativada!" : "Atualização automática desativada.");
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Erro ao salvar configuração OTA.");
+    }
+  };
+
+  const triggerUpdateAll = async () => {
+    if (!window.confirm("Sinalizar todos os agentes desatualizados para baixar e instalar a última versão agora?")) return;
+    setTriggering(true);
+    try {
+      await api("/api/agent/trigger-update", { method: "POST", body: JSON.stringify({}) });
+      onToast("Atualização enviada! Os agentes Windows atualizam no próximo heartbeat.");
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Erro ao disparar atualização.");
+    } finally {
+      setTriggering(false);
+    }
+  };
 
   const copy = async (text: string) => {
     try {
@@ -43,6 +99,56 @@ export function AgentView({
 
   return (
     <div className="space-y-4">
+      <div className="sg-panel">
+        <div className="sg-panel-header flex-wrap gap-2">
+          <div className="flex items-center gap-2">
+            <Sparkles size={16} className="text-emerald-400" />
+            <h2 className="text-sm font-semibold text-white">Atualização Automática dos Agentes (OTA)</h2>
+            {ota?.tag && (
+              <a
+                href={ota.release_url || "#"}
+                target="_blank"
+                rel="noreferrer"
+                className="sg-badge bg-emerald-500/15 text-emerald-300 hover:underline"
+              >
+                Última release: {ota.tag}
+              </a>
+            )}
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className="sg-btn sg-btn-sm" onClick={() => loadOta(true)} disabled={otaLoading}>
+              <RefreshCw size={13} /> {otaLoading ? "Verificando..." : "Verificar release"}
+            </button>
+            <button
+              type="button"
+              className="sg-btn-primary sg-btn-sm"
+              onClick={triggerUpdateAll}
+              disabled={triggering}
+            >
+              <ArrowUpCircle size={14} /> {triggering ? "Enviando..." : "Atualizar todos os agentes"}
+            </button>
+          </div>
+        </div>
+        <div className="space-y-2 p-4 text-xs text-slate-300">
+          <label className="inline-flex cursor-pointer items-center gap-2">
+            <input
+              type="checkbox"
+              checked={ota?.auto_update_enabled !== false}
+              onChange={(e) => toggleAutoUpdate(e.target.checked)}
+              className="accent-emerald-500"
+            />
+            <span>
+              Atualizar automaticamente todos os agentes Windows sempre que uma nova versão for publicada (validação{" "}
+              <code className="text-emerald-300">SHA-256</code>)
+            </span>
+          </label>
+          <p className="text-[11px] text-slate-400">
+            No Windows, o agente baixa o novo <code>.msi</code> e instala silenciosamente como <code>SYSTEM</code>. No
+            Android, o app exibe uma notificação para baixar e instalar a nova versão.
+          </p>
+        </div>
+      </div>
+
       <div className="sg-panel">
         <div className="sg-panel-header flex-wrap gap-2">
           <h2 className="text-sm font-semibold text-white">Configuração do Instalador</h2>

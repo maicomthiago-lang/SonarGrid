@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-AGENT_VERSION = "2.2.1"
+AGENT_VERSION = "3.2.0"
 
 try:
     import psutil  # type: ignore
@@ -1345,8 +1345,15 @@ def main() -> None:
 
     while True:
         try:
-            payload = collector.collect(host_id=host_id, group_name=group_name, force_inventory=args.once)
-            http_json("POST", f"{server_url}/api/agent/heartbeat", token, body=payload, timeout=30)
+            _run_heartbeat_cycle(
+                collector=collector,
+                host_id=host_id,
+                group_name=group_name,
+                server_url=server_url,
+                token=token,
+                state_dir=state_dir,
+                force_inventory=args.once,
+            )
             if not first_ok_logged:
                 _safe_print(f"[SonarGrid] Heartbeat OK enviado para {server_url} (host_id={host_id})")
                 first_ok_logged = True
@@ -1377,6 +1384,108 @@ def main() -> None:
         if args.once:
             break
         time.sleep(max(5, interval))
+
+
+_UPDATE_ATTEMPTS: Dict[str, float] = {}
+_UPDATE_COOLDOWN_SECONDS = 600.0
+
+
+def _parse_semver_tuple(ver: str) -> tuple:
+    import re as _re
+    cleaned = str(ver or "").strip().lstrip("vV").split("-", 1)[0]
+    nums = [int(p) for p in _re.findall(r"\d+", cleaned)[:4]]
+    while len(nums) < 3:
+        nums.append(0)
+    return tuple(nums[:3])
+
+
+def _download_and_verify_msi(url: str, dest: Path, expected_sha256: str = "") -> bool:
+    import hashlib
+    req = urllib.request.Request(url, headers={"User-Agent": f"SonarGridAgent/{AGENT_VERSION}"})
+    sha = hashlib.sha256()
+    tmp = dest.with_suffix(".msi.part")
+    with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as fh:
+        while True:
+            chunk = resp.read(65536)
+            if not chunk:
+                break
+            fh.write(chunk)
+            sha.update(chunk)
+    actual = sha.hexdigest().lower()
+    expected = (expected_sha256 or "").strip().lower()
+    if expected and actual != expected:
+        _safe_print(f"[OTA] Falha SHA-256! esperado={expected[:12]}... obtido={actual[:12]}...", is_error=True)
+        try:
+            tmp.unlink()
+        except Exception:
+            pass
+        return False
+    if dest.exists():
+        try:
+            dest.unlink()
+        except Exception:
+            pass
+    tmp.rename(dest)
+    return True
+
+
+def _maybe_apply_windows_update(update_info: Any, state_dir: Path) -> None:
+    if platform.system().lower() != "windows":
+        return
+    if not isinstance(update_info, dict):
+        return
+    if not update_info.get("available"):
+        return
+    if not (update_info.get("auto_update") or update_info.get("force")):
+        return
+
+    latest_ver = str(update_info.get("latest_version") or "").strip()
+    msi_url = str(update_info.get("msi_url") or "").strip()
+    if not latest_ver or not msi_url:
+        return
+    if _parse_semver_tuple(latest_ver) <= _parse_semver_tuple(AGENT_VERSION):
+        return
+
+    now = time.time()
+    last_try = _UPDATE_ATTEMPTS.get(latest_ver, 0.0)
+    if (now - last_try) < _UPDATE_COOLDOWN_SECONDS:
+        return
+    _UPDATE_ATTEMPTS[latest_ver] = now
+
+    try:
+        msi_path = state_dir / f"SonarGridAgent-{latest_ver}.msi"
+        _safe_print(f"[OTA] Nova versão detectada ({AGENT_VERSION} -> {latest_ver}). Baixando {msi_url}...")
+        ok = _download_and_verify_msi(msi_url, msi_path, str(update_info.get("msi_sha256") or ""))
+        if not ok:
+            return
+        log_path = state_dir / "update.log"
+        cmd = f'timeout /t 2 /nobreak >nul & msiexec /i "{msi_path}" /qn /norestart /l*v "{log_path}"'
+        creation_flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        subprocess.Popen(["cmd.exe", "/c", cmd], creationflags=creation_flags, close_fds=True)
+        _safe_print(f"[OTA] Instalador {latest_ver} disparado silenciosamente em segundo plano.")
+    except Exception as exc:
+        _safe_print(f"[OTA] Falha ao atualizar para {latest_ver}: {exc}", is_error=True)
+
+
+    # End helpers
+
+_ORIG_MAIN_SENTINEL = True
+
+
+def _run_heartbeat_cycle(
+    collector: MetricsCollector,
+    host_id: str,
+    group_name: str,
+    server_url: str,
+    token: str,
+    state_dir: Path,
+    force_inventory: bool,
+) -> Dict[str, Any]:
+    payload = collector.collect(host_id=host_id, group_name=group_name, force_inventory=force_inventory)
+    resp = http_json("POST", f"{server_url}/api/agent/heartbeat", token, body=payload, timeout=30)
+    if isinstance(resp, dict) and resp.get("update"):
+        _maybe_apply_windows_update(resp.get("update"), state_dir)
+    return resp if isinstance(resp, dict) else {}
 
 
 if __name__ == "__main__":

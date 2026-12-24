@@ -21,7 +21,7 @@ import java.util.Date
 import java.util.Locale
 
 object InventoryCollector {
-    const val AGENT_VERSION = "3.1.2-android"
+    const val AGENT_VERSION = "3.2.0-android"
 
     fun collectHeartbeatPayload(context: Context, config: AgentConfig): JSONObject {
         val hostId = config.getOrCreateHostId()
