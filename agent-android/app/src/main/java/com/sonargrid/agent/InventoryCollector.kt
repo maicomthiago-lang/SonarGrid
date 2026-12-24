@@ -13,6 +13,7 @@ import android.os.StatFs
 import android.os.SystemClock
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.Inet4Address
 import java.net.NetworkInterface
 import java.text.SimpleDateFormat
@@ -20,7 +21,7 @@ import java.util.Date
 import java.util.Locale
 
 object InventoryCollector {
-    const val AGENT_VERSION = "3.1.0-android"
+    const val AGENT_VERSION = "3.1.2-android"
 
     fun collectHeartbeatPayload(context: Context, config: AgentConfig): JSONObject {
         val hostId = config.getOrCreateHostId()
@@ -134,6 +135,8 @@ object InventoryCollector {
             }
         )
 
+        val cpuCores = Runtime.getRuntime().availableProcessors()
+        val cpuMetrics = readCpuMetrics(cpuCores)
         val arch = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
         val hostname = "${Build.MANUFACTURER}-${Build.MODEL}".replace(" ", "-")
 
@@ -153,6 +156,8 @@ object InventoryCollector {
                 }
             )
             put("cpu_physical_count", 1)
+            if (cpuMetrics.freqMhz != null) put("cpu_mhz", round1(cpuMetrics.freqMhz))
+            if (cpuMetrics.tempC != null) put("cpu_temp_c", round1(cpuMetrics.tempC))
             put("disks", disksArr)
             put("interfaces", interfacesArr)
             put("installed_software", softwareArr)
@@ -169,8 +174,8 @@ object InventoryCollector {
             put("os_version", "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
             put("arch", arch)
             put("cpu_model", Build.HARDWARE ?: Build.BOARD)
-            put("cpu_cores", Runtime.getRuntime().availableProcessors())
-            put("cpu_pct", 0.0)
+            put("cpu_cores", cpuCores)
+            put("cpu_pct", round1(cpuMetrics.pct))
             put("ram_total_mb", round1(ramTotalMb))
             put("ram_used_mb", round1(ramUsedMb))
             put("ram_pct", round1(ramPct))
@@ -191,8 +196,148 @@ object InventoryCollector {
                     put("security_patch", Build.VERSION.SECURITY_PATCH)
                     put("brand", Build.BRAND)
                     put("sdk_int", Build.VERSION.SDK_INT)
+                    put("cpu_source", cpuMetrics.source)
+                    if (cpuMetrics.freqMhz != null) put("cpu_mhz", round1(cpuMetrics.freqMhz))
+                    if (cpuMetrics.tempC != null) put("cpu_temp_c", round1(cpuMetrics.tempC))
                 }
             )
+        }
+    }
+
+    private data class CpuMetrics(
+        val pct: Double,
+        val source: String,
+        val freqMhz: Double? = null,
+        val tempC: Double? = null,
+    )
+
+    private fun readCpuMetrics(cpuCores: Int): CpuMetrics {
+        val avgFreq = readCpuAvgFreqMhz()
+        val tempC = readCpuTempC()
+
+        // 1) /proc/stat delta (funciona em dispositivos/ROMs que permitem leitura)
+        readProcStatCpuPct()?.let { pct ->
+            return CpuMetrics(pct = pct, source = "proc_stat", freqMhz = avgFreq, tempC = tempC)
+        }
+
+        // 2) /proc/loadavg normalizado pelo número de núcleos
+        readLoadAvgCpuPct(cpuCores)?.let { pct ->
+            return CpuMetrics(pct = pct, source = "loadavg", freqMhz = avgFreq, tempC = tempC)
+        }
+
+        // 3) Razão de frequência atual/máxima via sysfs cpufreq (funciona sem root no Android 8–16)
+        readCpuFreqRatioPct(cpuCores)?.let { pct ->
+            return CpuMetrics(pct = pct, source = "cpufreq", freqMhz = avgFreq, tempC = tempC)
+        }
+
+        return CpuMetrics(pct = 0.0, source = "unavailable", freqMhz = avgFreq, tempC = tempC)
+    }
+
+    private fun readProcStatSnapshot(): Pair<Long, Long>? {
+        return try {
+            val line = File("/proc/stat").bufferedReader().use { it.readLine() } ?: return null
+            if (!line.startsWith("cpu ")) return null
+            val parts = line.trim().split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
+            if (parts.size < 4) return null
+            val idle = parts[3] + (parts.getOrNull(4) ?: 0L)
+            val total = parts.sum()
+            Pair(total, idle)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun readProcStatCpuPct(): Double? {
+        val first = readProcStatSnapshot() ?: return null
+        try {
+            Thread.sleep(300)
+        } catch (_: InterruptedException) {
+            return null
+        }
+        val second = readProcStatSnapshot() ?: return null
+        val totalDiff = second.first - first.first
+        val idleDiff = second.second - first.second
+        if (totalDiff <= 0L) return null
+        val usage = ((totalDiff - idleDiff).toDouble() / totalDiff.toDouble()) * 100.0
+        return usage.coerceIn(0.0, 100.0)
+    }
+
+    private fun readLoadAvgCpuPct(cpuCores: Int): Double? {
+        return try {
+            val text = File("/proc/loadavg").readText().trim()
+            val load1 = text.split(Regex("\\s+")).firstOrNull()?.toDoubleOrNull() ?: return null
+            val cores = cpuCores.coerceAtLeast(1).toDouble()
+            ((load1 / cores) * 100.0).coerceIn(0.0, 100.0)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun readLongFile(path: String): Long? {
+        return try {
+            File(path).readText().trim().toLongOrNull()
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun readCpuFreqRatioPct(cpuCores: Int): Double? {
+        var totalRatio = 0.0
+        var count = 0
+        for (i in 0 until cpuCores.coerceAtLeast(1)) {
+            val base = "/sys/devices/system/cpu/cpu$i/cpufreq"
+            val cur = readLongFile("$base/scaling_cur_freq") ?: continue
+            val max = readLongFile("$base/cpuinfo_max_freq")
+                ?: readLongFile("$base/scaling_max_freq")
+                ?: continue
+            if (max <= 0L || cur < 0L) continue
+            val min = readLongFile("$base/cpuinfo_min_freq")
+                ?: readLongFile("$base/scaling_min_freq")
+                ?: 0L
+            val ratio = if (max > min) {
+                ((cur - min).toDouble() / (max - min).toDouble()) * 100.0
+            } else {
+                (cur.toDouble() / max.toDouble()) * 100.0
+            }
+            totalRatio += ratio.coerceIn(0.0, 100.0)
+            count++
+        }
+        return if (count > 0) (totalRatio / count).coerceIn(0.0, 100.0) else null
+    }
+
+    private fun readCpuAvgFreqMhz(): Double? {
+        var sumKhz = 0.0
+        var count = 0
+        val cores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1)
+        for (i in 0 until cores) {
+            val cur = readLongFile("/sys/devices/system/cpu/cpu$i/cpufreq/scaling_cur_freq") ?: continue
+            if (cur > 0L) {
+                sumKhz += cur.toDouble()
+                count++
+            }
+        }
+        return if (count > 0) (sumKhz / count) / 1000.0 else null
+    }
+
+    private fun readCpuTempC(): Double? {
+        return try {
+            val thermalDir = File("/sys/class/thermal")
+            val zones = thermalDir.listFiles { f -> f.name.startsWith("thermal_zone") } ?: return null
+            for (zone in zones) {
+                val type = try {
+                    File(zone, "type").readText().trim().lowercase(Locale.ROOT)
+                } catch (_: Exception) {
+                    continue
+                }
+                if (type.contains("cpu") || type.contains("soc") || type.contains("ap")) {
+                    val raw = readLongFile(File(zone, "temp").absolutePath) ?: continue
+                    val tempC = if (raw > 1000L) raw / 1000.0 else raw.toDouble()
+                    if (tempC in 5.0..125.0) return tempC
+                }
+            }
+            null
+        } catch (_: Exception) {
+            null
         }
     }
 
