@@ -54,7 +54,7 @@ def _normalize_pg_url(url: str) -> str:
     return urlunparse(parsed._replace(query=urlencode(params)))
 
 
-def _translate_sql_to_pg(sql: str) -> str:
+def _translate_sql_to_pg(sql: str, escape_percent: bool = True) -> str:
     """Converte placeholders '?' para '%s' fora de strings e 'INSERT OR IGNORE' para ON CONFLICT DO NOTHING."""
     s = sql.strip()
     append_do_nothing = False
@@ -78,7 +78,7 @@ def _translate_sql_to_pg(sql: str) -> str:
             in_single = not in_single
         elif ch == "?" and not in_single:
             out.append("%s")
-        elif ch == "%" and not in_single:
+        elif ch == "%" and escape_percent:
             out.append("%%")
         else:
             out.append(ch)
@@ -118,16 +118,17 @@ class _PGConn:
 
     def execute(self, sql: str, params: Any = None) -> _PGCursor:
         cur = self._conn.cursor(cursor_factory=self._dict_cursor_cls)
-        translated = _translate_sql_to_pg(sql)
         if params is not None:
+            translated = _translate_sql_to_pg(sql, escape_percent=True)
             cur.execute(translated, tuple(params))
         else:
+            translated = _translate_sql_to_pg(sql, escape_percent=False)
             cur.execute(translated)
         return _PGCursor(cur)
 
     def executemany(self, sql: str, seq_of_params: Any) -> _PGCursor:
         cur = self._conn.cursor(cursor_factory=self._dict_cursor_cls)
-        translated = _translate_sql_to_pg(sql)
+        translated = _translate_sql_to_pg(sql, escape_percent=True)
         cur.executemany(translated, seq_of_params)
         return _PGCursor(cur)
 
