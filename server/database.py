@@ -1,17 +1,21 @@
 """
-Camada de persistência SQLite para o SonarGrid.
+Camada de persistência do SonarGrid com suporte a PostgreSQL (produção/Vercel)
+e fallback automático para SQLite (desenvolvimento local).
 Armazena hosts monitorados, histórico de métricas, tarefas remotas,
-resultados de descoberta de rede e configurações (incluindo token do agente).
+resultados de descoberta de rede, assinaturas SaaS e configurações.
 """
 
 import json
 import os
+import re
 import secrets
 import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
 
 def _default_db_path() -> Path:
     env_path = os.environ.get("SONARGRID_DB_PATH")
@@ -22,24 +26,182 @@ def _default_db_path() -> Path:
     return Path(__file__).parent / "sonargrid.db"
 
 
+def _get_database_url() -> str:
+    for key in (
+        "SONARGRID_DATABASE_URL",
+        "DATABASE_URL",
+        "POSTGRES_URL",
+        "POSTGRES_URL_NON_POOLING",
+        "POSTGRES_PRISMA_URL",
+    ):
+        val = (os.environ.get(key) or "").strip()
+        if val.startswith(("postgres://", "postgresql://")):
+            return val
+    return ""
+
+
+def _normalize_pg_url(url: str) -> str:
+    if url.startswith("postgres://"):
+        url = "postgresql://" + url[len("postgres://"):]
+    parsed = urlparse(url)
+    # Remove query params de ORM (ex.: Prisma) que o psycopg2 rejeita
+    ignored_params = {"pgbouncer", "connection_limit", "schema", "pool_timeout"}
+    params = [(k, v) for k, v in parse_qsl(parsed.query) if k.lower() not in ignored_params]
+    has_ssl = any(k.lower() == "sslmode" for k, _ in params)
+    host = (parsed.hostname or "").lower()
+    if not has_ssl and host not in ("localhost", "127.0.0.1", ""):
+        params.append(("sslmode", "require"))
+    return urlunparse(parsed._replace(query=urlencode(params)))
+
+
+def _translate_sql_to_pg(sql: str) -> str:
+    """Converte placeholders '?' para '%s' fora de strings e 'INSERT OR IGNORE' para ON CONFLICT DO NOTHING."""
+    s = sql.strip()
+    append_do_nothing = False
+    if re.match(r"^INSERT\s+OR\s+IGNORE\s+INTO\b", s, flags=re.IGNORECASE):
+        s = re.sub(r"^INSERT\s+OR\s+IGNORE\s+INTO\b", "INSERT INTO", s, count=1, flags=re.IGNORECASE)
+        if "ON CONFLICT" not in s.upper():
+            append_do_nothing = True
+
+    out: List[str] = []
+    in_single = False
+    i = 0
+    n = len(s)
+    while i < n:
+        ch = s[i]
+        if ch == "'":
+            out.append(ch)
+            if in_single and i + 1 < n and s[i + 1] == "'":
+                out.append("'")
+                i += 2
+                continue
+            in_single = not in_single
+        elif ch == "?" and not in_single:
+            out.append("%s")
+        elif ch == "%" and not in_single:
+            out.append("%%")
+        else:
+            out.append(ch)
+        i += 1
+    result = "".join(out)
+    if append_do_nothing:
+        if result.endswith(";"):
+            result = result[:-1] + " ON CONFLICT DO NOTHING;"
+        else:
+            result += " ON CONFLICT DO NOTHING"
+    return result
+
+
+class _PGCursor:
+    def __init__(self, cur: Any):
+        self._cur = cur
+
+    def fetchone(self) -> Any:
+        return self._cur.fetchone()
+
+    def fetchall(self) -> List[Any]:
+        return self._cur.fetchall()
+
+    @property
+    def rowcount(self) -> int:
+        return self._cur.rowcount
+
+    @property
+    def lastrowid(self) -> Any:
+        return getattr(self._cur, "lastrowid", None)
+
+
+class _PGConn:
+    def __init__(self, raw_conn: Any, dict_cursor_cls: Any):
+        self._conn = raw_conn
+        self._dict_cursor_cls = dict_cursor_cls
+
+    def execute(self, sql: str, params: Any = None) -> _PGCursor:
+        cur = self._conn.cursor(cursor_factory=self._dict_cursor_cls)
+        translated = _translate_sql_to_pg(sql)
+        if params is not None:
+            cur.execute(translated, tuple(params))
+        else:
+            cur.execute(translated)
+        return _PGCursor(cur)
+
+    def executemany(self, sql: str, seq_of_params: Any) -> _PGCursor:
+        cur = self._conn.cursor(cursor_factory=self._dict_cursor_cls)
+        translated = _translate_sql_to_pg(sql)
+        cur.executemany(translated, seq_of_params)
+        return _PGCursor(cur)
+
+    def executescript(self, script: str) -> None:
+        cur = self._conn.cursor()
+        for raw_stmt in script.split(";"):
+            stmt = raw_stmt.strip()
+            # Ignora comentários puros e linhas vazias
+            non_comment = "\n".join(
+                line for line in stmt.splitlines() if not line.strip().startswith("--")
+            ).strip()
+            if not non_comment:
+                continue
+            cur.execute(non_comment)
+        cur.close()
+
+    def commit(self) -> None:
+        self._conn.commit()
+
+    def rollback(self) -> None:
+        self._conn.rollback()
+
+    def close(self) -> None:
+        self._conn.close()
+
+
+DATABASE_URL = _get_database_url()
+USE_POSTGRES = bool(DATABASE_URL)
+DB_BACKEND = "postgres" if USE_POSTGRES else "sqlite"
+
 DB_PATH = _default_db_path()
 HOST_OFFLINE_THRESHOLD_SECONDS = int(os.environ.get("SONARGRID_OFFLINE_SECONDS", "90"))
 
 
+def _adapt_ddl(ddl: str) -> str:
+    if not USE_POSTGRES:
+        return ddl
+    lines = [
+        line for line in ddl.splitlines()
+        if not line.strip().upper().startswith("PRAGMA ")
+    ]
+    pg_ddl = "\n".join(lines)
+    pg_ddl = pg_ddl.replace("INTEGER PRIMARY KEY AUTOINCREMENT", "SERIAL PRIMARY KEY")
+    pg_ddl = re.sub(r"\bREAL\b", "DOUBLE PRECISION", pg_ddl)
+    return pg_ddl
+
+
+def _get_table_columns(conn: Any, table_name: str) -> set:
+    if USE_POSTGRES:
+        rows = conn.execute(
+            "SELECT column_name FROM information_schema.columns WHERE table_name = ? AND table_schema = 'public'",
+            (table_name,),
+        ).fetchall()
+        return {r["column_name"] for r in rows}
+    rows = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+    return {r["name"] for r in rows}
+
+
 def init_db() -> None:
     """Cria as tabelas necessárias caso ainda não existam."""
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if not USE_POSTGRES:
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     with get_conn() as conn:
         conn.executescript(
-            """
-            PRAGMA journal_mode=WAL;
-            PRAGMA foreign_keys=ON;
+            _adapt_ddl(
+                """
+                PRAGMA journal_mode=WAL;
+                PRAGMA foreign_keys=ON;
 
-            CREATE TABLE IF NOT EXISTS settings (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL,
-                updated_at REAL NOT NULL
-            );
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at REAL NOT NULL
+                );
 
             CREATE TABLE IF NOT EXISTS hosts (
                 id TEXT PRIMARY KEY,
@@ -237,12 +399,11 @@ def init_db() -> None:
                 created_at REAL NOT NULL
             );
             """
+            )
         )
 
         # Migrações leves para bancos existentes
-        existing_host_cols = {
-            r["name"] for r in conn.execute("PRAGMA table_info(hosts)").fetchall()
-        }
+        existing_host_cols = _get_table_columns(conn, "hosts")
         host_migrations = [
             ("manufacturer", "TEXT DEFAULT ''"),
             ("model", "TEXT DEFAULT ''"),
@@ -282,11 +443,11 @@ def init_db() -> None:
         ]
         for col_name, col_def in host_migrations:
             if col_name not in existing_host_cols:
-                conn.execute(f"ALTER TABLE hosts ADD COLUMN {col_name} {col_def}")
+                pg_def = re.sub(r"\bREAL\b", "DOUBLE PRECISION", col_def) if USE_POSTGRES else col_def
+                add_clause = "ADD COLUMN IF NOT EXISTS" if USE_POSTGRES else "ADD COLUMN"
+                conn.execute(f"ALTER TABLE hosts {add_clause} {col_name} {pg_def}")
 
-        existing_disc_cols = {
-            r["name"] for r in conn.execute("PRAGMA table_info(discovery_results)").fetchall()
-        }
+        existing_disc_cols = _get_table_columns(conn, "discovery_results")
         disc_migrations = [
             ("reported_by_host_id", "TEXT DEFAULT ''"),
             ("vendor", "TEXT DEFAULT ''"),
@@ -297,7 +458,8 @@ def init_db() -> None:
         ]
         for col_name, col_def in disc_migrations:
             if col_name not in existing_disc_cols:
-                conn.execute(f"ALTER TABLE discovery_results ADD COLUMN {col_name} {col_def}")
+                add_clause = "ADD COLUMN IF NOT EXISTS" if USE_POSTGRES else "ADD COLUMN"
+                conn.execute(f"ALTER TABLE discovery_results {add_clause} {col_name} {col_def}")
 
         # Garante existência de um token de agente padrão
         now = time.time()
@@ -407,8 +569,15 @@ def init_db() -> None:
 
 @contextmanager
 def get_conn():
-    conn = sqlite3.connect(str(DB_PATH), timeout=15.0)
-    conn.row_factory = sqlite3.Row
+    if USE_POSTGRES:
+        import psycopg2
+        import psycopg2.extras
+
+        raw_conn = psycopg2.connect(_normalize_pg_url(DATABASE_URL), connect_timeout=15)
+        conn: Any = _PGConn(raw_conn, psycopg2.extras.DictCursor)
+    else:
+        conn = sqlite3.connect(str(DB_PATH), timeout=15.0)
+        conn.row_factory = sqlite3.Row
     try:
         yield conn
         conn.commit()
@@ -891,6 +1060,12 @@ def list_tasks(host_id: Optional[str] = None, limit: int = 100) -> List[Dict[str
 
 def save_discovery_scan_start(subnet: str, total_ips: int) -> int:
     with get_conn() as conn:
+        if USE_POSTGRES:
+            row = conn.execute(
+                "INSERT INTO discovery_scans (subnet, total_ips, status, started_at) VALUES (?, ?, 'running', ?) RETURNING id",
+                (subnet, total_ips, time.time()),
+            ).fetchone()
+            return int(row[0])
         cur = conn.execute(
             "INSERT INTO discovery_scans (subnet, total_ips, status, started_at) VALUES (?, ?, 'running', ?)",
             (subnet, total_ips, time.time()),

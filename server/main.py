@@ -1071,7 +1071,7 @@ async def api_payments_webhook(
 
 @app.get("/api/health")
 def api_health():
-    return {"status": "ok"}
+    return {"status": "ok", "database": db.DB_BACKEND}
 
 
 # Arquivos estáticos e SPA fallback (prioriza build React em frontend/dist; mantém server/static como backup)
