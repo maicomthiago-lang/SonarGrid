@@ -1,9 +1,29 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Download, Pencil, Printer, RefreshCw, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import { PerfBadge, StatusBadge } from "../components/Charts";
 import type { Host } from "../types";
 import { ASSET_CLASSES, SITUACOES, downloadTextFile, formatTime } from "../utils";
+
+function parseSemver(ver?: string | null): [number, number, number] {
+  const cleaned = String(ver || "")
+    .trim()
+    .replace(/^[vV]/, "")
+    .split("-")[0];
+  const parts = cleaned.match(/\d+/g) || [];
+  return [Number(parts[0] || 0), Number(parts[1] || 0), Number(parts[2] || 0)];
+}
+
+function isVersionOutdated(current?: string | null, latest?: string | null): boolean {
+  if (!current || !latest) return false;
+  const c = parseSemver(current);
+  const l = parseSemver(latest);
+  for (let i = 0; i < 3; i++) {
+    if (c[i] < l[i]) return true;
+    if (c[i] > l[i]) return false;
+  }
+  return false;
+}
 
 type EditFormState = {
   alias: string;
@@ -32,6 +52,7 @@ export function ComputersView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [pageSize, setPageSize] = useState(25);
   const [currentPage, setCurrentPage] = useState(1);
+  const [latestVersion, setLatestVersion] = useState<string>("");
   const [editingHost, setEditingHost] = useState<Host | null>(null);
   const [editForm, setEditForm] = useState<EditFormState>({
     alias: "",
@@ -45,6 +66,17 @@ export function ComputersView({
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+
+  useEffect(() => {
+    api<{ version?: string; tag?: string }>("/api/agent/latest")
+      .then((res) => {
+        const v = String(res?.version || res?.tag || "").replace(/^[vV]/, "").trim();
+        if (v) setLatestVersion(v);
+      })
+      .catch(() => {
+        // silencioso se offline
+      });
+  }, []);
 
   const locals = useMemo(
     () => Array.from(new Set(hosts.map((h) => h.local_nome || h.group_name || "Geral"))).sort(),
@@ -66,6 +98,7 @@ export function ComputersView({
         ["manufacturer", h.manufacturer || ""],
         ["model", h.model || ""],
         ["os", h.os_name || ""],
+        ["version", h.has_agent ? (h.agent_version || "") : ""],
       ];
       for (const [k, val] of checks) {
         const f = (colFilters[k] || "").trim().toLowerCase();
@@ -93,7 +126,7 @@ export function ComputersView({
   };
 
   const exportDelimited = (sep: string, ext: string) => {
-    const header = ["Situação", "Nome", "Classe", "Local", "IP", "Fabricante", "Modelo", "Serial", "SO", "Status"].join(sep);
+    const header = ["Situação", "Nome", "Classe", "Local", "IP", "Fabricante", "Modelo", "Serial", "SO", "Status", "Versão"].join(sep);
     const lines = filtered.map((h) =>
       [
         h.situacao || "Novo",
@@ -106,6 +139,7 @@ export function ComputersView({
         h.serial_number || "",
         h.os_name || "",
         h.has_agent ? h.status : "sem agente",
+        h.has_agent ? (h.agent_version || "") : "",
       ]
         .map((v) => `"${String(v).replace(/"/g, '""')}"`)
         .join(sep)
@@ -291,6 +325,7 @@ export function ComputersView({
                 <th className="px-3 py-2.5">Modelo</th>
                 <th className="px-3 py-2.5">SO</th>
                 <th className="px-3 py-2.5">Agente</th>
+                <th className="px-3 py-2.5">Versão</th>
                 <th className="no-print px-3 py-2.5 text-right">Ações</th>
               </tr>
               <tr className="bg-slate-950/60 normal-case">
@@ -355,13 +390,21 @@ export function ComputersView({
                   />
                 </th>
                 <th />
+                <th className="p-1.5">
+                  <input
+                    className="sg-input py-1 text-[11px]"
+                    placeholder="Versão"
+                    value={colFilters.version || ""}
+                    onChange={(e) => setColFilters({ ...colFilters, version: e.target.value })}
+                  />
+                </th>
                 <th className="no-print" />
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70">
               {!pageItems.length ? (
                 <tr>
-                  <td colSpan={13} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={14} className="px-4 py-8 text-center text-slate-500">
                     Nenhum ativo encontrado com os filtros atuais.
                   </td>
                 </tr>
@@ -411,6 +454,30 @@ export function ComputersView({
                       ) : (
                         <span className="sg-badge bg-slate-800 text-slate-400">Sem agente</span>
                       )}
+                    </td>
+                    <td className="px-3 py-2.5 whitespace-nowrap">
+                      {!h.has_agent || !h.agent_version ? (
+                        <span className="text-slate-500">—</span>
+                      ) : (() => {
+                        const outdated = isVersionOutdated(h.agent_version, latestVersion);
+                        const hasLatest = Boolean(latestVersion);
+                        const cls = !hasLatest
+                          ? "bg-slate-800 text-slate-300"
+                          : outdated
+                          ? "bg-amber-500/15 text-amber-300"
+                          : "bg-emerald-500/15 text-emerald-300";
+                        const title = !hasLatest
+                          ? h.agent_version
+                          : outdated
+                          ? `Desatualizado — última versão: v${latestVersion}`
+                          : `Atualizado (v${latestVersion})`;
+                        return (
+                          <span className={`sg-badge font-mono ${cls}`} title={title}>
+                            v{h.agent_version}
+                            {hasLatest && outdated ? " ↑" : ""}
+                          </span>
+                        );
+                      })()}
                     </td>
                     <td className="no-print px-3 py-2.5 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
