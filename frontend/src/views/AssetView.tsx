@@ -465,7 +465,7 @@ export function AssetView({
                       className="h-full"
                       style={{
                         width: `${depr.pct}%`,
-                        backgroundColor: depr.pct >= 100 ? "#f43f5e" : "#38bdf8",
+                        backgroundColor: depr.pct >= 100 ? "#f43f5e" : "#2997ff",
                       }}
                     />
                   </div>
@@ -885,11 +885,11 @@ export function AssetView({
           <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
             <div className="sg-panel flex flex-col items-center p-4">
               <div className="text-xs text-slate-400">Média CPU (%)</div>
-              <SvgGauge pct={perf.avg_cpu_pct} label="CPU" color="#10b981" />
+              <SvgGauge pct={perf.avg_cpu_pct} label="CPU" color="#2997ff" />
             </div>
             <div className="sg-panel flex flex-col items-center p-4">
               <div className="text-xs text-slate-400">Média RAM (%)</div>
-              <SvgGauge pct={perf.avg_ram_pct} label="RAM" color="#38bdf8" />
+              <SvgGauge pct={perf.avg_ram_pct} label="RAM" color="#06d6c7" />
             </div>
             <div className="sg-panel flex flex-col items-center justify-center p-4">
               <div className="text-xs text-slate-400">Saúde do disco</div>

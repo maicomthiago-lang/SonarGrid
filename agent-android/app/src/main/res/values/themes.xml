@@ -1,7 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.SonarGridAgent" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        <item name="colorPrimary">@color/sg_emerald</item>
+        <item name="colorPrimary">@color/sg_cyan</item>
+        <item name="colorPrimaryVariant">@color/sg_electric</item>
+        <item name="colorOnPrimary">@color/sg_on_cyan</item>
+        <item name="colorSecondary">@color/sg_electric</item>
         <item name="android:statusBarColor">@color/sg_bg</item>
+        <item name="android:navigationBarColor">@color/sg_bg</item>
         <item name="android:windowBackground">@color/sg_bg</item>
     </style>
 </resources>

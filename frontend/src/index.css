@@ -5,13 +5,16 @@
 @layer base {
   html,
   body {
-    background-color: #090e17;
-    color: #e2e8f0;
+    background-color: #070d17;
+    background-image: radial-gradient(ellipse 80% 45% at 50% -10%, rgba(20, 74, 128, 0.18), transparent 70%);
+    background-attachment: fixed;
+    color: #edf4fc;
+    color-scheme: dark;
   }
 
   * {
     scrollbar-width: thin;
-    scrollbar-color: #334155 #0b1220;
+    scrollbar-color: rgba(148, 184, 224, 0.22) #070d17;
   }
 
   *::-webkit-scrollbar {
@@ -19,32 +22,68 @@
     height: 8px;
   }
   *::-webkit-scrollbar-track {
-    background: #0b1220;
+    background: #070d17;
   }
   *::-webkit-scrollbar-thumb {
-    background-color: #334155;
+    background-color: rgba(148, 184, 224, 0.22);
     border-radius: 99px;
+  }
+  *::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(148, 184, 224, 0.34);
+  }
+}
+
+@keyframes sonar-ping {
+  0% {
+    transform: scale(0.55);
+    opacity: 0.78;
+  }
+  75%,
+  100% {
+    transform: scale(1.95);
+    opacity: 0;
+  }
+}
+
+.sg-sonar-dot {
+  position: relative;
+}
+
+.sg-sonar-dot::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
+  border-radius: 9999px;
+  border: 1.5px solid #06d6c7;
+  opacity: 0;
+  animation: sonar-ping 2.4s cubic-bezier(0.2, 0.7, 0.3, 1) infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sg-sonar-dot::after {
+    animation: none;
   }
 }
 
 @layer components {
   .sg-btn {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/80 px-3 py-1.5 text-sm font-medium text-slate-100 transition hover:border-slate-500 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40;
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-700/70 bg-sg-elevated px-3 py-1.5 text-sm font-medium text-slate-100 transition hover:border-slate-500/80 hover:bg-slate-800/90 disabled:cursor-not-allowed disabled:opacity-40;
   }
   .sg-btn-primary {
-    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500 px-3.5 py-1.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40;
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-500 bg-emerald-500 px-3.5 py-1.5 text-sm font-semibold text-[#031c21] transition hover:border-emerald-400 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40;
   }
   .sg-btn-sm {
     @apply px-2.5 py-1 text-xs;
   }
   .sg-input {
-    @apply w-full rounded-lg border border-slate-700/80 bg-sg-input px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 outline-none transition focus:border-emerald-500;
+    @apply w-full rounded-lg border border-slate-700/75 bg-sg-input px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 outline-none transition focus:border-emerald-500/70 focus:ring-2 focus:ring-emerald-500/15;
   }
   .sg-panel {
-    @apply overflow-hidden rounded-xl border border-slate-800/90 bg-sg-surface/95 shadow-lg;
+    @apply overflow-hidden rounded-xl border border-slate-800/90 bg-sg-surface/95 shadow-[0_2px_12px_rgba(2,6,14,0.38)];
+    background-image: linear-gradient(180deg, rgba(148, 198, 255, 0.032) 0%, rgba(148, 198, 255, 0) 100%);
   }
   .sg-panel-header {
-    @apply flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 px-4 py-3;
+    @apply flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-[#070e1b]/55 px-4 py-3;
   }
   .sg-badge {
     @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium;

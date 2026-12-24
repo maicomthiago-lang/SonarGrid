@@ -23,7 +23,7 @@ export function OverviewView({
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      <div className={`grid grid-cols-2 gap-3 ${showTasks ? "lg:grid-cols-5" : "lg:grid-cols-4"}`}>
         <div className="sg-panel p-4">
           <div className="flex items-center justify-between text-xs text-slate-400">
             <span>Hosts Online</span>

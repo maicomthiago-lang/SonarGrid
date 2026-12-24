@@ -181,7 +181,7 @@ export function SvgDonutFree({ freePct }: { freePct: number }) {
         cy="55"
         r="38"
         fill="none"
-        stroke="#10b981"
+        stroke="#06d6c7"
         strokeWidth="14"
         strokeDasharray={`${dash.toFixed(1)} ${circ.toFixed(1)}`}
         transform="rotate(-90 60 55)"
@@ -215,7 +215,7 @@ export function SvgGroupedBarChart({
           const y = 10 + plotH - (v / 100) * plotH;
           return (
             <g key={v}>
-              <line x1={padL} y1={y} x2={w - 8} y2={y} stroke="rgba(255,255,255,0.06)" />
+              <line x1={padL} y1={y} x2={w - 8} y2={y} stroke="rgba(148,184,224,0.08)" />
               <text x={padL - 4} y={y + 3} textAnchor="end" fill="#64748b" fontSize="9">
                 {v}
               </text>
@@ -228,12 +228,12 @@ export function SvgGroupedBarChart({
           const hRam = (Math.min(100, it.ram) / 100) * plotH;
           return (
             <g key={`${it.label}-${idx}`}>
-              <rect x={x0} y={10 + plotH - hCpu} width={barW} height={hCpu} fill="#38bdf8" rx="1.5">
+              <rect x={x0} y={10 + plotH - hCpu} width={barW} height={hCpu} fill="#2997ff" rx="1.5">
                 <title>
                   {it.label} CPU: {it.cpu}%
                 </title>
               </rect>
-              <rect x={x0 + barW + 2} y={10 + plotH - hRam} width={barW} height={hRam} fill="#10b981" rx="1.5">
+              <rect x={x0 + barW + 2} y={10 + plotH - hRam} width={barW} height={hRam} fill="#06d6c7" rx="1.5">
                 <title>
                   {it.label} RAM: {it.ram}%
                 </title>

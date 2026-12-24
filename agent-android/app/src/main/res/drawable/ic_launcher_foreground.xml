@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Centered within 66dp adaptive safe zone: translate(22, 22) scale(1.0) on 64x64 grid -->
+    <group
+        android:translateX="22"
+        android:translateY="22">
+
+        <!-- Subtle orthogonal infrastructure grid -->
+        <path
+            android:pathData="M12,20 L52,20 M10,32 L54,32 M12,44 L52,44 M20,12 L20,52 M32,10 L32,54 M44,12 L44,52"
+            android:strokeWidth="1.1"
+            android:strokeColor="#802A517A"
+            android:strokeLineCap="round" />
+
+        <!-- Primary crosshair axes -->
+        <path
+            android:pathData="M32,10 L32,54 M10,32 L54,32"
+            android:strokeWidth="1.3"
+            android:strokeColor="#9918B8E0"
+            android:strokeLineCap="round" />
+
+        <!-- Outer segmented sonar pulse arcs -->
+        <path
+            android:pathData="M11.4,29 A21,21 0 0,1 29,11.4"
+            android:strokeWidth="2.6"
+            android:strokeColor="#06D6C7"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M35,11.4 A21,21 0 0,1 52.6,29"
+            android:strokeWidth="2.6"
+            android:strokeColor="#2997FF"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M52.6,35 A21,21 0 0,1 35,52.6"
+            android:strokeWidth="2.6"
+            android:strokeColor="#06D6C7"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M29,52.6 A21,21 0 0,1 11.4,35"
+            android:strokeWidth="2.6"
+            android:strokeColor="#2997FF"
+            android:strokeLineCap="round" />
+
+        <!-- Middle sonar ring (split cyan / electric blue) -->
+        <path
+            android:pathData="M18,32 A14,14 0 0,1 32,18 M46,32 A14,14 0 0,1 32,46"
+            android:strokeWidth="2.1"
+            android:strokeColor="#06D6C7"
+            android:strokeLineCap="round" />
+        <path
+            android:pathData="M32,18 A14,14 0 0,1 46,32 M32,46 A14,14 0 0,1 18,32"
+            android:strokeWidth="2.1"
+            android:strokeColor="#2997FF"
+            android:strokeLineCap="round" />
+
+        <!-- Inner sonar ring -->
+        <path
+            android:pathData="M32,25 A7,7 0 1,1 31.99,25 Z"
+            android:strokeWidth="1.9"
+            android:strokeColor="#06D6C7" />
+
+        <!-- Illuminated discovered grid nodes (cyan-teal) -->
+        <path
+            android:fillColor="#06D6C7"
+            android:pathData="M32,15.3 A2.7,2.7 0 1,1 31.99,15.3 Z M46,29.3 A2.7,2.7 0 1,1 45.99,29.3 Z M20,17.6 A2.4,2.4 0 1,1 19.99,17.6 Z M44,41.6 A2.4,2.4 0 1,1 43.99,41.6 Z" />
+
+        <!-- Illuminated discovered grid nodes (electric blue) -->
+        <path
+            android:fillColor="#2997FF"
+            android:pathData="M32,43.3 A2.7,2.7 0 1,1 31.99,43.3 Z M18,29.3 A2.7,2.7 0 1,1 17.99,29.3 Z M44,17.6 A2.4,2.4 0 1,1 43.99,17.6 Z M20,41.6 A2.4,2.4 0 1,1 19.99,41.6 Z" />
+
+        <!-- Core sonar emitter node -->
+        <path
+            android:fillColor="#06D6C7"
+            android:pathData="M32,28.5 A3.5,3.5 0 1,1 31.99,28.5 Z" />
+        <path
+            android:fillColor="#EDF4FC"
+            android:pathData="M32,30.5 A1.5,1.5 0 1,1 31.99,30.5 Z" />
+    </group>
+</vector>

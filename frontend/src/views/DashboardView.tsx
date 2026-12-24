@@ -4,7 +4,7 @@ import { MetricBar, SvgDonut } from "../components/Charts";
 import type { Host, OverviewStats } from "../types";
 import { colorForPct } from "../utils";
 
-const PALETTE = ["#38bdf8", "#10b981", "#a78bfa", "#f59e0b", "#f43f5e", "#22d3ee", "#94a3b8"];
+const PALETTE = ["#2997ff", "#06d6c7", "#38bdf8", "#f59e0b", "#f43f5e", "#14b8a6", "#94a9c4"];
 
 export function DashboardView({
   hosts: allHosts,
@@ -131,14 +131,14 @@ export function DashboardView({
             value: total,
             sub: `${withAgent.length} agente · ${discOnly.length} desc.`,
             pct: covPct,
-            color: "#38bdf8",
+            color: "#2997ff",
           },
           {
             title: "Disponibilidade",
             value: `${availPct}%`,
             sub: `${onlineAgent.length} de ${withAgent.length} online`,
             pct: availPct,
-            color: availPct >= 80 ? "#10b981" : availPct >= 50 ? "#f59e0b" : "#f43f5e",
+            color: availPct >= 80 ? "#06d6c7" : availPct >= 50 ? "#f59e0b" : "#f43f5e",
           },
           { title: "CPU Média", value: `${avgCpu}%`, sub: "Hosts com agente", pct: avgCpu, color: colorForPct(avgCpu) },
           { title: "RAM Média", value: `${avgRam}%`, sub: "Hosts com agente", pct: avgRam, color: colorForPct(avgRam) },
@@ -148,14 +148,14 @@ export function DashboardView({
             value: alertsCount,
             sub: alertsCount > 0 ? "Requer atenção" : "Operacional",
             pct: alertsCount > 0 ? 100 : 12,
-            color: alertsCount > 0 ? "#f59e0b" : "#10b981",
+            color: alertsCount > 0 ? "#f59e0b" : "#06d6c7",
           },
         ].map((k) => (
-          <div key={k.title} className="sg-panel bg-gradient-to-br from-slate-800/70 to-slate-950/90 p-4">
+          <div key={k.title} className="sg-panel p-4">
             <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">{k.title}</div>
-            <div className="mt-1 text-2xl font-bold text-white">{k.value}</div>
+            <div className="mt-1 text-2xl font-bold tabular-nums text-white">{k.value}</div>
             <div className="mt-0.5 text-xs text-slate-400">{k.sub}</div>
-            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-800">
+            <div className="mt-2 h-1.5 overflow-hidden rounded-full bg-slate-800/80">
               <div className="h-full rounded-full" style={{ width: `${Math.min(100, k.pct)}%`, backgroundColor: k.color }} />
             </div>
           </div>
@@ -171,9 +171,9 @@ export function DashboardView({
           <div className="p-5">
             <SvgDonut
               segments={[
-                { label: "Online (agente)", value: onlineAgent.length, color: "#10b981" },
+                { label: "Online (agente)", value: onlineAgent.length, color: "#06d6c7" },
                 { label: "Offline (agente)", value: offlineAgent.length, color: "#f43f5e" },
-                { label: "Descobertos (sem agente)", value: discOnly.length, color: "#38bdf8" },
+                { label: "Descobertos (sem agente)", value: discOnly.length, color: "#2997ff" },
               ]}
               centerValue={total}
               centerLabel="ativos"
@@ -276,12 +276,12 @@ export function DashboardView({
                       const nm = String(host.alias || host.hostname).slice(0, 11);
                       return (
                         <g key={host.id}>
-                          <rect x={xBase} y={12 + plotH - hCpu} width={bw} height={hCpu} fill="#38bdf8" rx="2">
+                          <rect x={xBase} y={12 + plotH - hCpu} width={bw} height={hCpu} fill="#2997ff" rx="2">
                             <title>
                               {nm} CPU: {cpu}%
                             </title>
                           </rect>
-                          <rect x={xBase + bw + 3} y={12 + plotH - hRam} width={bw} height={hRam} fill="#10b981" rx="2">
+                          <rect x={xBase + bw + 3} y={12 + plotH - hRam} width={bw} height={hRam} fill="#06d6c7" rx="2">
                             <title>
                               {nm} RAM: {ram}%
                             </title>

@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-AGENT_VERSION = "3.2.0"
+AGENT_VERSION = "3.2.1"
 
 try:
     import psutil  # type: ignore

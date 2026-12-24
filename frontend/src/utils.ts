@@ -65,7 +65,7 @@ export function colorForPct(pct?: number): string {
   const v = Number(pct) || 0;
   if (v >= 85) return "#f43f5e";
   if (v >= 65) return "#f59e0b";
-  return "#10b981";
+  return "#06d6c7";
 }
 
 export function downloadTextFile(filename: string, content: string, mimeType: string): void {

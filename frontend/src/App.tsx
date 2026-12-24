@@ -25,13 +25,13 @@ import { TasksView } from "./views/TasksView";
 const AUTO_REFRESH_MS = 15 * 60 * 1000; // 15 minutos
 
 const VIEW_META: Record<ViewId, [string, string]> = {
-  overview: ["Visão Geral", "Resumo executivo dos ativos monitorados e descoberta de rede."],
+  overview: ["Visão Geral", "Varredura inteligente e inventário completo da sua rede."],
   dashboard: ["Dashboard Executivo", "Indicadores, gráficos de saúde e conformidade em tempo real."],
-  hosts: ["Computadores", "Gerencie todos os ativos inventariados, filtros e exportação."],
+  hosts: ["Computadores", "Enxergue cada ativo conectado à sua infraestrutura, com filtros e exportação."],
   asset: ["Computadores - Edição", "Ficha completa: cadastro, garantia, softwares, processos, performance e dossiê."],
-  discovery: ["Descoberta de Rede", "Localize dispositivos na LAN e envie instalações remotas."],
+  discovery: ["Descoberta de Rede", "Varredura ativa na LAN por pulsos ICMP/ARP/TCP e instalação remota."],
   tasks: ["Tarefas & Deploy", "Histórico de comandos e automações remotas."],
-  agent: ["Agente (MSI / Instalação)", "Baixe o instalador Windows .msi ou copie os comandos."],
+  agent: ["Agente (MSI / APK)", "Baixe o instalador Windows (.msi), Android (.apk) ou copie os comandos."],
   billing: ["Assinatura & Faturamento", "Controle de planos, limites do SaaS, período de carência e webhooks de pagamento (Asaas/Stripe)."],
 };
 
@@ -181,7 +181,7 @@ export function App() {
       <FloatingScrollbar />
 
       {toast && (
-        <div className="no-print fixed bottom-6 right-6 z-50 rounded-lg border border-slate-700 bg-slate-900 px-4 py-2.5 text-sm text-white shadow-2xl">
+        <div className="no-print fixed bottom-6 right-6 z-50 rounded-lg border border-slate-700/80 border-l-[3px] border-l-emerald-500 bg-sg-elevated px-4 py-2.5 text-sm text-white shadow-2xl">
           {toast}
         </div>
       )}

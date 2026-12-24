@@ -1,5 +1,4 @@
 import {
-  Activity,
   BarChart3,
   CreditCard,
   Download,
@@ -8,6 +7,7 @@ import {
   Monitor,
   Terminal,
 } from "lucide-react";
+import sonargridIcon from "../assets/sonargrid-icon.svg";
 import type { ViewId } from "../types";
 
 interface SidebarProps {
@@ -24,19 +24,21 @@ export function Sidebar({ currentView, onSelect, showTasks, lastRefresh }: Sideb
     { id: "hosts", label: "Computadores", icon: Monitor },
     { id: "discovery", label: "Descoberta de Rede", icon: Globe },
     { id: "tasks", label: "Tarefas & Deploy", icon: Terminal, hidden: !showTasks },
-    { id: "agent", label: "Agente (MSI)", icon: Download },
+    { id: "agent", label: "Agente (MSI / APK)", icon: Download },
     { id: "billing", label: "Assinatura", icon: CreditCard },
   ];
 
   return (
-    <aside className="no-print flex flex-col border-b border-slate-800/90 bg-sg-surface/95 p-4 lg:sticky lg:top-0 lg:h-screen lg:w-64 lg:shrink-0 lg:border-b-0 lg:border-r">
+    <aside className="no-print flex flex-col border-b border-slate-800/80 bg-sg-sidebar p-4 lg:sticky lg:top-0 lg:h-screen lg:w-64 lg:shrink-0 lg:border-b-0 lg:border-r">
       <div className="mb-6 flex items-center gap-3 px-1">
-        <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/15 text-emerald-400">
-          <Activity size={20} />
+        <div className="h-10 w-10 shrink-0 overflow-hidden rounded-xl shadow-[0_4px_14px_rgba(2,8,20,0.5)]">
+          <img src={sonargridIcon} alt="SonarGrid" width={40} height={40} className="block h-10 w-10" />
         </div>
-        <div>
-          <div className="text-base font-bold tracking-tight text-white">SonarGrid</div>
-          <div className="text-[11px] text-slate-400">Inventário &amp; Ativos de TI</div>
+        <div className="min-w-0">
+          <div className="text-[17px] font-bold leading-tight tracking-tight text-[#edf4fc]">
+            Sonar<span className="text-emerald-500">Grid</span>
+          </div>
+          <div className="text-[11px] text-slate-400">Varredura &amp; Inventário</div>
         </div>
       </div>
 
@@ -52,10 +54,10 @@ export function Sidebar({ currentView, onSelect, showTasks, lastRefresh }: Sideb
                 key={item.id}
                 type="button"
                 onClick={() => onSelect(item.id)}
-                className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
+                className={`relative flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
                   active
-                    ? "border border-emerald-500/30 bg-emerald-500/15 text-emerald-400"
-                    : "border border-transparent text-slate-400 hover:bg-slate-800/70 hover:text-slate-100"
+                    ? "border border-emerald-500/25 bg-emerald-500/12 font-semibold text-emerald-400 before:absolute before:bottom-1.5 before:left-0 before:top-1.5 before:w-[3px] before:rounded-r before:bg-emerald-500"
+                    : "border border-transparent text-slate-400 hover:bg-sg-surface hover:text-slate-100"
                 }`}
               >
                 <Icon size={17} />
@@ -65,12 +67,12 @@ export function Sidebar({ currentView, onSelect, showTasks, lastRefresh }: Sideb
           })}
       </nav>
 
-      <div className="mt-4 hidden border-t border-slate-800/80 pt-3 text-xs text-slate-500 lg:block">
-        <div className="mb-1 flex items-center gap-2 text-slate-300">
-          <span className="h-2 w-2 rounded-full bg-emerald-400 shadow-[0_0_8px_#10b981]" />
+      <div className="mt-4 hidden rounded-xl border border-slate-800/80 bg-sg-surface/90 p-3 text-xs text-slate-400 lg:block">
+        <div className="mb-1 flex items-center gap-2 font-semibold text-slate-200">
+          <span className="sg-sonar-dot h-2 w-2 rounded-full bg-emerald-500" />
           <span>Monitoramento Ativo</span>
         </div>
-        <div>{lastRefresh}</div>
+        <div className="text-[11.5px] text-slate-500">{lastRefresh}</div>
       </div>
     </aside>
   );

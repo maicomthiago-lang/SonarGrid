@@ -1,21 +1,23 @@
 :root {
   color-scheme: dark;
-  --bg-canvas: #0c1118;
-  --bg-sidebar: #101620;
-  --bg-surface: #151d28;
-  --bg-surface-hover: #1b2533;
-  --bg-input: #0e141c;
-  --border-subtle: rgba(255, 255, 255, 0.08);
-  --border-strong: rgba(255, 255, 255, 0.14);
+  --bg-canvas: #070d17;
+  --bg-sidebar: #0a1322;
+  --bg-surface: #0e192b;
+  --bg-surface-hover: #152540;
+  --bg-input: #08101d;
+  --border-subtle: rgba(148, 184, 224, 0.09);
+  --border-strong: rgba(148, 184, 224, 0.17);
 
-  --text-primary: #eef2f6;
-  --text-secondary: #9aa7b8;
-  --text-muted: #6c7a8d;
+  --text-primary: #edf4fc;
+  --text-secondary: #94a9c4;
+  --text-muted: #627a98;
 
-  --accent-emerald: #10b981;
-  --accent-emerald-bg: rgba(16, 185, 129, 0.14);
-  --accent-sky: #38bdf8;
-  --accent-sky-bg: rgba(56, 189, 248, 0.14);
+  --accent-cyan: #06d6c7;
+  --accent-electric: #2997ff;
+  --accent-emerald: #06d6c7;
+  --accent-emerald-bg: rgba(6, 214, 199, 0.12);
+  --accent-sky: #2997ff;
+  --accent-sky-bg: rgba(41, 151, 255, 0.13);
   --accent-amber: #f59e0b;
   --accent-amber-bg: rgba(245, 158, 11, 0.14);
   --accent-rose: #f43f5e;
@@ -24,11 +26,11 @@
   --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Oxygen, sans-serif;
   --font-mono: "JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
-  --radius-sm: 6px;
-  --radius-md: 10px;
-  --radius-lg: 14px;
-  --shadow-sm: 0 2px 8px rgba(0, 0, 0, 0.24);
-  --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.45);
+  --radius-sm: 7px;
+  --radius-md: 11px;
+  --radius-lg: 15px;
+  --shadow-sm: 0 2px 10px rgba(2, 6, 14, 0.36);
+  --shadow-lg: 0 24px 60px rgba(2, 6, 14, 0.62);
 }
 
 *, *::before, *::after {
@@ -39,6 +41,8 @@ html, body {
   margin: 0;
   padding: 0;
   background-color: var(--bg-canvas);
+  background-image: radial-gradient(ellipse 80% 45% at 50% -10%, rgba(20, 74, 128, 0.18), transparent 70%);
+  background-attachment: fixed;
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 14px;
@@ -48,7 +52,7 @@ html, body {
 
 .app-shell {
   display: grid;
-  grid-template-columns: 240px 1fr;
+  grid-template-columns: 248px 1fr;
   min-height: 100vh;
 }
 
@@ -68,33 +72,43 @@ html, body {
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 8px;
+  gap: 11px;
+  padding: 4px 6px;
 }
 
 .brand-mark {
-  width: 34px;
-  height: 34px;
-  border-radius: 9px;
-  background: var(--accent-emerald-bg);
-  border: 1px solid rgba(16, 185, 129, 0.35);
-  color: var(--accent-emerald);
+  width: 38px;
+  height: 38px;
+  border-radius: 10px;
   display: grid;
   place-items: center;
   flex-shrink: 0;
+  overflow: hidden;
+  box-shadow: 0 4px 14px rgba(2, 8, 20, 0.45);
+}
+
+.brand-mark img {
+  display: block;
+  width: 38px;
+  height: 38px;
 }
 
 .brand-name {
   font-weight: 700;
-  font-size: 16px;
-  letter-spacing: -0.02em;
+  font-size: 17px;
+  letter-spacing: -0.025em;
+  color: var(--text-primary);
+}
+
+.brand-accent {
+  color: var(--accent-cyan);
 }
 
 .brand-sub {
   font-size: 11px;
   color: var(--text-muted);
   display: block;
-  margin-top: -2px;
+  margin-top: -1px;
 }
 
 .nav-list {

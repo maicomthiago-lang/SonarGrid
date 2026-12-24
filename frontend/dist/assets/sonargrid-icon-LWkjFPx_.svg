@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none">
+  <defs>
+    <linearGradient id="sg-bg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0d1b2f"/>
+      <stop offset="100%" stop-color="#070d17"/>
+    </linearGradient>
+    <linearGradient id="sg-cyan-blue" x1="10" y1="10" x2="54" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#06d6c7"/>
+      <stop offset="55%" stop-color="#1cb5e0"/>
+      <stop offset="100%" stop-color="#2997ff"/>
+    </linearGradient>
+    <linearGradient id="sg-blue-cyan" x1="54" y1="10" x2="10" y2="54" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2997ff"/>
+      <stop offset="55%" stop-color="#14c8d4"/>
+      <stop offset="100%" stop-color="#06d6c7"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Base container -->
+  <rect x="2" y="2" width="60" height="60" rx="14" fill="url(#sg-bg)" stroke="#1d3554" stroke-width="1.5"/>
+
+  <!-- Subtle orthogonal infrastructure grid -->
+  <g stroke="#2a517a" stroke-opacity="0.48" stroke-width="1" stroke-linecap="round">
+    <line x1="12" y1="20" x2="52" y2="20"/>
+    <line x1="10" y1="32" x2="54" y2="32"/>
+    <line x1="12" y1="44" x2="52" y2="44"/>
+    <line x1="20" y1="12" x2="20" y2="52"/>
+    <line x1="32" y1="10" x2="32" y2="54"/>
+    <line x1="44" y1="12" x2="44" y2="52"/>
+  </g>
+
+  <!-- Primary crosshair axes -->
+  <g stroke="url(#sg-cyan-blue)" stroke-opacity="0.6" stroke-width="1.2" stroke-linecap="round">
+    <line x1="32" y1="10" x2="32" y2="54"/>
+    <line x1="10" y1="32" x2="54" y2="32"/>
+  </g>
+
+  <!-- Outer concentric segmented sonar pulse arcs -->
+  <g stroke-width="2.4" stroke-linecap="round" fill="none">
+    <!-- Top-left arc (cyan-teal) -->
+    <path d="M 11.4 29 A 21 21 0 0 1 29 11.4" stroke="#06d6c7"/>
+    <!-- Top-right arc (electric blue) -->
+    <path d="M 35 11.4 A 21 21 0 0 1 52.6 29" stroke="#2997ff"/>
+    <!-- Bottom-right arc (cyan-teal) -->
+    <path d="M 52.6 35 A 21 21 0 0 1 35 52.6" stroke="#06d6c7"/>
+    <!-- Bottom-left arc (electric blue) -->
+    <path d="M 29 52.6 A 21 21 0 0 1 11.4 35" stroke="#2997ff"/>
+  </g>
+
+  <!-- Middle sonar ring -->
+  <circle cx="32" cy="32" r="14" stroke="url(#sg-blue-cyan)" stroke-width="2" stroke-opacity="0.9"/>
+
+  <!-- Inner sonar ring -->
+  <circle cx="32" cy="32" r="7" stroke="url(#sg-cyan-blue)" stroke-width="1.8"/>
+
+  <!-- Illuminated discovered grid nodes -->
+  <g>
+    <!-- Cardinal outer-mid nodes -->
+    <circle cx="32" cy="18" r="2.6" fill="#06d6c7"/>
+    <circle cx="46" cy="32" r="2.6" fill="#06d6c7"/>
+    <circle cx="32" cy="46" r="2.6" fill="#2997ff"/>
+    <circle cx="18" cy="32" r="2.6" fill="#2997ff"/>
+
+    <!-- Diagonal grid nodes -->
+    <circle cx="20" cy="20" r="2.3" fill="#06d6c7"/>
+    <circle cx="44" cy="20" r="2.3" fill="#2997ff"/>
+    <circle cx="44" cy="44" r="2.3" fill="#06d6c7"/>
+    <circle cx="20" cy="44" r="2.3" fill="#2997ff"/>
+
+    <!-- Core sonar emitter node -->
+    <circle cx="32" cy="32" r="3.4" fill="#06d6c7"/>
+    <circle cx="32" cy="32" r="1.4" fill="#edf4fc"/>
+  </g>
+</svg>

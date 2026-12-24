@@ -1,7 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <color name="sg_bg">#0C1118</color>
-    <color name="sg_surface">#151D28</color>
-    <color name="sg_emerald">#10B981</color>
-    <color name="sg_text">#EEF2F6</color>
-    <color name="sg_muted">#9AA7B8</color>
+    <color name="sg_bg">#070D17</color>
+    <color name="sg_surface">#0E192B</color>
+    <color name="sg_surface_elevated">#14233B</color>
+    <color name="sg_input">#08101D</color>
+    <color name="sg_border">#223857</color>
+    <color name="sg_cyan">#06D6C7</color>
+    <color name="sg_electric">#2997FF</color>
+    <color name="sg_emerald">#06D6C7</color>
+    <color name="sg_text">#EDF4FC</color>
+    <color name="sg_secondary">#94A9C4</color>
+    <color name="sg_muted">#627A98</color>
+    <color name="sg_on_cyan">#031C21</color>
 </resources>
