@@ -42,6 +42,7 @@ export function AssetView({
   const [perf, setPerf] = useState<PerformanceData | null>(null);
   const [perf15, setPerf15] = useState(false);
   const [historyItems, setHistoryItems] = useState<HistoryItem[] | null>(null);
+  const [dossierOpts, setDossierOpts] = useState({ softwares: false, ocorrencias: false, processos: false });
   const [occTipo, setOccTipo] = useState("Informação");
   const [occTitulo, setOccTitulo] = useState("");
   const [occDesc, setOccDesc] = useState("");
@@ -530,13 +531,26 @@ export function AssetView({
               ["HD2 Total / Livre", d2.total_gb ? `${d2.total_gb.toFixed(2)} GB / ${d2.free_gb?.toFixed(2) ?? "—"} GB` : "—"],
               ["Host", host.hostname],
               ["Domínio", host.domain || "—"],
+              ["Rede", inv.ip_range || host.domain || "—"],
               ["Logon", host.logged_user || "—"],
               ["MAC", host.mac_address || "—"],
               ["TCP/IP", host.ip_address || "—"],
               ["IP Externo", host.external_ip || "—"],
               ["Gateway", inv.gateway || "—"],
-              ["Antivírus", inv.antivirus || "—"],
+              ["Antivírus", inv.antivirus ? `${inv.antivirus}${inv.antivirus_status ? ` (${inv.antivirus_status})` : ""}` : "—"],
               ["Bateria", inv.battery || "N/A"],
+              [
+                "Monitor 1",
+                inv.monitors && inv.monitors[0]
+                  ? `${inv.monitors[0].manufacturer || ""} M:${inv.monitors[0].model || "—"} S:${inv.monitors[0].serial || "—"}`.trim()
+                  : "—",
+              ],
+              [
+                "Monitor 2",
+                inv.monitors && inv.monitors[1]
+                  ? `${inv.monitors[1].manufacturer || ""} M:${inv.monitors[1].model || "—"} S:${inv.monitors[1].serial || "—"}`.trim()
+                  : "—",
+              ],
               ["Versão Agente", host.agent_version || "Sem agente"],
             ].map(([lbl, val]) => (
               <div key={lbl} className="grid grid-cols-[135px_1fr] items-center gap-2 text-xs">
@@ -568,7 +582,27 @@ export function AssetView({
             >
               <Download size={13} /> CSV
             </button>
-            <span className="sg-badge bg-sky-500/15 text-sky-400">{softwares.length} software(s)</span>
+            <button
+              type="button"
+              className="sg-btn sg-btn-sm"
+              onClick={async () => {
+                const lines = filteredSoftwares.map((s) =>
+                  [s.software_name, s.classe || "", s.classificacao || "", s.data_instalacao || "", s.primeiro_inventario || "", s.data_utilizacao || "", s.nivel_uso || "", s.ultimo_processo || "", s.licenciado ? "Sim" : "Não", s.pkey || "", s.pid || ""].join("\t")
+                );
+                try {
+                  await navigator.clipboard.writeText(lines.join("\n"));
+                  onToast("Lista de softwares copiada!");
+                } catch {
+                  onToast("Falha ao copiar.");
+                }
+              }}
+            >
+              Copiar
+            </button>
+            <button type="button" className="sg-btn sg-btn-sm" onClick={() => window.print()}>
+              <Printer size={13} /> Imprimir
+            </button>
+            <span className="sg-badge bg-sky-500/15 text-sky-400">{filteredSoftwares.length} software(s)</span>
             <input
               className="sg-input ml-auto w-64 py-1 text-xs"
               placeholder="Filtrar software, fabricante ou classe..."
@@ -578,14 +612,18 @@ export function AssetView({
           </div>
           <div className="sg-panel">
             <div className="sg-table-wrap overflow-x-auto">
-              <table className="w-full min-w-[980px] text-left text-xs">
+              <table className="w-full min-w-[1200px] text-left text-xs">
                 <thead className="border-b border-slate-800 bg-slate-900/70 uppercase text-slate-400">
                   <tr>
                     <th className="px-3 py-2.5">Software</th>
                     <th className="px-3 py-2.5">Versão</th>
+                    <th className="px-3 py-2.5">Classe</th>
                     <th className="px-3 py-2.5">Classificação</th>
                     <th className="px-3 py-2.5">Data instalação</th>
                     <th className="px-3 py-2.5">1º inventário</th>
+                    <th className="px-3 py-2.5">Data utilização</th>
+                    <th className="px-3 py-2.5">Nível de uso</th>
+                    <th className="px-3 py-2.5">Último processo</th>
                     <th className="px-3 py-2.5">Licenciado</th>
                     <th className="px-3 py-2.5">PKey</th>
                     <th className="px-3 py-2.5">PID</th>
@@ -594,7 +632,7 @@ export function AssetView({
                 <tbody className="divide-y divide-slate-800/70">
                   {!filteredSoftwares.length ? (
                     <tr>
-                      <td colSpan={8} className="px-4 py-8 text-center text-slate-500">
+                      <td colSpan={12} className="px-4 py-8 text-center text-slate-500">
                         Nenhum software encontrado.
                       </td>
                     </tr>
@@ -606,6 +644,7 @@ export function AssetView({
                           {s.publisher && <div className="text-[11px] font-normal text-slate-500">{s.publisher}</div>}
                         </td>
                         <td className="px-3 py-2 font-mono text-slate-400">{s.version || "—"}</td>
+                        <td className="px-3 py-2 text-slate-400">{s.classe || "—"}</td>
                         <td className="px-3 py-2">
                           <select
                             className="sg-input py-1 text-xs"
@@ -629,6 +668,9 @@ export function AssetView({
                         </td>
                         <td className="px-3 py-2 text-slate-400">{s.data_instalacao || "—"}</td>
                         <td className="px-3 py-2 text-slate-400">{s.primeiro_inventario || "—"}</td>
+                        <td className="px-3 py-2 text-slate-400">{s.data_utilizacao || "—"}</td>
+                        <td className="px-3 py-2 text-slate-400">{s.nivel_uso || "0-Não detectado"}</td>
+                        <td className="px-3 py-2 font-mono text-slate-400">{s.ultimo_processo || "—"}</td>
                         <td className="px-3 py-2">
                           <select
                             className="sg-input py-1 text-xs"
@@ -865,33 +907,303 @@ export function AssetView({
         </div>
       )}
 
-      {tab === "dossie" && (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <div className="sg-panel space-y-2 p-5 text-sm">
-            <h3 className="mb-2 text-xs font-semibold uppercase text-emerald-400">SO &amp; Segurança</h3>
-            <div>
-              SO: <strong>{host.os_name} {host.os_version} ({formatArchLabel(host.arch)})</strong>
+      {tab === "dossie" && (() => {
+        const freePct = Math.max(0, 100 - (host.last_disk_pct || 0)).toFixed(0);
+        const batInfo = inv.battery_info || {};
+        const osDet = inv.os_details || {};
+        const ramSlots = inv.ram_slots || [];
+        const physDisks = inv.physical_disks || [];
+        const disksList = inv.disks || [];
+        const ifacesList = inv.interfaces || [];
+        const profilesList = inv.user_profiles || [];
+        const printersList = inv.printers || [];
+        const audioList = inv.audio_devices || [];
+        const gpusList = inv.gpus || [];
+        const monitorsList = inv.monitors || [];
+        const procsList = inv.processes || [];
+        const bootStr = inv.boot_time ? formatTime(inv.boot_time) : "—";
+        const ramSlotSummary = ramSlots.length
+          ? ramSlots.map((s) => `${s.size_gb ?? "?"}GB${s.type ? " " + s.type : ""}${s.speed ? "-" + s.speed : ""}`).join(", ")
+          : "—";
+        const ramSerialSummary = ramSlots.some((s) => s.serial)
+          ? ramSlots.map((s) => s.serial || "—").join(", ")
+          : "—";
+
+        return (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-4 rounded-xl border border-slate-800 bg-slate-900/60 px-4 py-3 text-xs text-slate-300 print:hidden">
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={dossierOpts.softwares}
+                  onChange={(e) => setDossierOpts((p) => ({ ...p, softwares: e.target.checked }))}
+                />
+                Incluir softwares ({softwares.length})
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={dossierOpts.ocorrencias}
+                  onChange={(e) => setDossierOpts((p) => ({ ...p, ocorrencias: e.target.checked }))}
+                />
+                Incluir ocorrências ({occurrences.length})
+              </label>
+              <label className="flex cursor-pointer items-center gap-2">
+                <input
+                  type="checkbox"
+                  checked={dossierOpts.processos}
+                  onChange={(e) => setDossierOpts((p) => ({ ...p, processos: e.target.checked }))}
+                />
+                Incluir processos ({procsList.length})
+              </label>
+              <button
+                type="button"
+                className="sg-btn sg-btn-primary sg-btn-sm ml-auto"
+                onClick={() => window.print()}
+              >
+                <Printer size={13} /> Imprimir Dossiê
+              </button>
             </div>
-            <div>Antivírus: <strong>{inv.antivirus || "—"}</strong></div>
-            <div>HD Total: <strong>{(host.disk_total_gb || 0).toFixed(1)} GB</strong></div>
-            <div>RAM Total: <strong>{((host.ram_total_mb || 0) / 1024).toFixed(2)} GB</strong></div>
-            <div>
-              Slots RAM:{" "}
-              <strong>
-                {(inv.ram_slots || []).map((s) => `${s.size_gb}GB ${s.speed}MHz`).join(", ") || "—"}
-              </strong>
+
+            <div className="sg-panel space-y-5 p-6">
+              <div>
+                <h2 className="text-xl font-bold text-white">
+                  {host.classe || "DESKTOP"}: {host.alias || host.hostname}
+                </h2>
+                <div className="mt-0.5 text-xs text-slate-500">
+                  Emitido em {new Date().toLocaleString("pt-BR")} · ID: <span className="font-mono">{host.id}</span>
+                </div>
+              </div>
+
+              <div className="grid gap-5 md:grid-cols-2">
+                <div className="space-y-1 text-xs text-slate-300">
+                  <h4 className="mb-2 border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Identificação</h4>
+                  <div>Nome: <strong className="text-white">{host.alias || host.hostname}</strong></div>
+                  <div>Classe: <strong className="text-white">{host.classe || "DESKTOP"}</strong></div>
+                  <div>Patrimônio: <strong className="text-white">{host.patrimonio || "—"}</strong></div>
+                  <div>Código QR / Barras / RFID: <strong className="font-mono text-white">{[host.codigo_qr, host.codigo_barras, host.codigo_rfid].filter(Boolean).join(" / ") || "—"}</strong></div>
+                  <div>Local: <strong className="text-white">{host.local_nome || host.group_name || "—"}</strong></div>
+                  <div>Departamento / Subdepto: <strong className="text-white">{[host.departamento, host.subdepartamento].filter(Boolean).join(" / ") || "—"}</strong></div>
+                  <div>Pessoa: <strong className="text-white">{host.pessoa || "—"}</strong></div>
+                  <div>Vínculo: <strong className="text-white">{host.vinculo || "Automático"}</strong></div>
+                  <div>Responsável: <strong className="text-white">{host.responsavel || "—"}</strong></div>
+                  <div>Local Físico (Cidade): <strong className="text-white">{host.local_fisico || "—"}</strong></div>
+                  <div>Status: <strong className="text-white">{host.asset_status || "—"}</strong></div>
+                </div>
+
+                <div className="space-y-1 text-xs text-slate-300">
+                  <h4 className="mb-2 border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Placa Mãe / BIOS</h4>
+                  <div>Placa mãe: <strong className="text-white">{mb.manufacturer || host.manufacturer || "—"}</strong></div>
+                  <div>Modelo: <strong className="text-white">{mb.model || host.model || "—"}</strong></div>
+                  <div>Versão: <strong className="text-white">{mb.version || "—"}</strong></div>
+                  <div>Data da BIOS: <strong className="text-white">{mb.bios_date || "—"}</strong></div>
+                  <div>Série: <strong className="font-mono text-white">{mb.serial || host.serial_number || "—"}</strong></div>
+                  <div>BIOS: <strong className="font-mono text-white">{mb.bios || "—"}</strong></div>
+                  <div>Secure boot: <strong className="text-white">{mb.secure_boot || "—"}</strong></div>
+                </div>
+
+                <div className="space-y-1 text-xs text-slate-300">
+                  <h4 className="mb-2 border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Rede</h4>
+                  <div>Host: <strong className="font-mono text-white">{host.hostname}</strong></div>
+                  <div>Domínio: <strong className="text-white">{host.domain || "—"}</strong></div>
+                  <div>Logon: <strong className="font-mono text-white">{host.logged_user || "—"}</strong></div>
+                  <div>MAC: <strong className="font-mono text-white">{host.mac_address || "—"}</strong></div>
+                  <div>Gateway: <strong className="font-mono text-white">{inv.gateway || "—"}</strong></div>
+                  <div>TCP/IP: <strong className="font-mono text-white">{host.ip_address || "—"}</strong></div>
+                  <div>Faixa de IP: <strong className="font-mono text-white">{inv.ip_range || "—"}</strong></div>
+                  <div>IP externo: <strong className="font-mono text-white">{host.external_ip || "—"}</strong></div>
+                  <div>Host externo: <strong className="font-mono text-white">{inv.external_host || "—"}</strong></div>
+                </div>
+
+                <div className="space-y-1 text-xs text-slate-300">
+                  <h4 className="mb-2 border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Sistema Interno &amp; CPU</h4>
+                  <div>Fabricante: <strong className="text-white">{host.manufacturer || "—"}</strong></div>
+                  <div>Modelo: <strong className="text-white">{host.model || "—"}</strong></div>
+                  <div>Série: <strong className="font-mono text-white">{host.serial_number || "—"}</strong></div>
+                  <div>CPU: <strong className="text-white">{host.cpu_model || "—"}</strong></div>
+                  <div>
+                    Processadores: <strong className="text-white">{inv.cpu_physical_count || 1}</strong> · Núcleos:{" "}
+                    <strong className="text-white">{host.cpu_cores || 0}</strong> · Temperatura (°C):{" "}
+                    <strong className="text-white">{inv.cpu_temp_c != null ? `${inv.cpu_temp_c}°C` : "—"}</strong>
+                  </div>
+                </div>
+
+                <div className="space-y-1 text-xs text-slate-300">
+                  <h4 className="mb-2 border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Inventário &amp; Bateria</h4>
+                  <div>Situação: <strong className="text-white">{host.situacao || "Novo"}</strong></div>
+                  <div>Data de inclusão: <strong className="text-white">{formatTime(host.first_seen)}</strong></div>
+                  <div>Último inventário: <strong className="text-white">{formatTime(host.last_seen)}</strong></div>
+                  <div>Data de inicialização: <strong className="text-white">{bootStr}</strong></div>
+                  <div>Versão do agente: <strong className="font-mono text-white">{host.agent_version || "2.0.0"}</strong></div>
+                  <div>Geolocalização ativada: <strong className="text-white">{inv.geolocation_enabled || "—"}</strong></div>
+                  <div>Bateria: <strong className="text-white">{inv.battery || "N/A"}</strong></div>
+                  <div>Fabricante bateria: <strong className="text-white">{batInfo.manufacturer || "—"}</strong></div>
+                  <div>Série bateria: <strong className="font-mono text-white">{batInfo.serial || "—"}</strong></div>
+                  <div>Saúde da bateria (%): <strong className="text-white">{batInfo.health_pct != null ? `${batInfo.health_pct}%` : "—"}</strong></div>
+                </div>
+
+                <div className="space-y-1 text-xs text-slate-300">
+                  <h4 className="mb-2 border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">SO, Armazenamento &amp; RAM</h4>
+                  <div>SO: <strong className="text-white">{host.os_name} {host.os_version} ({formatArchLabel(host.arch)})</strong></div>
+                  <div>PKey: <strong className="font-mono text-white">{osDet.pkey_masked || "—"}</strong></div>
+                  <div>Data de instalação SO: <strong className="text-white">{osDet.install_date || "—"}</strong></div>
+                  <div>Auto update: <strong className="text-white">{osDet.auto_update || "—"}</strong></div>
+                  <div>Antivírus: <strong className="text-white">{inv.antivirus ? `${inv.antivirus}${inv.antivirus_status ? ` (${inv.antivirus_status})` : ""}` : "—"}</strong></div>
+                  <div>HD total (GB): <strong className="text-white">{(host.disk_total_gb || 0).toFixed(1)}</strong> · HD livre (%): <strong className="text-white">{freePct}%</strong></div>
+                  <div>RAM: <strong className="text-white">{((host.ram_total_mb || 0) / 1024).toFixed(0)} GB</strong></div>
+                  <div>Slot: <strong className="text-white">({ramSlotSummary})</strong></div>
+                  <div>Série da RAM: <strong className="font-mono text-white">({ramSerialSummary})</strong></div>
+                </div>
+              </div>
+
+              {/* Tabela Disco Físico */}
+              <div className="space-y-1.5 text-xs">
+                <h4 className="border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Discos Físicos ({physDisks.length})</h4>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left">
+                    <thead className="border-b border-slate-800 text-slate-400">
+                      <tr><th className="py-1.5 pr-3">Disco</th><th className="py-1.5 pr-3">Tipo</th><th className="py-1.5 pr-3">Série</th><th className="py-1.5 pr-3">Tamanho (GB)</th><th className="py-1.5">Saúde (%)</th></tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {!physDisks.length ? <tr><td colSpan={5} className="py-2 text-slate-500">Sem discos físicos detalhados.</td></tr> : physDisks.map((d, i) => (
+                        <tr key={i}><td className="py-1.5 pr-3 text-white">{d.model || "—"}</td><td className="py-1.5 pr-3">{d.media_type || "—"}</td><td className="py-1.5 pr-3 font-mono">{d.serial || "—"}</td><td className="py-1.5 pr-3">{d.size_gb ?? "—"}</td><td className="py-1.5">{d.health_pct != null ? `${d.health_pct}%` : "—"}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Tabela Unidades / BitLocker */}
+              <div className="space-y-1.5 text-xs">
+                <h4 className="border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Unidades / Partições ({disksList.length})</h4>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left">
+                    <thead className="border-b border-slate-800 text-slate-400">
+                      <tr><th className="py-1.5 pr-3">Unidade</th><th className="py-1.5 pr-3">Tipo</th><th className="py-1.5 pr-3">Partição</th><th className="py-1.5 pr-3">BitLocker</th><th className="py-1.5 pr-3">Total (GB)</th><th className="py-1.5">Livre (GB)</th></tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {!disksList.length ? <tr><td colSpan={6} className="py-2 text-slate-500">Sem partições registradas.</td></tr> : disksList.map((d, i) => (
+                        <tr key={i}><td className="py-1.5 pr-3 font-mono text-white">{d.mountpoint || d.device || "—"}</td><td className="py-1.5 pr-3">{d.type || "FIXED"}</td><td className="py-1.5 pr-3">{d.fstype || "—"}</td><td className="py-1.5 pr-3">{d.bitlocker || "—"}</td><td className="py-1.5 pr-3">{Number(d.total_gb || 0).toFixed(1)}</td><td className="py-1.5">{Number(d.free_gb || 0).toFixed(1)}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Tabela Adaptadores de Rede */}
+              <div className="space-y-1.5 text-xs">
+                <h4 className="border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Adaptadores de Rede ({ifacesList.length})</h4>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-left">
+                    <thead className="border-b border-slate-800 text-slate-400">
+                      <tr><th className="py-1.5 pr-3">Adaptador</th><th className="py-1.5 pr-3">MAC</th><th className="py-1.5">TCP/IP</th></tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {!ifacesList.length ? <tr><td colSpan={3} className="py-2 text-slate-500">Sem adaptadores registrados.</td></tr> : ifacesList.map((ifc, i) => (
+                        <tr key={i}><td className="py-1.5 pr-3 text-white">{ifc.name || "—"}</td><td className="py-1.5 pr-3 font-mono">{ifc.mac || "—"}</td><td className="py-1.5 font-mono">{ifc.ip || "0.0.0.0"}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="grid gap-5 md:grid-cols-2">
+                <div className="space-y-1.5 text-xs">
+                  <h4 className="border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Perfil / Privilégio ({profilesList.length})</h4>
+                  <table className="w-full text-left">
+                    <thead className="border-b border-slate-800 text-slate-400"><tr><th className="py-1">Perfil</th><th className="py-1">Privilégio</th></tr></thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {!profilesList.length ? <tr><td colSpan={2} className="py-2 text-slate-500">Não coletado.</td></tr> : profilesList.map((u, i) => (
+                        <tr key={i}><td className="py-1 font-mono text-white">{u.name}</td><td className="py-1">{u.privilege || "Usuário"}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="space-y-1.5 text-xs">
+                  <h4 className="border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Impressoras ({printersList.length})</h4>
+                  <table className="w-full text-left">
+                    <thead className="border-b border-slate-800 text-slate-400"><tr><th className="py-1">Impressora</th><th className="py-1">Porta</th></tr></thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {!printersList.length ? <tr><td colSpan={2} className="py-2 text-slate-500">Nenhuma impressora.</td></tr> : printersList.map((p, i) => (
+                        <tr key={i}><td className="py-1 text-white">{p.name}</td><td className="py-1 font-mono">{p.port || "—"}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="space-y-1.5 text-xs">
+                  <h4 className="border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Vídeo ({gpusList.length})</h4>
+                  {!gpusList.length ? <div className="text-slate-500">Não coletado.</div> : gpusList.map((g, i) => (
+                    <div key={i} className="text-white">{g.name}{g.vram_mb ? ` (${g.vram_mb} MB)` : ""}</div>
+                  ))}
+                </div>
+
+                <div className="space-y-1.5 text-xs">
+                  <h4 className="border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Placa de Som ({audioList.length})</h4>
+                  {!audioList.length ? <div className="text-slate-500">Não coletado.</div> : audioList.map((a, i) => (
+                    <div key={i} className="text-white">{a}</div>
+                  ))}
+                </div>
+              </div>
+
+              <div className="space-y-1.5 text-xs">
+                <h4 className="border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Monitores ({monitorsList.length})</h4>
+                <table className="w-full text-left">
+                  <thead className="border-b border-slate-800 text-slate-400"><tr><th className="py-1 pr-3">Monitor</th><th className="py-1 pr-3">Modelo</th><th className="py-1 pr-3">Série</th><th className="py-1">Data</th></tr></thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    {!monitorsList.length ? <tr><td colSpan={4} className="py-2 text-slate-500">Nenhum monitor detectado.</td></tr> : monitorsList.map((m, i) => (
+                      <tr key={i}><td className="py-1 pr-3 text-white">{m.manufacturer || "—"}</td><td className="py-1 pr-3">{m.model || "—"}</td><td className="py-1 pr-3 font-mono">{m.serial || "—"}</td><td className="py-1">{m.date || "—"}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+
+              {dossierOpts.softwares && (
+                <div className="space-y-1.5 text-xs">
+                  <h4 className="border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Softwares Instalados ({softwares.length})</h4>
+                  <table className="w-full text-left">
+                    <thead className="border-b border-slate-800 text-slate-400"><tr><th className="py-1">Nome</th><th className="py-1">Versão</th><th className="py-1">Classificação</th><th className="py-1">Instalação</th></tr></thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {softwares.map((s) => (
+                        <tr key={s.software_name}><td className="py-1 text-white">{s.software_name}</td><td className="py-1 font-mono">{s.version || "—"}</td><td className="py-1">{s.classificacao || "—"}</td><td className="py-1">{s.data_instalacao || "—"}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {dossierOpts.ocorrencias && (
+                <div className="space-y-1.5 text-xs">
+                  <h4 className="border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Ocorrências ({occurrences.length})</h4>
+                  <table className="w-full text-left">
+                    <thead className="border-b border-slate-800 text-slate-400"><tr><th className="py-1">Data</th><th className="py-1">Tipo</th><th className="py-1">Título</th><th className="py-1">Autor</th></tr></thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {occurrences.map((o) => (
+                        <tr key={o.id}><td className="py-1">{formatTime(o.created_at)}</td><td className="py-1">{o.tipo}</td><td className="py-1 text-white">{o.titulo}</td><td className="py-1">{o.autor}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {dossierOpts.processos && (
+                <div className="space-y-1.5 text-xs">
+                  <h4 className="border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Processos ({procsList.length})</h4>
+                  <table className="w-full text-left">
+                    <thead className="border-b border-slate-800 text-slate-400"><tr><th className="py-1">PID</th><th className="py-1">Nome</th><th className="py-1">CPU%</th><th className="py-1">RAM (MB)</th></tr></thead>
+                    <tbody className="divide-y divide-slate-800/70">
+                      {procsList.map((p, i) => (
+                        <tr key={`${p.pid}-${i}`}><td className="py-1 font-mono">{p.pid}</td><td className="py-1 text-white">{p.name}</td><td className="py-1">{p.cpu_pct}%</td><td className="py-1">{p.ram_mb}</td></tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
-          <div className="sg-panel space-y-2 p-5 text-sm">
-            <h3 className="mb-2 text-xs font-semibold uppercase text-emerald-400">Hardware &amp; BIOS</h3>
-            <div>Fabricante: <strong>{host.manufacturer || "—"}</strong></div>
-            <div>Modelo: <strong>{host.model || "—"}</strong></div>
-            <div>Serial / Tag: <strong className="font-mono">{host.serial_number || "—"}</strong></div>
-            <div>Placa-mãe: <strong>{mb.manufacturer || ""} {mb.model || "—"}</strong></div>
-            <div>BIOS: <strong className="font-mono">{mb.bios || "—"}</strong></div>
-          </div>
-        </div>
-      )}
+        );
+      })()}
 
       {historyItems !== null && (
         <div

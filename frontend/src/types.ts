@@ -29,6 +29,8 @@ export interface HostDisk {
   device?: string;
   mountpoint?: string;
   fstype?: string;
+  type?: string;
+  bitlocker?: string;
   total_gb?: number;
   used_gb?: number;
   free_gb?: number;
@@ -58,8 +60,24 @@ export interface HostService {
   status?: string;
 }
 
+export interface PhysicalDisk {
+  model?: string;
+  media_type?: string;
+  serial?: string;
+  size_gb?: number | string;
+  health_pct?: number | null;
+}
+
+export interface HostMonitor {
+  manufacturer?: string;
+  model?: string;
+  serial?: string;
+  date?: string;
+}
+
 export interface HostInventory {
   device_class?: string;
+  boot_time?: number;
   motherboard?: {
     manufacturer?: string;
     model?: string;
@@ -67,11 +85,37 @@ export interface HostInventory {
     serial?: string;
     bios?: string;
     bios_date?: string;
+    secure_boot?: string;
   };
   battery?: string;
+  battery_info?: {
+    status?: string;
+    percent?: number | null;
+    manufacturer?: string;
+    serial?: string;
+    health_pct?: number | null;
+  };
   gateway?: string;
+  ip_range?: string;
+  external_host?: string;
+  geolocation_enabled?: string;
   antivirus?: string;
-  ram_slots?: { size_gb?: number; speed?: number; serial?: string; slot?: string }[];
+  antivirus_status?: string;
+  os_details?: {
+    pkey_masked?: string;
+    product_id?: string;
+    install_date?: string;
+    auto_update?: string;
+  };
+  cpu_physical_count?: number;
+  cpu_temp_c?: number | null;
+  ram_slots?: { size_gb?: number; speed?: number; type?: string; serial?: string; slot?: string }[];
+  physical_disks?: PhysicalDisk[];
+  user_profiles?: { name?: string; privilege?: string }[];
+  printers?: { name?: string; port?: string }[];
+  audio_devices?: string[];
+  gpus?: { name?: string; vram_mb?: number | null }[];
+  monitors?: HostMonitor[];
   disks?: HostDisk[];
   interfaces?: HostInterface[];
   installed_software?: { name: string; version?: string; publisher?: string; install_date?: string; source?: string }[];
@@ -205,6 +249,7 @@ export interface SoftwareItem {
   primeiro_inventario?: string;
   data_utilizacao?: string;
   nivel_uso?: string;
+  ultimo_processo?: string;
   licenciado: boolean;
   pkey?: string;
   pid?: string;

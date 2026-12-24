@@ -548,6 +548,14 @@ def collect_processes(limit: int = 60) -> List[Dict[str, Any]]:
     return procs
 
 
+def _safe_list(val: Any) -> List[Any]:
+    if isinstance(val, list):
+        return val
+    if isinstance(val, dict):
+        return [val]
+    return []
+
+
 def collect_dossier_extras() -> Dict[str, Any]:
     system = platform.system().lower()
     result: Dict[str, Any] = {
@@ -562,9 +570,35 @@ def collect_dossier_extras() -> Dict[str, Any]:
             "secure_boot": "",
         },
         "battery": "",
+        "battery_info": {
+            "status": "",
+            "percent": None,
+            "manufacturer": "",
+            "serial": "",
+            "health_pct": None,
+        },
         "gateway": "",
+        "ip_range": "",
+        "external_host": "",
+        "geolocation_enabled": "",
         "antivirus": "",
+        "antivirus_status": "",
+        "os_details": {
+            "pkey_masked": "",
+            "product_id": "",
+            "install_date": "",
+            "auto_update": "",
+        },
+        "cpu_physical_count": 1,
+        "cpu_temp_c": None,
         "ram_slots": [],
+        "physical_disks": [],
+        "bitlocker_map": {},
+        "user_profiles": [],
+        "printers": [],
+        "audio_devices": [],
+        "gpus": [],
+        "monitors": [],
     }
 
     if system == "linux":
@@ -578,15 +612,70 @@ def collect_dossier_extras() -> Dict[str, Any]:
         chassis = _read_text("/sys/class/dmi/id/chassis_type")
         if chassis in ("8", "9", "10", "11", "14", "30", "31", "32"):
             result["device_class"] = "NOTEBOOK"
-        # Bateria
+
+        # Secure Boot (UEFI efivars)
+        try:
+            efidir = Path("/sys/firmware/efi/efivars")
+            if efidir.exists():
+                for p in efidir.glob("SecureBoot-*"):
+                    raw = p.read_bytes()
+                    if len(raw) >= 5:
+                        mb["secure_boot"] = "Ativado" if raw[-1] == 1 else "Desativado"
+                    break
+        except Exception:
+            pass
+
+        # Bateria detalhada
         for bat_name in ("BAT0", "BAT1"):
-            cap = _read_text(f"/sys/class/power_supply/{bat_name}/capacity")
-            st = _read_text(f"/sys/class/power_supply/{bat_name}/status")
+            base = Path(f"/sys/class/power_supply/{bat_name}")
+            if not base.exists():
+                continue
+            cap = _read_text(str(base / "capacity"))
+            st = _read_text(str(base / "status"))
+            manuf = _read_text(str(base / "manufacturer"))
+            serial = _read_text(str(base / "serial_number"))
+            ef = _read_text(str(base / "energy_full")) or _read_text(str(base / "charge_full"))
+            efd = _read_text(str(base / "energy_full_design")) or _read_text(str(base / "charge_full_design"))
+            health = None
+            try:
+                if ef and efd and float(efd) > 0:
+                    health = round(min(100.0, float(ef) / float(efd) * 100.0))
+            except Exception:
+                pass
             if cap:
                 result["battery"] = f"{st} ({cap}%)" if st else f"{cap}%"
+                result["battery_info"] = {
+                    "status": st,
+                    "percent": int(cap) if cap.isdigit() else None,
+                    "manufacturer": manuf,
+                    "serial": serial,
+                    "health_pct": health,
+                }
                 result["device_class"] = "NOTEBOOK"
                 break
-        # Gateway padrão
+
+        # CPU física & temperatura
+        try:
+            phys_ids = set()
+            for line in Path("/proc/cpuinfo").read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("physical id"):
+                    phys_ids.add(line.split(":", 1)[1].strip())
+            if phys_ids:
+                result["cpu_physical_count"] = len(phys_ids)
+        except Exception:
+            pass
+        try:
+            for tz in sorted(Path("/sys/class/thermal").glob("thermal_zone*/temp")):
+                val = tz.read_text(encoding="utf-8", errors="ignore").strip()
+                if val.isdigit() and int(val) > 0:
+                    temp = int(val) / 1000.0
+                    if 10 <= temp <= 120:
+                        result["cpu_temp_c"] = round(temp)
+                        break
+        except Exception:
+            pass
+
+        # Gateway padrão e faixa IP
         try:
             proc = subprocess.run(["ip", "route", "show", "default"], capture_output=True, text=True, timeout=5)
             m = re.search(r"default via (\d+\.\d+\.\d+\.\d+)", proc.stdout or "")
@@ -594,20 +683,114 @@ def collect_dossier_extras() -> Dict[str, Any]:
                 result["gateway"] = m.group(1)
         except Exception:
             pass
+        try:
+            ip_val = get_local_ip()
+            if ip_val and not ip_val.startswith("127."):
+                result["ip_range"] = str(ipaddress.ip_network(f"{ip_val}/24", strict=False))
+        except Exception:
+            pass
+
+        # Discos físicos (lsblk)
+        if shutil.which("lsblk"):
+            try:
+                proc = subprocess.run(
+                    ["lsblk", "-J", "-d", "-o", "NAME,MODEL,SERIAL,SIZE,ROTA,TRAN,TYPE"],
+                    capture_output=True, text=True, timeout=6, errors="replace",
+                )
+                data = json.loads(proc.stdout or "{}")
+                for d in data.get("blockdevices") or []:
+                    if d.get("type") != "disk":
+                        continue
+                    tran = str(d.get("tran") or "").upper()
+                    rota = d.get("rota")
+                    mtype = "SSD-NVMe" if tran == "NVME" else ("HDD" if rota in (True, 1, "1") else "SSD")
+                    result["physical_disks"].append({
+                        "model": str(d.get("model") or d.get("name") or "").strip(),
+                        "media_type": mtype,
+                        "serial": str(d.get("serial") or "").strip(),
+                        "size_gb": str(d.get("size") or "").strip(),
+                        "health_pct": None,
+                    })
+            except Exception:
+                pass
+
+        # Usuários locais (UID >= 1000 ou root)
+        try:
+            for line in Path("/etc/passwd").read_text(encoding="utf-8", errors="ignore").splitlines():
+                parts = line.split(":")
+                if len(parts) >= 3 and parts[2].isdigit():
+                    uid = int(parts[2])
+                    if uid == 0 or (1000 <= uid < 65534):
+                        result["user_profiles"].append({
+                            "name": parts[0],
+                            "privilege": "Administrador" if uid == 0 else "Usuário",
+                        })
+        except Exception:
+            pass
+
+        # GPUs / Áudio (lspci)
+        if shutil.which("lspci"):
+            try:
+                proc = subprocess.run(["lspci"], capture_output=True, text=True, timeout=5, errors="replace")
+                for line in (proc.stdout or "").splitlines():
+                    low = line.lower()
+                    if "vga compatible controller" in low or "3d controller" in low:
+                        result["gpus"].append({"name": line.split(":", 2)[-1].strip(), "vram_mb": None})
+                    elif "audio device" in low:
+                        result["audio_devices"].append(line.split(":", 2)[-1].strip())
+            except Exception:
+                pass
+
     elif system == "windows":
         ps = (
             "$bb=Get-CimInstance Win32_BaseBoard | Select-Object -First 1; "
             "$bios=Get-CimInstance Win32_BIOS | Select-Object -First 1; "
+            "$os=Get-CimInstance Win32_OperatingSystem | Select-Object -First 1; "
+            "$cs=Get-CimInstance Win32_ComputerSystem | Select-Object -First 1; "
             "$bat=Get-CimInstance Win32_Battery | Select-Object -First 1; "
+            "$sb=''; try { $sb = if (Confirm-SecureBootUEFI) {'Ativado'} else {'Desativado'} } catch {}; "
             "$gw=(Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object RouteMetric | Select-Object -First 1 -ExpandProperty NextHop); "
-            "$av=(Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntivirusProduct -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty displayName); "
-            "$ram=@(Get-CimInstance Win32_PhysicalMemory | ForEach-Object { @{size_gb=[math]::Round($_.Capacity/1GB,0); speed=[int]$_.Speed; serial=[string]$_.SerialNumber; slot=[string]$_.DeviceLocator} }); "
+            "$avObj=Get-CimInstance -Namespace root/SecurityCenter2 -ClassName AntivirusProduct -ErrorAction SilentlyContinue | Select-Object -First 1; "
+            "$ram=@(Get-CimInstance Win32_PhysicalMemory | ForEach-Object { "
+            "  $t=switch([int]$_.SMBIOSMemoryType){20{'DDR'}21{'DDR2'}24{'DDR3'}26{'DDR4'}34{'DDR5'}default{''}}; "
+            "  @{size_gb=[math]::Round($_.Capacity/1GB,0); speed=[int]$_.Speed; type=$t; serial=[string]$_.SerialNumber; slot=[string]$_.DeviceLocator} "
+            "}); "
+            "$pd=@(Get-PhysicalDisk -ErrorAction SilentlyContinue | ForEach-Object { "
+            "  $bt=[string]$_.BusType; $mt=[string]$_.MediaType; "
+            "  $label=if($bt -eq 'NVMe'){'SSD-NVMe'}elseif($mt){$mt}else{$bt}; "
+            "  @{model=[string]$_.FriendlyName; media_type=$label; serial=[string]$_.SerialNumber; size_gb=[math]::Round($_.Size/1GB,0); health_pct=if($_.HealthStatus -eq 'Healthy'){95}else{60}} "
+            "}); "
+            "$bl=@{}; try { Get-BitLockerVolume -ErrorAction SilentlyContinue | ForEach-Object { $bl[$_.MountPoint] = if($_.ProtectionStatus -eq 'On'){'Ativado'}else{'Desativado'} } } catch {}; "
+            "$gpus=@(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { @{name=[string]$_.Name; vram_mb=[math]::Round([double]$_.AdapterRAM/1MB,0)} }); "
+            "$audio=@(Get-CimInstance Win32_SoundDevice -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.Name }); "
+            "$printers=@(Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue | Select-Object -First 20 | ForEach-Object { @{name=[string]$_.Name; port=[string]$_.PortName} }); "
+            "$users=@(Get-LocalUser -ErrorAction SilentlyContinue | Where-Object { $_.Enabled } | Select-Object -First 25 | ForEach-Object { "
+            "  $isAdmin=$false; try { $isAdmin = [bool](Get-LocalGroupMember -Group 'Administradores','Administrators' -ErrorAction SilentlyContinue | Where-Object { $_.Name -like \"*$($_.Name)\" }) } catch {}; "
+            "  @{name=[string]$_.Name; privilege=if($isAdmin){'Administrador'}else{'Usuário'}} "
+            "}); "
+            "$mons=@(Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorID -ErrorAction SilentlyContinue | ForEach-Object { "
+            "  $mfg=([char[]]($_.ManufacturerName | Where-Object {$_ -gt 0}) -join '').Trim(); "
+            "  $mod=([char[]]($_.UserFriendlyName | Where-Object {$_ -gt 0}) -join '').Trim(); "
+            "  $ser=([char[]]($_.SerialNumberID | Where-Object {$_ -gt 0}) -join '').Trim(); "
+            "  @{manufacturer=$mfg; model=$mod; serial=$ser; date=(Get-Date -Format 'dd/MM/yyyy')} "
+            "}); "
+            "$pk=''; try { $k=(Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\SoftwareProtectionPlatform' -ErrorAction SilentlyContinue).BackupProductKeyDefault; if($k -and $k.Length -ge 5){ $pk='XXXXX-XXXXX-XXXXX-XXXXX-'+$k.Substring($k.Length-5) } } catch {}; "
+            "$pid=''; try { $pid=[string](Get-ItemProperty 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion' -ErrorAction SilentlyContinue).ProductId } catch {}; "
+            "$au=''; try { $auVal=(Get-ItemProperty 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\WindowsUpdate\\AU' -ErrorAction SilentlyContinue).NoAutoUpdate; $au=if($auVal -eq 1){'Desativado'}else{'Ativado'} } catch {}; "
+            "$temp=$null; try { $tz=Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue | Select-Object -First 1; if($tz){ $temp=[math]::Round(($tz.CurrentTemperature/10)-273.15,0) } } catch {}; "
+            "$bInfo=@{status=''; percent=$null; manufacturer=''; serial=''; health_pct=$null}; "
+            "if($bat){ $bInfo.percent=[int]$bat.EstimatedChargeRemaining; $bInfo.status=if($bat.BatteryStatus -eq 2){'CHARGING'}else{'DISCHARGING'}; $bInfo.manufacturer=[string]$bat.Name; $bInfo.serial=[string]$bat.DeviceID }; "
             "@{mb_m=[string]$bb.Manufacturer; mb_p=[string]$bb.Product; mb_v=[string]$bb.Version; mb_s=[string]$bb.SerialNumber; "
-            "bios=[string]$bios.SMBIOSBIOSVersion; bios_date=([string]$bios.ReleaseDate); "
-            "bat_pct=if($bat){[int]$bat.EstimatedChargeRemaining}else{-1}; "
-            "gw=[string]$gw; av=[string]$av; ram_slots=$ram} | ConvertTo-Json -Depth 4 -Compress"
+            "bios=[string]$bios.SMBIOSBIOSVersion; bios_date=([string]$bios.ReleaseDate); secure_boot=$sb; "
+            "cpu_phys=[int]$cs.NumberOfProcessors; cpu_temp=$temp; "
+            "bat_pct=if($bat){[int]$bat.EstimatedChargeRemaining}else{-1}; bat_info=$bInfo; "
+            "gw=[string]$gw; av=if($avObj){[string]$avObj.displayName}else{''}; "
+            "os_install=if($os.InstallDate){$os.InstallDate.ToString('dd/MM/yyyy')}else{''}; "
+            "pkey_masked=$pk; product_id=$pid; auto_update=$au; "
+            "ram_slots=$ram; physical_disks=$pd; bitlocker=$bl; gpus=$gpus; audio=$audio; printers=$printers; users=$users; monitors=$mons} "
+            "| ConvertTo-Json -Depth 5 -Compress"
         )
-        data = _run_powershell_json(ps, timeout=20)
+        data = _run_powershell_json(ps, timeout=30)
         if isinstance(data, dict):
             mb = result["motherboard"]
             mb["manufacturer"] = str(data.get("mb_m") or "").strip()
@@ -616,13 +799,43 @@ def collect_dossier_extras() -> Dict[str, Any]:
             mb["serial"] = str(data.get("mb_s") or "").strip()
             mb["bios"] = str(data.get("bios") or "").strip()
             mb["bios_date"] = str(data.get("bios_date") or "").strip()[:10]
-            if data.get("bat_pct") is not None and int(data.get("bat_pct")) >= 0:
-                result["battery"] = f"{data.get('bat_pct')}%"
+            mb["secure_boot"] = str(data.get("secure_boot") or "").strip()
+
+            result["cpu_physical_count"] = int(data.get("cpu_phys") or 1)
+            result["cpu_temp_c"] = data.get("cpu_temp")
+
+            bat_pct = data.get("bat_pct")
+            if bat_pct is not None and int(bat_pct) >= 0:
+                b_info = data.get("bat_info") or {}
+                st = str(b_info.get("status") or "").strip()
+                result["battery"] = f"{st} ({int(bat_pct)}%)" if st else f"{int(bat_pct)}%"
+                result["battery_info"] = b_info
                 result["device_class"] = "NOTEBOOK"
+
             result["gateway"] = str(data.get("gw") or "").strip()
+            try:
+                ip_val = get_local_ip()
+                if ip_val and not ip_val.startswith("127."):
+                    result["ip_range"] = str(ipaddress.ip_network(f"{ip_val}/24", strict=False))
+            except Exception:
+                pass
             result["antivirus"] = str(data.get("av") or "").strip()
-            if isinstance(data.get("ram_slots"), list):
-                result["ram_slots"] = data["ram_slots"]
+            result["antivirus_status"] = "OK" if result["antivirus"] else ""
+            result["os_details"] = {
+                "pkey_masked": str(data.get("pkey_masked") or "").strip(),
+                "product_id": str(data.get("product_id") or "").strip(),
+                "install_date": str(data.get("os_install") or "").strip(),
+                "auto_update": str(data.get("auto_update") or "").strip(),
+            }
+            result["ram_slots"] = _safe_list(data.get("ram_slots"))
+            result["physical_disks"] = _safe_list(data.get("physical_disks"))
+            if isinstance(data.get("bitlocker"), dict):
+                result["bitlocker_map"] = data["bitlocker"]
+            result["gpus"] = _safe_list(data.get("gpus"))
+            result["audio_devices"] = [str(x).strip() for x in _safe_list(data.get("audio")) if str(x).strip()]
+            result["printers"] = _safe_list(data.get("printers"))
+            result["user_profiles"] = _safe_list(data.get("users"))
+            result["monitors"] = _safe_list(data.get("monitors"))
 
     return result
 
@@ -802,16 +1015,40 @@ class MetricsCollector:
         if force_inventory or (now - self._last_inventory_ts) >= self._inventory_interval or not self._cached_identity:
             self._cached_identity = collect_system_identity()
             dossier = collect_dossier_extras()
+            bl_map = dossier.get("bitlocker_map") or {}
+            disks_list = collect_disks_inventory()
+            for dk in disks_list:
+                mp = str(dk.get("mountpoint") or "").rstrip("\\")
+                if mp in bl_map:
+                    dk["bitlocker"] = bl_map[mp]
+                elif str(dk.get("mountpoint") or "") in bl_map:
+                    dk["bitlocker"] = bl_map[str(dk.get("mountpoint"))]
+                dk.setdefault("type", "FIXED")
+
             inventory_payload = {
                 "collected_at": now,
                 "device_class": dossier.get("device_class", "DESKTOP"),
                 "motherboard": dossier.get("motherboard", {}),
                 "battery": dossier.get("battery", ""),
+                "battery_info": dossier.get("battery_info", {}),
                 "gateway": dossier.get("gateway", ""),
+                "ip_range": dossier.get("ip_range", ""),
+                "external_host": dossier.get("external_host", ""),
+                "geolocation_enabled": dossier.get("geolocation_enabled", ""),
                 "antivirus": dossier.get("antivirus", ""),
+                "antivirus_status": dossier.get("antivirus_status", ""),
+                "os_details": dossier.get("os_details", {}),
+                "cpu_physical_count": dossier.get("cpu_physical_count", 1),
+                "cpu_temp_c": dossier.get("cpu_temp_c"),
                 "ram_slots": dossier.get("ram_slots", []),
+                "physical_disks": dossier.get("physical_disks", []),
+                "user_profiles": dossier.get("user_profiles", []),
+                "printers": dossier.get("printers", []),
+                "audio_devices": dossier.get("audio_devices", []),
+                "gpus": dossier.get("gpus", []),
+                "monitors": dossier.get("monitors", []),
                 "boot_time": now - uptime_seconds if uptime_seconds > 0 else 0,
-                "disks": collect_disks_inventory(),
+                "disks": disks_list,
                 "interfaces": collect_network_interfaces(),
                 "installed_software": collect_installed_software(limit=300),
                 "running_services": collect_services(limit=80),
