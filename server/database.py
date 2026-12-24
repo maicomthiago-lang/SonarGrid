@@ -646,11 +646,133 @@ def _map_device_type_to_class(device_type: str) -> str:
     return "DESKTOP"
 
 
+def _normalize_hostname(value: Optional[str]) -> str:
+    """Normaliza hostname para correlação (lowercase, sem domínio .lan/.local e ignora IPs/genéricos)."""
+    s = (value or "").strip().lower()
+    if not s:
+        return ""
+    if re.match(r"^\d{1,3}(\.\d{1,3}){3}$", s):
+        return ""
+    short = s.split(".", 1)[0].strip()
+    if not short or short in ("localhost", "unknown", "desconhecido", "sem-agente", "router", "gateway"):
+        return ""
+    return short
+
+
+def _merge_disc_row_into_agent(conn: Any, host_id: str, disc_row: Any, now: float) -> str:
+    """Mescla campos patrimoniais de um host disc-* no host real e remove a duplicata."""
+    old = dict(disc_row)
+    disc_id = old["id"]
+    real_row = conn.execute("SELECT * FROM hosts WHERE id = ?", (host_id,)).fetchone()
+    if not real_row:
+        return disc_id
+    real = dict(real_row)
+    preserve_fields = [
+        "alias", "patrimonio", "codigo_qr", "codigo_barras", "codigo_rfid",
+        "local_nome", "departamento", "subdepartamento", "pessoa", "vinculo",
+        "responsavel", "local_fisico", "observacoes", "data_compra", "nota_fiscal",
+        "valor_compra", "custo_anual", "meses_depreciacao", "residuo",
+        "data_garantia", "garantia_estendida",
+    ]
+    set_clauses: List[str] = []
+    set_vals: List[Any] = []
+    for pf in preserve_fields:
+        old_val = old.get(pf)
+        cur_val = real.get(pf)
+        if old_val not in (None, "") and cur_val in (None, ""):
+            set_clauses.append(f"{pf} = ?")
+            set_vals.append(old_val)
+    if (
+        old.get("situacao") not in (None, "", "Descoberto", "Novo")
+        and real.get("situacao") in (None, "", "Descoberto", "Novo")
+    ):
+        set_clauses.append("situacao = ?")
+        set_vals.append(old["situacao"])
+    if (
+        old.get("group_name") not in (None, "", "Descobertos")
+        and real.get("group_name") in (None, "", "Geral", "Laboratório")
+    ):
+        set_clauses.append("group_name = ?")
+        set_vals.append(old["group_name"])
+    if old.get("first_seen") and real.get("first_seen") and float(old["first_seen"]) < float(real["first_seen"]):
+        set_clauses.append("first_seen = ?")
+        set_vals.append(old["first_seen"])
+    if not real.get("asset_status"):
+        set_clauses.append("asset_status = ?")
+        set_vals.append("Monitorado (agente instalado)")
+    if set_clauses:
+        set_vals.append(host_id)
+        conn.execute(f"UPDATE hosts SET {', '.join(set_clauses)} WHERE id = ?", set_vals)
+    conn.execute("UPDATE occurrences SET host_id = ? WHERE host_id = ?", (host_id, disc_id))
+    conn.execute("UPDATE host_history SET host_id = ? WHERE host_id = ?", (host_id, disc_id))
+    conn.execute(
+        "INSERT INTO host_history (host_id, campo, valor_anterior, valor_novo, autor, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (host_id, "Correlação automática", disc_id, "Duplicata mesclada (MAC/IP/Hostname)", "Sistema", now),
+    )
+    conn.execute("DELETE FROM hosts WHERE id = ?", (disc_id,))
+    return disc_id
+
+
+def _deduplicate_disc_for_agent(
+    conn: Any,
+    host_id: str,
+    mac_in: str,
+    ip_in: str,
+    hostname_in: str,
+    now: float,
+) -> List[str]:
+    """Encontra e mescla todos os registros disc-* que correspondam ao host real por MAC, IP ou hostname."""
+    mac_l = (mac_in or "").strip().lower()
+    ip_s = (ip_in or "").strip()
+    hn_norm = _normalize_hostname(hostname_in)
+    disc_rows = conn.execute("SELECT * FROM hosts WHERE id LIKE 'disc-%'").fetchall()
+    merged: List[str] = []
+    for dr in disc_rows:
+        d = dict(dr)
+        if d.get("id") == host_id:
+            continue
+        d_mac = (d.get("mac_address") or "").strip().lower()
+        d_ip = (d.get("ip_address") or "").strip()
+        d_hn = _normalize_hostname(d.get("hostname"))
+        if (
+            (mac_l and d_mac and mac_l == d_mac)
+            or (ip_s and d_ip and ip_s == d_ip)
+            or (hn_norm and d_hn and hn_norm == d_hn)
+        ):
+            merged.append(_merge_disc_row_into_agent(conn, host_id, dr, now))
+    return merged
+
+
+def deduplicate_hosts() -> Dict[str, Any]:
+    """Correlaciona e remove todas as duplicatas disc-* que correspondam a hosts com agente instalado."""
+    now = time.time()
+    merged_map: Dict[str, List[str]] = {}
+    with get_conn() as conn:
+        rows = conn.execute("SELECT * FROM hosts WHERE id NOT LIKE 'disc-%'").fetchall()
+        for r in rows:
+            d = dict(r)
+            if not _is_real_agent_host(d):
+                continue
+            merged = _deduplicate_disc_for_agent(
+                conn,
+                d["id"],
+                d.get("mac_address") or "",
+                d.get("ip_address") or "",
+                d.get("hostname") or "",
+                now,
+            )
+            if merged:
+                merged_map[d["id"]] = merged
+    total_removed = sum(len(v) for v in merged_map.values())
+    return {"ok": True, "removed": total_removed, "merged": merged_map}
+
+
 def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
     now = time.time()
     host_id = payload["host_id"]
     mac_in = (payload.get("mac_address") or "").strip().lower()
     ip_in = (payload.get("ip_address") or "").strip()
+    hostname_in = (payload.get("hostname") or host_id).strip()
     tags_json = json.dumps(payload.get("tags") or [], ensure_ascii=False)
     extra_json = json.dumps(payload.get("extra") or {}, ensure_ascii=False)
     inv_incoming = payload.get("inventory")
@@ -896,6 +1018,11 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
             """,
             (perf_lbl, final_ext_ip, final_local_nome, final_classe, host_id),
         )
+
+        # Remove quaisquer duplicatas disc-* que batam por MAC, IP ou hostname normalizado
+        merged_dups = _deduplicate_disc_for_agent(conn, host_id, mac_in, ip_in, hostname_in, now)
+        if merged_dups and not correlated_from:
+            correlated_from = merged_dups[0]
 
     if isinstance(software_list, list) and software_list:
         sync_host_software_meta(host_id, software_list)
@@ -1148,24 +1275,42 @@ def sync_discovered_to_hosts() -> int:
     """
     Garante que todos os dispositivos descobertos na rede existam na tabela `hosts`
     (permitindo editar patrimônio, local, responsável, observações, etc. antes mesmo do agente).
-    Quando o agente for instalado futuramente, ele correlaciona automaticamente por MAC ou IP.
+    Correlaciona automaticamente por MAC, IP ou hostname normalizado para evitar duplicidade.
     """
     now = time.time()
     all_hosts = list_hosts()
-    real_by_ip = {h["ip_address"]: h for h in all_hosts if h.get("has_agent") and h.get("ip_address")}
-    real_by_mac = {h["mac_address"].lower(): h for h in all_hosts if h.get("has_agent") and h.get("mac_address")}
+    real_hosts = [h for h in all_hosts if h.get("has_agent")]
+    real_by_ip = {h["ip_address"]: h for h in real_hosts if h.get("ip_address")}
+    real_by_mac = {h["mac_address"].lower(): h for h in real_hosts if h.get("mac_address")}
+    real_by_hn = {}
+    for h in real_hosts:
+        hn = _normalize_hostname(h.get("hostname"))
+        if hn:
+            real_by_hn[hn] = h
     synced = 0
 
     with get_conn() as conn:
+        for rh in real_hosts:
+            _deduplicate_disc_for_agent(
+                conn,
+                rh["id"],
+                rh.get("mac_address") or "",
+                rh.get("ip_address") or "",
+                rh.get("hostname") or "",
+                now,
+            )
+
         disc_rows = conn.execute("SELECT * FROM discovery_results").fetchall()
         for dr in disc_rows:
             r = dict(dr)
             ip = (r.get("ip_address") or "").strip()
             mac = (r.get("mac_address") or "").strip().lower()
+            raw_hn = (r.get("hostname") or "").strip()
+            hn_norm = _normalize_hostname(raw_hn)
             if not ip:
                 continue
             # Já possui agente real -> não cria duplicata nem sobrescreve dados ricos do agente
-            if (mac and mac in real_by_mac) or (ip in real_by_ip):
+            if (mac and mac in real_by_mac) or (ip in real_by_ip) or (hn_norm and hn_norm in real_by_hn):
                 continue
 
             disc_id = f"disc-{mac.replace(':', '')}" if mac else f"disc-ip-{ip.replace('.', '-')}"
@@ -1246,6 +1391,12 @@ def list_discovery_results() -> List[Dict[str, Any]]:
     hosts = list_hosts()
     real_by_ip = {h["ip_address"]: h for h in hosts if h.get("has_agent") and h.get("ip_address")}
     real_by_mac = {h["mac_address"].lower(): h for h in hosts if h.get("has_agent") and h.get("mac_address")}
+    real_by_hn = {}
+    for h in hosts:
+        if h.get("has_agent"):
+            hn = _normalize_hostname(h.get("hostname"))
+            if hn:
+                real_by_hn[hn] = h
     disc_by_ip = {h["ip_address"]: h for h in hosts if not h.get("has_agent") and h.get("ip_address")}
     disc_by_mac = {h["mac_address"].lower(): h for h in hosts if not h.get("has_agent") and h.get("mac_address")}
 
@@ -1257,7 +1408,12 @@ def list_discovery_results() -> List[Dict[str, Any]]:
             d["open_ports"] = json.loads(d.pop("open_ports_json", "[]") or "[]")
             d["is_alive"] = bool(d["is_alive"])
             mac_l = d["mac_address"].lower() if d.get("mac_address") else ""
-            matched_agent = real_by_ip.get(d["ip_address"]) or (real_by_mac.get(mac_l) if mac_l else None)
+            hn_norm = _normalize_hostname(d.get("hostname"))
+            matched_agent = (
+                real_by_ip.get(d["ip_address"])
+                or (real_by_mac.get(mac_l) if mac_l else None)
+                or (real_by_hn.get(hn_norm) if hn_norm else None)
+            )
             matched_disc = disc_by_ip.get(d["ip_address"]) or (disc_by_mac.get(mac_l) if mac_l else None)
             if matched_agent:
                 d["has_agent"] = True

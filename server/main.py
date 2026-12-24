@@ -400,6 +400,11 @@ def api_get_host(host_id: str):
     return host
 
 
+@app.post("/api/hosts/deduplicate")
+def api_deduplicate_hosts():
+    return db.deduplicate_hosts()
+
+
 @app.patch("/api/hosts/{host_id}")
 def api_update_host(host_id: str, payload: HostUpdatePayload):
     ok = db.update_host_meta(host_id, payload.alias, payload.group_name, payload.tags)
