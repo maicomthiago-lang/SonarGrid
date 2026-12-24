@@ -29,6 +29,11 @@ MSI_GITHUB_RELEASE_URL = os.environ.get(
     "SONARGRID_MSI_URL",
     "https://github.com/maicomthiago-lang/SonarGrid/releases/latest/download/SonarGridAgent.msi",
 )
+APK_LOCAL_PATH = BASE_DIR.parent / "agent-android" / "SonarGridAgent.apk"
+APK_GITHUB_RELEASE_URL = os.environ.get(
+    "SONARGRID_APK_URL",
+    "https://github.com/maicomthiago-lang/SonarGrid/releases/latest/download/SonarGridAgent.apk",
+)
 
 # v1: Foco em inventário e descoberta de rede (execução remota desabilitada por padrão no SaaS)
 ENABLE_REMOTE_TASKS = os.environ.get("SONARGRID_ENABLE_REMOTE_TASKS", "false").strip().lower() in ("1", "true", "yes")
@@ -317,6 +322,17 @@ def download_agent_msi():
             filename="SonarGridAgent.msi",
         )
     return RedirectResponse(url=MSI_GITHUB_RELEASE_URL, status_code=302)
+
+
+@app.get("/download/SonarGridAgent.apk")
+def download_agent_apk():
+    if APK_LOCAL_PATH.exists():
+        return FileResponse(
+            str(APK_LOCAL_PATH),
+            media_type="application/vnd.android.package-archive",
+            filename="SonarGridAgent.apk",
+        )
+    return RedirectResponse(url=APK_GITHUB_RELEASE_URL, status_code=302)
 
 
 @app.get("/download/agent.py")

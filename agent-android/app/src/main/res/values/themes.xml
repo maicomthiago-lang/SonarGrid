@@ -1,0 +1,7 @@
+<resources>
+    <style name="Theme.SonarGridAgent" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/sg_emerald</item>
+        <item name="android:statusBarColor">@color/sg_bg</item>
+        <item name="android:windowBackground">@color/sg_bg</item>
+    </style>
+</resources>

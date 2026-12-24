@@ -1,0 +1,7 @@
+<resources>
+    <color name="sg_bg">#0C1118</color>
+    <color name="sg_surface">#151D28</color>
+    <color name="sg_emerald">#10B981</color>
+    <color name="sg_text">#EEF2F6</color>
+    <color name="sg_muted">#9AA7B8</color>
+</resources>

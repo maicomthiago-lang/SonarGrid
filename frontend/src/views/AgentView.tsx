@@ -44,11 +44,16 @@ export function AgentView({
   return (
     <div className="space-y-4">
       <div className="sg-panel">
-        <div className="sg-panel-header">
+        <div className="sg-panel-header flex-wrap gap-2">
           <h2 className="text-sm font-semibold text-white">Configuração do Instalador</h2>
-          <a href="/download/SonarGridAgent.msi" className="sg-btn-primary sg-btn-sm">
-            <Download size={14} /> Baixar SonarGridAgent.msi
-          </a>
+          <div className="flex flex-wrap gap-2">
+            <a href="/download/SonarGridAgent.msi" className="sg-btn-primary sg-btn-sm">
+              <Download size={14} /> Baixar Windows (.msi)
+            </a>
+            <a href="/download/SonarGridAgent.apk" className="sg-btn sg-btn-sm">
+              <Download size={14} /> Baixar Android (.apk)
+            </a>
+          </div>
         </div>
         <div className="grid gap-4 p-4 md:grid-cols-3">
           <div>
