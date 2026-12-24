@@ -9,15 +9,24 @@ class AgentConfig(context: Context) {
     private val prefs = context.getSharedPreferences("sonargrid_agent", Context.MODE_PRIVATE)
 
     var serverUrl: String
-        get() = prefs.getString("server_url", "")?.trim()?.trimEnd('/') ?: ""
+        get() {
+            val saved = prefs.getString("server_url", "")?.trim()?.trimEnd('/') ?: ""
+            return saved.ifBlank { BuildConfig.DEFAULT_SERVER_URL }
+        }
         set(value) = prefs.edit().putString("server_url", value.trim().trimEnd('/')).apply()
 
     var agentToken: String
-        get() = prefs.getString("agent_token", "")?.trim() ?: ""
+        get() {
+            val saved = prefs.getString("agent_token", "")?.trim() ?: ""
+            return saved.ifBlank { BuildConfig.DEFAULT_AGENT_TOKEN }
+        }
         set(value) = prefs.edit().putString("agent_token", value.trim()).apply()
 
     var groupName: String
-        get() = prefs.getString("group_name", "Mobile")?.trim().takeUnless { it.isNullOrEmpty() } ?: "Mobile"
+        get() {
+            val saved = prefs.getString("group_name", "")?.trim() ?: ""
+            return saved.ifBlank { BuildConfig.DEFAULT_GROUP_NAME.ifBlank { "Mobile" } }
+        }
         set(value) = prefs.edit().putString("group_name", value.trim()).apply()
 
     var lastStatus: String

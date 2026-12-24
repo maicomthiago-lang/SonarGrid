@@ -7,12 +7,35 @@ android {
     namespace = "com.sonargrid.agent"
     compileSdk = 34
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
         applicationId = "com.sonargrid.agent"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "3.1.0"
+        versionCode = 2
+        versionName = "3.1.1"
+
+        val defaultServerUrl = (System.getenv("SONARGRID_SERVER_URL") ?: "")
+            .trim()
+            .trimEnd('/')
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        val defaultAgentToken = (System.getenv("SONARGRID_AGENT_TOKEN") ?: "")
+            .trim()
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+        val defaultGroupName = (System.getenv("SONARGRID_GROUP_NAME") ?: "Mobile")
+            .trim()
+            .ifBlank { "Mobile" }
+            .replace("\\", "\\\\")
+            .replace("\"", "\\\"")
+
+        buildConfigField("String", "DEFAULT_SERVER_URL", "\"$defaultServerUrl\"")
+        buildConfigField("String", "DEFAULT_AGENT_TOKEN", "\"$defaultAgentToken\"")
+        buildConfigField("String", "DEFAULT_GROUP_NAME", "\"$defaultGroupName\"")
     }
 
     buildTypes {

@@ -34,6 +34,10 @@ jobs:
 
       - name: Build Android APK (Debug / Signed for sideload)
         working-directory: agent-android
+        env:
+          SONARGRID_SERVER_URL: ${{ secrets.SONARGRID_SERVER_URL }}
+          SONARGRID_AGENT_TOKEN: ${{ secrets.SONARGRID_AGENT_TOKEN }}
+          SONARGRID_GROUP_NAME: ${{ secrets.SONARGRID_GROUP_NAME || 'Mobile' }}
         run: |
           gradle assembleDebug --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk SonarGridAgent.apk
