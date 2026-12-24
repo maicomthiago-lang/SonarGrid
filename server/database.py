@@ -654,14 +654,20 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
     extra_json = json.dumps(payload.get("extra") or {}, ensure_ascii=False)
     inv_incoming = payload.get("inventory")
     has_inventory = isinstance(inv_incoming, dict) and len(inv_incoming) > 0
-    inv_json = json.dumps(inv_incoming or {}, ensure_ascii=False)
+    inv_json = json.dumps(inv_incoming or {}, ensure_ascii=False).replace("\\u0000", "")
+    extra_json = extra_json.replace("\\u0000", "")
     software_list = (inv_incoming or {}).get("installed_software") if has_inventory else None
     sw_count = len(software_list) if isinstance(software_list, list) else int(payload.get("software_count") or 0)
     correlated_from: Optional[str] = None
 
     with get_conn() as conn:
         existing = conn.execute(
-            "SELECT id, alias, group_name, tags_json, inventory_json, software_count FROM hosts WHERE id = ?",
+            """
+            SELECT id, alias, group_name, tags_json, inventory_json, software_count,
+                   manufacturer, model, serial_number, domain, logged_user,
+                   external_ip, local_nome, classe
+            FROM hosts WHERE id = ?
+            """,
             (host_id,),
         ).fetchone()
         disc_match = None
@@ -680,6 +686,11 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
         if existing:
             final_inv_json = inv_json if has_inventory else (existing["inventory_json"] or "{}")
             final_sw_count = sw_count if has_inventory else int(existing["software_count"] or 0)
+            final_manufacturer = (payload.get("manufacturer") or "").strip() or (existing["manufacturer"] or "")
+            final_model = (payload.get("model") or "").strip() or (existing["model"] or "")
+            final_serial = (payload.get("serial_number") or "").strip() or (existing["serial_number"] or "")
+            final_domain = (payload.get("domain") or "").strip() or (existing["domain"] or "")
+            final_user = (payload.get("logged_user") or "").strip() or (existing["logged_user"] or "")
             conn.execute(
                 """
                 UPDATE hosts SET
@@ -700,11 +711,11 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
                     last_disk_pct = ?,
                     last_net_sent_kb = ?,
                     last_net_recv_kb = ?,
-                    manufacturer = COALESCE(NULLIF(?, ''), manufacturer),
-                    model = COALESCE(NULLIF(?, ''), model),
-                    serial_number = COALESCE(NULLIF(?, ''), serial_number),
-                    domain = COALESCE(NULLIF(?, ''), domain),
-                    logged_user = COALESCE(NULLIF(?, ''), logged_user),
+                    manufacturer = ?,
+                    model = ?,
+                    serial_number = ?,
+                    domain = ?,
+                    logged_user = ?,
                     software_count = ?,
                     inventory_json = ?,
                     extra_json = ?,
@@ -729,11 +740,11 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
                     float(payload.get("disk_pct") or 0),
                     float(payload.get("net_sent_kb") or 0),
                     float(payload.get("net_recv_kb") or 0),
-                    payload.get("manufacturer") or "",
-                    payload.get("model") or "",
-                    payload.get("serial_number") or "",
-                    payload.get("domain") or "",
-                    payload.get("logged_user") or "",
+                    final_manufacturer,
+                    final_model,
+                    final_serial,
+                    final_domain,
+                    final_user,
                     final_sw_count,
                     final_inv_json,
                     extra_json,
@@ -867,16 +878,22 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
         ext_ip = str(payload.get("external_ip") or "").strip()
         grp_val = str(payload.get("group_name") or "").strip()
         detected_class = str((inv_incoming or {}).get("device_class") or "").strip().upper()
+        cur_ext = (existing["external_ip"] or "") if existing else ""
+        cur_local = (existing["local_nome"] or "") if existing else ""
+        cur_classe = (existing["classe"] or "DESKTOP") if existing else "DESKTOP"
+        final_ext_ip = ext_ip or cur_ext
+        final_local_nome = cur_local if cur_local else grp_val
+        final_classe = detected_class or cur_classe
         conn.execute(
             """
             UPDATE hosts SET
                 performance_label = ?,
-                external_ip = COALESCE(NULLIF(?, ''), external_ip),
-                local_nome = CASE WHEN COALESCE(local_nome, '') = '' AND ? != '' THEN ? ELSE local_nome END,
-                classe = CASE WHEN ? != '' THEN ? ELSE classe END
+                external_ip = ?,
+                local_nome = ?,
+                classe = ?
             WHERE id = ?
             """,
-            (perf_lbl, ext_ip, grp_val, grp_val, detected_class, detected_class, host_id),
+            (perf_lbl, final_ext_ip, final_local_nome, final_classe, host_id),
         )
 
     if isinstance(software_list, list) and software_list:
@@ -1506,22 +1523,38 @@ def sync_host_software_meta(host_id: str, software_list: List[Dict[str, Any]]) -
     if not software_list:
         return
     today = time.strftime("%d/%m/%Y")
+    dedup: Dict[str, tuple] = {}
+    for sw in software_list:
+        if not isinstance(sw, dict):
+            continue
+        name = str(sw.get("name") or "").replace("\x00", "").strip()
+        if not name:
+            continue
+        version = str(sw.get("version") or "").replace("\x00", "").strip()
+        publisher = str(sw.get("publisher") or "").replace("\x00", "").strip()
+        install_date = str(sw.get("install_date") or "").replace("\x00", "").strip()
+        source = str(sw.get("source") or "").replace("\x00", "").strip().lower()
+        auto_class, auto_lic = _auto_classify_software_license(name, publisher, source)
+        dedup[name] = (host_id, name, version, publisher, auto_class, auto_lic, install_date, today)
+
+    rows = list(dedup.values())
+    if not rows:
+        return
+
+    chunk_size = 100
     with get_conn() as conn:
-        for sw in software_list:
-            name = str(sw.get("name") or "").strip()
-            if not name:
-                continue
-            version = str(sw.get("version") or "").strip()
-            publisher = str(sw.get("publisher") or "").strip()
-            install_date = str(sw.get("install_date") or "").strip()
-            source = str(sw.get("source") or "").strip().lower()
-            auto_class, auto_lic = _auto_classify_software_license(name, publisher, source)
+        for i in range(0, len(rows), chunk_size):
+            chunk = rows[i : i + chunk_size]
+            placeholders = ", ".join(["(?, ?, ?, ?, ?, ?, ?, ?)"] * len(chunk))
+            flat_params: List[Any] = []
+            for r in chunk:
+                flat_params.extend(r)
             conn.execute(
-                """
+                f"""
                 INSERT INTO host_software_meta (
                     host_id, software_name, version, publisher, classificacao,
                     licenciado, data_instalacao, primeiro_inventario
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES {placeholders}
                 ON CONFLICT(host_id, software_name) DO UPDATE SET
                     version = COALESCE(NULLIF(excluded.version, ''), host_software_meta.version),
                     publisher = COALESCE(NULLIF(excluded.publisher, ''), host_software_meta.publisher),
@@ -1533,7 +1566,7 @@ def sync_host_software_meta(host_id: str, software_list: List[Dict[str, Any]]) -
                         WHEN host_software_meta.licenciado = 0 AND host_software_meta.classificacao IN ('', 'Não gerenciado') AND excluded.licenciado = 1
                         THEN 1 ELSE host_software_meta.licenciado END
                 """,
-                (host_id, name, version, publisher, auto_class, auto_lic, install_date, today),
+                flat_params,
             )
 
 

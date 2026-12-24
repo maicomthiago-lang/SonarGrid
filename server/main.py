@@ -270,7 +270,13 @@ def agent_heartbeat(payload: HeartbeatPayload, request: Request):
         data["ip_address"] = client_ip
     if not data.get("external_ip") and client_ip:
         data["external_ip"] = client_ip
-    res = db.upsert_host_heartbeat(data)
+    try:
+        res = db.upsert_host_heartbeat(data)
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Erro ao gravar heartbeat ({type(exc).__name__}): {str(exc)[:240]}",
+        )
     return {"ok": True, "mode": "full" if ENABLE_REMOTE_TASKS else "inventory", **res}
 
 
