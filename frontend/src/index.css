@@ -1,0 +1,58 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html,
+  body {
+    background-color: #090e17;
+    color: #e2e8f0;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #334155 #0b1220;
+  }
+
+  *::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  *::-webkit-scrollbar-track {
+    background: #0b1220;
+  }
+  *::-webkit-scrollbar-thumb {
+    background-color: #334155;
+    border-radius: 99px;
+  }
+}
+
+@layer components {
+  .sg-btn {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-700/80 bg-slate-800/80 px-3 py-1.5 text-sm font-medium text-slate-100 transition hover:border-slate-500 hover:bg-slate-700 disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .sg-btn-primary {
+    @apply inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500 px-3.5 py-1.5 text-sm font-semibold text-slate-950 transition hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40;
+  }
+  .sg-btn-sm {
+    @apply px-2.5 py-1 text-xs;
+  }
+  .sg-input {
+    @apply w-full rounded-lg border border-slate-700/80 bg-sg-input px-3 py-1.5 text-sm text-slate-100 placeholder-slate-500 outline-none transition focus:border-emerald-500;
+  }
+  .sg-panel {
+    @apply overflow-hidden rounded-xl border border-slate-800/90 bg-sg-surface/95 shadow-lg;
+  }
+  .sg-panel-header {
+    @apply flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 px-4 py-3;
+  }
+  .sg-badge {
+    @apply inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}

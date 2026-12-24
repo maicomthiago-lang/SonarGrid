@@ -1058,8 +1058,11 @@ def api_health():
     return {"status": "ok"}
 
 
-# Arquivos estáticos e SPA fallback
+# Arquivos estáticos e SPA fallback (prioriza build React em frontend/dist; mantém server/static como backup)
+FRONTEND_DIST = BASE_DIR.parent / "frontend" / "dist"
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+if (FRONTEND_DIST / "assets").exists():
+    app.mount("/assets", StaticFiles(directory=str(FRONTEND_DIST / "assets")), name="react-assets")
 
 
 @app.get("/styles.css")
@@ -1072,6 +1075,14 @@ def serve_app_js():
     return FileResponse(str(STATIC_DIR / "app.js"), media_type="application/javascript")
 
 
+@app.get("/legacy")
+def serve_legacy_index():
+    return FileResponse(str(STATIC_DIR / "index.html"))
+
+
 @app.get("/")
 def serve_index():
+    react_index = FRONTEND_DIST / "index.html"
+    if react_index.exists():
+        return FileResponse(str(react_index))
     return FileResponse(str(STATIC_DIR / "index.html"))

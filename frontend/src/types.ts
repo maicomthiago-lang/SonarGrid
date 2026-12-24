@@ -1,0 +1,320 @@
+export type ViewId =
+  | "overview"
+  | "dashboard"
+  | "hosts"
+  | "asset"
+  | "discovery"
+  | "tasks"
+  | "agent"
+  | "billing";
+
+export type AssetTabId =
+  | "principal"
+  | "ocorrencias"
+  | "softwares"
+  | "processos"
+  | "performance"
+  | "dossie";
+
+export interface AppConfig {
+  name: string;
+  version: string;
+  mode: "inventory" | "full";
+  enable_remote_tasks: boolean;
+  msi_available_locally: boolean;
+  msi_download_url: string;
+}
+
+export interface HostDisk {
+  device?: string;
+  mountpoint?: string;
+  fstype?: string;
+  total_gb?: number;
+  used_gb?: number;
+  free_gb?: number;
+  percent?: number;
+}
+
+export interface HostInterface {
+  name?: string;
+  ip?: string;
+  netmask?: string;
+  mac?: string;
+  is_up?: boolean;
+  speed_mbps?: number;
+}
+
+export interface HostProcess {
+  pid?: number;
+  name?: string;
+  user?: string;
+  cpu_pct?: number;
+  ram_mb?: number;
+}
+
+export interface HostService {
+  name?: string;
+  display_name?: string;
+  status?: string;
+}
+
+export interface HostInventory {
+  device_class?: string;
+  motherboard?: {
+    manufacturer?: string;
+    model?: string;
+    version?: string;
+    serial?: string;
+    bios?: string;
+    bios_date?: string;
+  };
+  battery?: string;
+  gateway?: string;
+  antivirus?: string;
+  ram_slots?: { size_gb?: number; speed?: number; serial?: string; slot?: string }[];
+  disks?: HostDisk[];
+  interfaces?: HostInterface[];
+  installed_software?: { name: string; version?: string; publisher?: string; install_date?: string; source?: string }[];
+  running_services?: HostService[];
+  processes?: HostProcess[];
+}
+
+export interface Host {
+  id: string;
+  hostname: string;
+  alias?: string | null;
+  ip_address?: string;
+  mac_address?: string;
+  external_ip?: string;
+  os_name?: string;
+  os_version?: string;
+  arch?: string;
+  cpu_model?: string;
+  cpu_cores?: number;
+  ram_total_mb?: number;
+  disk_total_gb?: number;
+  uptime_seconds?: number;
+  agent_version?: string;
+  group_name?: string;
+  last_cpu_pct?: number;
+  last_ram_pct?: number;
+  last_disk_pct?: number;
+  manufacturer?: string;
+  model?: string;
+  serial_number?: string;
+  domain?: string;
+  logged_user?: string;
+  software_count?: number;
+  situacao?: string;
+  classe?: string;
+  patrimonio?: string;
+  codigo_qr?: string;
+  codigo_barras?: string;
+  codigo_rfid?: string;
+  local_nome?: string;
+  departamento?: string;
+  subdepartamento?: string;
+  pessoa?: string;
+  vinculo?: string;
+  responsavel?: string;
+  local_fisico?: string;
+  asset_status?: string;
+  observacoes?: string;
+  data_compra?: string;
+  nota_fiscal?: string;
+  valor_compra?: string;
+  custo_anual?: string;
+  meses_depreciacao?: number;
+  residuo?: string;
+  data_garantia?: string;
+  garantia_estendida?: string;
+  performance_label?: string;
+  disk_health_pct?: number;
+  first_seen?: number;
+  last_seen?: number;
+  status: "online" | "offline";
+  has_agent: boolean;
+  inventory?: HostInventory;
+  extra?: Record<string, unknown>;
+}
+
+export interface OverviewAlert {
+  severity: "critical" | "warning";
+  host_id: string;
+  host_name: string;
+  message: string;
+}
+
+export interface OverviewStats {
+  hosts_total: number;
+  hosts_online: number;
+  hosts_offline: number;
+  avg_cpu_pct: number;
+  avg_ram_pct: number;
+  avg_disk_pct: number;
+  pending_tasks: number;
+  failed_tasks: number;
+  total_tasks: number;
+  discovered_count: number;
+  os_breakdown: Record<string, number>;
+  alerts: OverviewAlert[];
+}
+
+export interface DiscoveryResult {
+  ip_address: string;
+  hostname?: string;
+  mac_address?: string;
+  vendor?: string;
+  model?: string;
+  serial_number?: string;
+  device_type?: string;
+  http_title?: string;
+  is_alive: boolean;
+  open_ports: number[];
+  latency_ms?: number | null;
+  reported_by_host_id?: string;
+  has_agent: boolean;
+  agent_host_id?: string | null;
+  agent_status?: string | null;
+  agent_hostname?: string | null;
+  asset_host_id?: string | null;
+}
+
+export interface DiscoveryState {
+  scan_running: boolean;
+  default_subnet: string;
+  local_ip: string;
+  latest_scan?: {
+    subnet: string;
+    total_ips: number;
+    alive_count: number;
+    status: string;
+    started_at: number;
+    finished_at?: number;
+  } | null;
+  results: DiscoveryResult[];
+}
+
+export interface SoftwareItem {
+  software_name: string;
+  version?: string;
+  publisher?: string;
+  classe?: string;
+  classificacao?: string;
+  data_instalacao?: string;
+  primeiro_inventario?: string;
+  data_utilizacao?: string;
+  nivel_uso?: string;
+  licenciado: boolean;
+  pkey?: string;
+  pid?: string;
+}
+
+export interface OccurrenceItem {
+  id: number;
+  host_id: string;
+  tipo: string;
+  titulo: string;
+  descricao?: string;
+  autor: string;
+  created_at: number;
+}
+
+export interface HistoryItem {
+  id: number;
+  campo: string;
+  valor_anterior?: string;
+  valor_novo?: string;
+  autor: string;
+  created_at: number;
+}
+
+export interface PerformanceData {
+  host_id: string;
+  days: number;
+  samples: number;
+  performance_label: string;
+  performance_desc: string;
+  avg_cpu_pct: number;
+  avg_ram_pct: number;
+  disk_health_pct: number;
+  disk_free_pct: number;
+  disk_free_gb: number;
+  disk_total_gb: number;
+  hourly: { label: string; cpu: number; ram: number }[];
+  weekday: { label: string; cpu: number; ram: number }[];
+}
+
+export interface TaskItem {
+  id: string;
+  host_id: string;
+  host_name?: string;
+  title: string;
+  shell: string;
+  command: string;
+  status: string;
+  exit_code?: number | null;
+  stdout?: string;
+  stderr?: string;
+  created_at: number;
+}
+
+export interface SettingsData {
+  agent_token: string;
+  server_url: string;
+  local_ip: string;
+  default_subnet: string;
+  offline_threshold_seconds: number;
+}
+
+export interface RemoteInstallResultItem {
+  ip: string;
+  status: "success" | "failed" | "manual_required" | "command_ready";
+  message: string;
+  output?: string;
+}
+
+export interface BillingPlan {
+  id: string;
+  name: string;
+  description: string;
+  price_cents: number;
+  billing_cycle: "trial" | "monthly" | "yearly" | string;
+  is_recommended?: boolean;
+  limits: {
+    max_assets: number;
+    max_users: number;
+    priority_support?: boolean;
+  };
+}
+
+export interface BillingStatus {
+  allowed: boolean;
+  in_grace_period?: boolean;
+  allow_simulation?: boolean;
+  status: "trialing" | "active" | "past_due" | "canceled" | string;
+  message: string;
+  subscription?: {
+    plan_id?: string;
+    plan_name?: string;
+    price_cents?: number;
+    billing_cycle?: string;
+    current_period_end?: number;
+    grace_period_days?: number;
+  };
+  usage?: {
+    assets_count?: number;
+  };
+  limits?: {
+    max_assets?: number;
+    max_users?: number;
+  };
+}
+
+export interface BillingEvent {
+  id?: number;
+  created_at: number;
+  gateway: string;
+  event_type: string;
+  status: string;
+}
