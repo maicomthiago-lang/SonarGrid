@@ -491,19 +491,39 @@ export function AssetView({
 
             <div className="grid grid-cols-[135px_1fr] items-center gap-2 text-xs">
               <label className="text-slate-400">Garantia / Estendida</label>
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  className="sg-input py-1.5 text-xs"
-                  placeholder="DD/MM/AAAA"
-                  value={String(form.data_garantia || "")}
-                  onChange={(e) => setField("data_garantia", e.target.value)}
-                />
-                <input
-                  className="sg-input py-1.5 text-xs"
-                  placeholder="Estendida"
-                  value={String(form.garantia_estendida || "")}
-                  onChange={(e) => setField("garantia_estendida", e.target.value)}
-                />
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-2 gap-2">
+                  <input
+                    className="sg-input py-1.5 text-xs"
+                    placeholder="DD/MM/AAAA"
+                    value={String(form.data_garantia || "")}
+                    onChange={(e) => setField("data_garantia", e.target.value)}
+                  />
+                  <input
+                    className="sg-input py-1.5 text-xs"
+                    placeholder="Estendida"
+                    value={String(form.garantia_estendida || "")}
+                    onChange={(e) => setField("garantia_estendida", e.target.value)}
+                  />
+                </div>
+                {(() => {
+                  const gDate = parseDateBR(String(form.data_garantia || ""));
+                  if (!gDate) return null;
+                  const expired = gDate.getTime() < Date.now();
+                  return (
+                    <span
+                      className={`inline-flex items-center rounded px-2 py-0.5 text-[11px] font-medium ${
+                        expired
+                          ? "bg-rose-500/15 text-rose-300 border border-rose-500/30"
+                          : "bg-emerald-500/15 text-emerald-300 border border-emerald-500/30"
+                      }`}
+                    >
+                      {expired
+                        ? `Garantia expirada em ${gDate.toLocaleDateString("pt-BR")}`
+                        : `Garantia vigente até ${gDate.toLocaleDateString("pt-BR")}`}
+                    </span>
+                  );
+                })()}
               </div>
             </div>
             <div className="grid grid-cols-[135px_1fr] gap-2 text-xs">
@@ -915,9 +935,17 @@ export function AssetView({
         const physDisks = inv.physical_disks || [];
         const disksList = inv.disks || [];
         const ifacesList = inv.interfaces || [];
-        const profilesList = inv.user_profiles || [];
+        const fixMojibake = (s: string) =>
+          s
+            .replace(/Usu\uFFFDrio/gi, "Usuário")
+            .replace(/^\uFFFDudio/i, "Áudio")
+            .replace(/\uFFFDudio/gi, "Áudio");
+        const profilesList = (inv.user_profiles || []).map((p) => ({
+          ...p,
+          privilege: fixMojibake(String(p.privilege || "")),
+        }));
         const printersList = inv.printers || [];
-        const audioList = inv.audio_devices || [];
+        const audioList = (inv.audio_devices || []).map((a) => fixMojibake(String(a || "")));
         const gpusList = inv.gpus || [];
         const monitorsList = inv.monitors || [];
         const procsList = inv.processes || [];

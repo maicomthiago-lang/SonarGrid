@@ -123,8 +123,12 @@ def get_mac_address() -> str:
 
 def _run_powershell_json(script: str, timeout: int = 20) -> Any:
     try:
+        utf8_prefix = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            "$OutputEncoding = [System.Text.Encoding]::UTF8; "
+        )
         proc = subprocess.run(
-            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+            ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", utf8_prefix + script],
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -764,9 +768,10 @@ def collect_dossier_extras() -> Dict[str, Any]:
             "$gpus=@(Get-CimInstance Win32_VideoController -ErrorAction SilentlyContinue | ForEach-Object { @{name=[string]$_.Name; vram_mb=[math]::Round([double]$_.AdapterRAM/1MB,0)} }); "
             "$audio=@(Get-CimInstance Win32_SoundDevice -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.Name }); "
             "$printers=@(Get-CimInstance Win32_Printer -ErrorAction SilentlyContinue | Select-Object -First 20 | ForEach-Object { @{name=[string]$_.Name; port=[string]$_.PortName} }); "
+            "$adminNames=@(); try { $adminNames = @(Get-LocalGroupMember -SID 'S-1-5-32-544' -ErrorAction SilentlyContinue | ForEach-Object { ($_.Name -split '\\\\')[-1].ToLower() }) } catch {}; "
             "$users=@(Get-LocalUser -ErrorAction SilentlyContinue | Where-Object { $_.Enabled } | Select-Object -First 25 | ForEach-Object { "
-            "  $isAdmin=$false; try { $isAdmin = [bool](Get-LocalGroupMember -Group 'Administradores','Administrators' -ErrorAction SilentlyContinue | Where-Object { $_.Name -like \"*$($_.Name)\" }) } catch {}; "
-            "  @{name=[string]$_.Name; privilege=if($isAdmin){'Administrador'}else{'Usuário'}} "
+            "  $un=[string]$_.Name; $isAdmin=($adminNames -contains $un.ToLower()); "
+            "  @{name=$un; privilege=if($isAdmin){'Administrador'}else{'Usuário'}} "
             "}); "
             "$mons=@(Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorID -ErrorAction SilentlyContinue | ForEach-Object { "
             "  $mfg=([char[]]($_.ManufacturerName | Where-Object {$_ -gt 0}) -join '').Trim(); "
