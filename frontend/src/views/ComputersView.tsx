@@ -1,8 +1,19 @@
 import { useMemo, useState } from "react";
-import { Download, Printer, RefreshCw } from "lucide-react";
+import { Download, Pencil, Printer, RefreshCw, Trash2, X } from "lucide-react";
+import { api } from "../api";
 import { PerfBadge, StatusBadge } from "../components/Charts";
 import type { Host } from "../types";
-import { SITUACOES, downloadTextFile, formatTime } from "../utils";
+import { ASSET_CLASSES, SITUACOES, downloadTextFile, formatTime } from "../utils";
+
+type EditFormState = {
+  alias: string;
+  situacao: string;
+  classe: string;
+  local_nome: string;
+  patrimonio: string;
+  responsavel: string;
+  observacoes: string;
+};
 
 export function ComputersView({
   hosts,
@@ -21,6 +32,19 @@ export function ComputersView({
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [pageSize, setPageSize] = useState(25);
   const [currentPage, setCurrentPage] = useState(1);
+  const [editingHost, setEditingHost] = useState<Host | null>(null);
+  const [editForm, setEditForm] = useState<EditFormState>({
+    alias: "",
+    situacao: "Novo",
+    classe: "DESKTOP",
+    local_nome: "",
+    patrimonio: "",
+    responsavel: "",
+    observacoes: "",
+  });
+  const [saving, setSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
 
   const locals = useMemo(
     () => Array.from(new Set(hosts.map((h) => h.local_nome || h.group_name || "Geral"))).sort(),
@@ -90,6 +114,92 @@ export function ComputersView({
     onToast(`Exportado ${filtered.length} registro(s)!`);
   };
 
+  const openEditModal = (h: Host) => {
+    setEditingHost(h);
+    setEditForm({
+      alias: h.alias || h.hostname || "",
+      situacao: h.situacao || "Novo",
+      classe: h.classe || "DESKTOP",
+      local_nome: h.local_nome || h.group_name || "",
+      patrimonio: h.patrimonio || "",
+      responsavel: h.responsavel || "",
+      observacoes: h.observacoes || "",
+    });
+  };
+
+  const saveEdit = async () => {
+    if (!editingHost) return;
+    setSaving(true);
+    try {
+      await api(`/api/hosts/${encodeURIComponent(editingHost.id)}/asset`, {
+        method: "PUT",
+        body: JSON.stringify({
+          alias: editForm.alias.trim(),
+          situacao: editForm.situacao,
+          classe: editForm.classe,
+          local_nome: editForm.local_nome.trim(),
+          group_name: editForm.local_nome.trim() || undefined,
+          patrimonio: editForm.patrimonio.trim(),
+          responsavel: editForm.responsavel.trim(),
+          observacoes: editForm.observacoes.trim(),
+        }),
+      });
+      onToast(`Host "${editForm.alias.trim() || editingHost.hostname}" atualizado!`);
+      setEditingHost(null);
+      onRefresh();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Erro ao atualizar host.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteHost = async (h: Host) => {
+    const label = h.alias || h.hostname;
+    if (!window.confirm(`Tem certeza que deseja excluir o host "${label}"?\n\nTodo o histórico e inventário serão removidos.`)) {
+      return;
+    }
+    setDeletingId(h.id);
+    try {
+      await api(`/api/hosts/${encodeURIComponent(h.id)}`, { method: "DELETE" });
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        next.delete(h.id);
+        return next;
+      });
+      onToast(`Host "${label}" excluído.`);
+      onRefresh();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Erro ao excluir host.");
+    } finally {
+      setDeletingId(null);
+    }
+  };
+
+  const handleBulkDelete = async () => {
+    const ids = Array.from(selectedIds);
+    if (!ids.length) return;
+    if (!window.confirm(`Excluir ${ids.length} host(s) selecionado(s)?\n\nEssa ação não pode ser desfeita.`)) {
+      return;
+    }
+    setBulkDeleting(true);
+    let okCount = 0;
+    try {
+      for (const id of ids) {
+        await api(`/api/hosts/${encodeURIComponent(id)}`, { method: "DELETE" });
+        okCount++;
+      }
+      setSelectedIds(new Set());
+      onToast(`${okCount} host(s) excluído(s).`);
+      onRefresh();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Erro ao excluir hosts selecionados.");
+      onRefresh();
+    } finally {
+      setBulkDeleting(false);
+    }
+  };
+
   return (
     <div className="space-y-3">
       <div className="no-print flex flex-wrap items-center gap-2">
@@ -105,6 +215,16 @@ export function ComputersView({
         <button type="button" className="sg-btn" onClick={() => window.print()}>
           <Printer size={14} /> Imprimir
         </button>
+        {selectedIds.size > 0 && (
+          <button
+            type="button"
+            className="sg-btn border-rose-500/40 text-rose-300 hover:bg-rose-500/15"
+            disabled={bulkDeleting}
+            onClick={handleBulkDelete}
+          >
+            <Trash2 size={14} /> {bulkDeleting ? "Excluindo..." : `Excluir selecionados (${selectedIds.size})`}
+          </button>
+        )}
         <span className="sg-badge ml-auto bg-slate-800 text-slate-300">{selectedIds.size} selecionado(s)</span>
       </div>
 
@@ -171,6 +291,7 @@ export function ComputersView({
                 <th className="px-3 py-2.5">Modelo</th>
                 <th className="px-3 py-2.5">SO</th>
                 <th className="px-3 py-2.5">Agente</th>
+                <th className="no-print px-3 py-2.5 text-right">Ações</th>
               </tr>
               <tr className="bg-slate-950/60 normal-case">
                 <th />
@@ -234,12 +355,13 @@ export function ComputersView({
                   />
                 </th>
                 <th />
+                <th className="no-print" />
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70">
               {!pageItems.length ? (
                 <tr>
-                  <td colSpan={12} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={13} className="px-4 py-8 text-center text-slate-500">
                     Nenhum ativo encontrado com os filtros atuais.
                   </td>
                 </tr>
@@ -290,6 +412,27 @@ export function ComputersView({
                         <span className="sg-badge bg-slate-800 text-slate-400">Sem agente</span>
                       )}
                     </td>
+                    <td className="no-print px-3 py-2.5 text-right whitespace-nowrap">
+                      <div className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          className="sg-btn sg-btn-sm"
+                          title="Editar host"
+                          onClick={() => openEditModal(h)}
+                        >
+                          <Pencil size={13} />
+                        </button>
+                        <button
+                          type="button"
+                          className="sg-btn sg-btn-sm border-rose-500/30 text-rose-300 hover:bg-rose-500/15"
+                          title="Excluir host"
+                          disabled={deletingId === h.id}
+                          onClick={() => handleDeleteHost(h)}
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    </td>
                   </tr>
                 ))
               )}
@@ -338,6 +481,132 @@ export function ComputersView({
           </div>
         </div>
       </div>
+
+      {editingHost && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+          onClick={() => !saving && setEditingHost(null)}
+        >
+          <div
+            className="sg-panel w-full max-w-lg border border-slate-700 bg-slate-900 p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-4 flex items-center justify-between border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-sm font-semibold text-white">Editar host</h3>
+                <p className="text-xs text-slate-400">
+                  {editingHost.hostname} {editingHost.ip_address ? `· ${editingHost.ip_address}` : ""}
+                </p>
+              </div>
+              <button
+                type="button"
+                className="sg-btn sg-btn-sm"
+                onClick={() => setEditingHost(null)}
+                disabled={saving}
+              >
+                <X size={14} />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+              <label className="block sm:col-span-2">
+                <span className="mb-1 block text-slate-400">Nome / Apelido</span>
+                <input
+                  className="sg-input w-full"
+                  value={editForm.alias}
+                  onChange={(e) => setEditForm({ ...editForm, alias: e.target.value })}
+                />
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-slate-400">Situação</span>
+                <select
+                  className="sg-input w-full"
+                  value={editForm.situacao}
+                  onChange={(e) => setEditForm({ ...editForm, situacao: e.target.value })}
+                >
+                  {SITUACOES.map((s) => (
+                    <option key={s} value={s}>
+                      {s}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-slate-400">Classe</span>
+                <select
+                  className="sg-input w-full"
+                  value={editForm.classe}
+                  onChange={(e) => setEditForm({ ...editForm, classe: e.target.value })}
+                >
+                  {ASSET_CLASSES.map((c) => (
+                    <option key={c} value={c}>
+                      {c}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-slate-400">Local / Grupo</span>
+                <input
+                  className="sg-input w-full"
+                  value={editForm.local_nome}
+                  onChange={(e) => setEditForm({ ...editForm, local_nome: e.target.value })}
+                />
+              </label>
+
+              <label className="block">
+                <span className="mb-1 block text-slate-400">Patrimônio</span>
+                <input
+                  className="sg-input w-full"
+                  value={editForm.patrimonio}
+                  onChange={(e) => setEditForm({ ...editForm, patrimonio: e.target.value })}
+                />
+              </label>
+
+              <label className="block sm:col-span-2">
+                <span className="mb-1 block text-slate-400">Responsável</span>
+                <input
+                  className="sg-input w-full"
+                  value={editForm.responsavel}
+                  onChange={(e) => setEditForm({ ...editForm, responsavel: e.target.value })}
+                />
+              </label>
+
+              <label className="block sm:col-span-2">
+                <span className="mb-1 block text-slate-400">Observações</span>
+                <textarea
+                  className="sg-input w-full"
+                  rows={2}
+                  value={editForm.observacoes}
+                  onChange={(e) => setEditForm({ ...editForm, observacoes: e.target.value })}
+                />
+              </label>
+            </div>
+
+            <div className="mt-5 flex items-center justify-end gap-2 border-t border-slate-800 pt-3">
+              <button
+                type="button"
+                className="sg-btn"
+                onClick={() => setEditingHost(null)}
+                disabled={saving}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="sg-btn sg-btn-primary"
+                onClick={saveEdit}
+                disabled={saving}
+              >
+                {saving ? "Salvando..." : "Salvar alterações"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
