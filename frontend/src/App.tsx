@@ -22,6 +22,8 @@ import { DiscoveryView } from "./views/DiscoveryView";
 import { OverviewView } from "./views/OverviewView";
 import { TasksView } from "./views/TasksView";
 
+const AUTO_REFRESH_MS = 15 * 60 * 1000; // 15 minutos
+
 const VIEW_META: Record<ViewId, [string, string]> = {
   overview: ["Visão Geral", "Resumo executivo dos ativos monitorados e descoberta de rede."],
   dashboard: ["Dashboard Executivo", "Indicadores, gráficos de saúde e conformidade em tempo real."],
@@ -76,7 +78,7 @@ export function App() {
       setSettings(st);
       setTasks(ts.tasks || []);
       if (bil) setBillingStatus(bil);
-      setLastRefresh(`Atualizado às ${new Date().toLocaleTimeString("pt-BR")}`);
+      setLastRefresh(`Atualizado às ${new Date().toLocaleTimeString("pt-BR")} · auto 15 min`);
       await refreshDiscovery();
     } catch (e) {
       showToast(`Erro ao atualizar dados: ${(e as Error).message}`);
@@ -85,7 +87,7 @@ export function App() {
 
   useEffect(() => {
     refreshAll();
-    const id = window.setInterval(refreshAll, 15000);
+    const id = window.setInterval(refreshAll, AUTO_REFRESH_MS);
     return () => window.clearInterval(id);
   }, [refreshAll]);
 

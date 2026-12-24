@@ -2270,7 +2270,7 @@ document.addEventListener("DOMContentLoaded", () => {
   });
 
   refreshAll();
-  state.refreshTimer = setInterval(refreshAll, 15000);
+  state.refreshTimer = setInterval(refreshAll, 15 * 60 * 1000);
   initFloatingHorizontalScroll();
 });
 
