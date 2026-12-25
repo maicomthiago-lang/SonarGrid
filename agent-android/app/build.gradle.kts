@@ -15,8 +15,8 @@ android {
         applicationId = "com.sonargrid.agent"
         minSdk = 24
         targetSdk = 34
-        versionCode = 7
-        versionName = "3.3.2"
+        versionCode = 8
+        versionName = "3.4.0"
 
         val defaultServerUrl = (System.getenv("SONARGRID_SERVER_URL") ?: "")
             .trim()
