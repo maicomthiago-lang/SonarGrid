@@ -60,6 +60,11 @@ Write-InstallLog "config.json gravado em $ConfigPath (server=$cleanServer, group
 # Permite que o icone da bandeja (usuario comum) leia status e grave apply_update.flag
 try {
     & icacls.exe $DataDir /grant "*S-1-5-32-545:(OI)(CI)M" /T /Q | Out-Null
+    $icaclsExit = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
+    if ($icaclsExit -ne 0) {
+        Write-InstallLog "AVISO: icacls retornou codigo $icaclsExit em $DataDir."
+    }
 } catch {
     Write-InstallLog "AVISO: Nao foi possivel ajustar permissoes em $DataDir ($($_.Exception.Message))."
 }
@@ -74,41 +79,86 @@ if ($cleanServer -and $cleanServer -notmatch "seu-servidor\.sonargrid\.app") {
     }
 }
 
+# Encerra instancias antigas antes de recriar a tarefa
+try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
+try { Get-Process -Name "sonargrid-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
+try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue } catch {}
+
 # Registra Tarefa Agendada como SYSTEM (inicia no boot sem precisar de login)
 $ExePath = Join-Path $CleanInstallDir "sonargrid-agent.exe"
-$TaskAction = New-ScheduledTaskAction -Execute $ExePath -Argument "--config `"$ConfigPath`""
-$TaskTrigger = New-ScheduledTaskTrigger -AtStartup
-$TaskSettings = New-ScheduledTaskSettingsSet `
-    -AllowStartIfOnBatteries `
-    -DontStopIfGoingOnBatteries `
-    -StartWhenAvailable `
-    -RestartCount 3 `
-    -RestartInterval (New-TimeSpan -Minutes 1)
-
-Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-Get-Process -Name "sonargrid-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
-Register-ScheduledTask -TaskName $TaskName -Action $TaskAction -Trigger $TaskTrigger -Settings $TaskSettings -User "SYSTEM" -RunLevel Highest | Out-Null
-Write-InstallLog "Tarefa agendada $TaskName registrada para $ExePath."
+$TaskRegistered = $false
+try {
+    $TaskAction = New-ScheduledTaskAction -Execute $ExePath -Argument "--config `"$ConfigPath`""
+    $TaskTrigger = New-ScheduledTaskTrigger -AtStartup
+    $TaskSettings = New-ScheduledTaskSettingsSet `
+        -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries `
+        -StartWhenAvailable `
+        -RestartCount 3 `
+        -RestartInterval (New-TimeSpan -Minutes 1)
+    Register-ScheduledTask -TaskName $TaskName -Action $TaskAction -Trigger $TaskTrigger -Settings $TaskSettings -User "SYSTEM" -RunLevel Highest -Force | Out-Null
+    $TaskRegistered = $true
+    Write-InstallLog "Tarefa agendada $TaskName registrada para $ExePath."
+} catch {
+    Write-InstallLog "AVISO: Register-ScheduledTask falhou ($($_.Exception.Message)). Tentando fallback via schtasks.exe..."
+    try {
+        $trCmd = "`"$ExePath`" --config `"$ConfigPath`""
+        & schtasks.exe /Create /F /TN $TaskName /SC ONSTART /RU "SYSTEM" /RL HIGHEST /TR $trCmd 2>&1 | Out-Null
+        $schExit = $LASTEXITCODE
+        $global:LASTEXITCODE = 0
+        if ($schExit -eq 0) {
+            $TaskRegistered = $true
+            Write-InstallLog "Tarefa agendada $TaskName registrada via schtasks.exe para $ExePath."
+        } else {
+            Write-InstallLog "ERRO: schtasks.exe /Create retornou codigo $schExit."
+        }
+    } catch {
+        Write-InstallLog "ERRO: Fallback schtasks.exe falhou ($($_.Exception.Message))."
+    }
+}
 
 # Registra icone de bandeja (System Tray) para iniciar no logon dos usuarios
 $TrayPath = Join-Path $CleanInstallDir "sonargrid_tray.ps1"
 if (Test-Path $TrayPath) {
-    $TrayCmd = "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$TrayPath`""
-    New-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -Name "SonarGridAgentTray" -Value $TrayCmd -PropertyType String -Force | Out-Null
-    Write-InstallLog "Icone da bandeja registrado em HKLM Run (SonarGridAgentTray)."
+    try {
+        $RunKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
+        if (-not (Test-Path $RunKey)) {
+            New-Item -Path $RunKey -Force | Out-Null
+        }
+        $TrayCmd = "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$TrayPath`""
+        New-ItemProperty -Path $RunKey -Name "SonarGridAgentTray" -Value $TrayCmd -PropertyType String -Force | Out-Null
+        Write-InstallLog "Icone da bandeja registrado em HKLM Run (SonarGridAgentTray)."
+    } catch {
+        Write-InstallLog "AVISO: Nao foi possivel registrar icone da bandeja em HKLM Run ($($_.Exception.Message))."
+    }
 }
 
 # Inicia imediatamente se URL e token foram fornecidos
 if ($cleanServer -and $cleanServer -notmatch "seu-servidor\.sonargrid\.app" -and $cleanToken) {
-    Start-ScheduledTask -TaskName $TaskName
-    Start-Sleep -Seconds 2
-    $running = Get-Process -Name "sonargrid-agent" -ErrorAction SilentlyContinue
-    if ($running) {
-        Write-InstallLog "OK: sonargrid-agent.exe iniciado (PID $($running.Id -join ','))."
+    if ($TaskRegistered) {
+        try {
+            Start-ScheduledTask -TaskName $TaskName
+        } catch {
+            Write-InstallLog "AVISO: Start-ScheduledTask falhou ($($_.Exception.Message)). Tentando schtasks /Run..."
+            try {
+                & schtasks.exe /Run /TN $TaskName 2>&1 | Out-Null
+                $global:LASTEXITCODE = 0
+            } catch {
+                Write-InstallLog "AVISO: schtasks /Run falhou ($($_.Exception.Message))."
+            }
+        }
+        Start-Sleep -Seconds 2
+        $running = Get-Process -Name "sonargrid-agent" -ErrorAction SilentlyContinue
+        if ($running) {
+            Write-InstallLog "OK: sonargrid-agent.exe iniciado (PID $($running.Id -join ','))."
+        } else {
+            Write-InstallLog "AVISO: Tarefa iniciada, mas processo sonargrid-agent.exe nao permaneceu ativo. Verifique $ConfigPath."
+        }
     } else {
-        Write-InstallLog "AVISO: Tarefa iniciada, mas processo sonargrid-agent.exe nao permaneceu ativo. Verifique $ConfigPath."
+        Write-InstallLog "ERRO: Tarefa $TaskName nao foi registrada; verifique as linhas acima em $LogPath."
     }
 } else {
     Write-InstallLog "AVISO: SERVER_URL ou AGENT_TOKEN ausentes; edite $ConfigPath e inicie a tarefa $TaskName."
 }
+
+exit 0
