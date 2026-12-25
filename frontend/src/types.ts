@@ -139,6 +139,8 @@ export interface Host {
   disk_total_gb?: number;
   uptime_seconds?: number;
   agent_version?: string;
+  update_status?: "up_to_date" | "pending" | "outdated" | null;
+  update_sent_at?: number | null;
   group_name?: string;
   last_cpu_pct?: number;
   last_ram_pct?: number;

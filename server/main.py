@@ -683,7 +683,51 @@ def api_overview():
 
 @app.get("/api/hosts")
 def api_list_hosts():
-    return {"hosts": db.list_hosts()}
+    hosts = db.list_hosts()
+    try:
+        rel = _fetch_latest_release()
+        latest_ver = str(rel.get("version") or "").strip()
+        latest_t = _parse_semver(latest_ver) if latest_ver else (0, 0, 0)
+        now = time.time()
+        global_req_ts = 0.0
+        target_ts_map: Dict[str, float] = {}
+        with db.get_conn() as conn:
+            s_rows = conn.execute(
+                "SELECT key, value FROM settings WHERE key = 'update_requested_at' OR key LIKE 'update_target_%'"
+            ).fetchall()
+        for r in s_rows:
+            k = str(r["key"])
+            try:
+                v = float(r["value"])
+            except Exception:
+                v = 0.0
+            if k == "update_requested_at":
+                global_req_ts = v
+            elif k.startswith("update_target_"):
+                target_ts_map[k[len("update_target_"):]] = v
+        for h in hosts:
+            if not h.get("has_agent"):
+                h["update_status"] = None
+                h["update_sent_at"] = None
+                continue
+            cur_ver = str(h.get("agent_version") or "").strip()
+            if not latest_ver:
+                h["update_status"] = None
+                h["update_sent_at"] = None
+            elif _parse_semver(cur_ver) >= latest_t:
+                h["update_status"] = "up_to_date"
+                h["update_sent_at"] = None
+            else:
+                sent_ts = max(global_req_ts, target_ts_map.get(h["id"], 0.0))
+                if sent_ts > 0 and (now - sent_ts) < 3600:
+                    h["update_status"] = "pending"
+                    h["update_sent_at"] = sent_ts
+                else:
+                    h["update_status"] = "outdated"
+                    h["update_sent_at"] = None
+    except Exception:
+        pass
+    return {"hosts": hosts}
 
 
 @app.get("/api/hosts/{host_id}")

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowUpCircle, Download, Pencil, Printer, RefreshCw, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpCircle, Download, Pencil, Printer, RefreshCw, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import { PerfBadge, StatusBadge } from "../components/Charts";
 import type { Host } from "../types";
@@ -508,20 +508,46 @@ export function ComputersView({
                       ) : (() => {
                         const outdated = isVersionOutdated(h.agent_version, latestVersion);
                         const hasLatest = Boolean(latestVersion);
-                        const cls = !hasLatest
-                          ? "bg-slate-800 text-slate-300"
-                          : outdated
-                          ? "bg-amber-500/15 text-amber-300"
-                          : "bg-emerald-500/15 text-emerald-300";
-                        const title = !hasLatest
-                          ? h.agent_version
-                          : outdated
-                          ? `Desatualizado — última versão: v${latestVersion}`
-                          : `Atualizado (v${latestVersion})`;
+                        const effectiveStatus =
+                          h.update_status ||
+                          (!hasLatest ? null : outdated ? "outdated" : "up_to_date");
+
+                        if (effectiveStatus === "up_to_date") {
+                          return (
+                            <span
+                              className="sg-badge inline-flex items-center gap-1 bg-emerald-500/15 font-mono text-emerald-300"
+                              title={`Atualizado — agente respondeu na última versão (v${latestVersion || h.agent_version})`}
+                            >
+                              v{h.agent_version}
+                              <ArrowUp size={13} className="text-emerald-400" strokeWidth={2.5} />
+                            </span>
+                          );
+                        }
+                        if (effectiveStatus === "pending") {
+                          return (
+                            <span
+                              className="sg-badge inline-flex items-center gap-1 border border-orange-500/30 bg-orange-500/15 font-mono text-orange-300"
+                              title={`Atualização v${latestVersion} enviada — aguardando confirmação do agente`}
+                            >
+                              v{h.agent_version}
+                              <ArrowUp size={13} className="text-orange-400" strokeWidth={2.5} />
+                            </span>
+                          );
+                        }
+                        if (effectiveStatus === "outdated") {
+                          return (
+                            <span
+                              className="sg-badge inline-flex items-center gap-1 border border-rose-500/30 bg-rose-500/15 font-mono text-rose-300"
+                              title={`Versão ultrapassada — precisa atualizar para v${latestVersion}`}
+                            >
+                              v{h.agent_version}
+                              <ArrowDown size={13} className="text-rose-400" strokeWidth={2.5} />
+                            </span>
+                          );
+                        }
                         return (
-                          <span className={`sg-badge font-mono ${cls}`} title={title}>
+                          <span className="sg-badge bg-slate-800 font-mono text-slate-300" title={h.agent_version}>
                             v{h.agent_version}
-                            {hasLatest && outdated ? " ↑" : ""}
                           </span>
                         );
                       })()}
