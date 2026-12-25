@@ -405,11 +405,43 @@ def api_set_update_settings(payload: UpdateSettingsPayload):
 @app.post("/api/agent/trigger-update")
 def api_trigger_agent_update(payload: TriggerUpdatePayload = TriggerUpdatePayload()):
     now = time.time()
+    rel = _fetch_latest_release(force=True)
+    latest_ver = str(rel.get("version") or "").strip()
     if payload.host_id:
-        db.set_setting(f"update_target_{payload.host_id.strip()}", str(now))
-        return {"ok": True, "scope": "host", "host_id": payload.host_id.strip(), "requested_at": now}
+        hid = payload.host_id.strip()
+        db.set_setting(f"update_target_{hid}", str(now))
+        return {
+            "ok": True,
+            "scope": "host",
+            "host_id": hid,
+            "latest_version": latest_ver,
+            "outdated_count": 1,
+            "requested_at": now,
+        }
     db.set_setting("update_requested_at", str(now))
-    return {"ok": True, "scope": "all", "requested_at": now}
+    outdated_hosts = []
+    if latest_ver:
+        latest_t = _parse_semver(latest_ver)
+        for h in db.list_hosts():
+            if not h.get("has_agent"):
+                continue
+            cur_ver = str(h.get("agent_version") or "").strip()
+            if _parse_semver(cur_ver) < latest_t:
+                db.set_setting(f"update_target_{h['id']}", str(now))
+                outdated_hosts.append({
+                    "id": h["id"],
+                    "hostname": h.get("alias") or h.get("hostname") or h["id"],
+                    "current_version": cur_ver,
+                    "os_name": h.get("os_name") or "",
+                })
+    return {
+        "ok": True,
+        "scope": "all",
+        "latest_version": latest_ver,
+        "outdated_count": len(outdated_hosts),
+        "outdated_hosts": outdated_hosts,
+        "requested_at": now,
+    }
 
 
 # -----------------------------

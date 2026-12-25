@@ -37,11 +37,42 @@ export function AgentView({
   const psCmd = `irm "${cleanUrl}/download/install_windows.ps1" -OutFile "$env:TEMP\\install_sg.ps1"; powershell -ExecutionPolicy Bypass -File "$env:TEMP\\install_sg.ps1" -ServerUrl "${cleanUrl}" -Token "${token}" -Group "${group}"${scanLocal ? " -ScanLocal" : ""}`;
   const linuxCmd = `curl -fsSL "${cleanUrl}/download/install_linux.sh" | sudo bash -s -- --server "${cleanUrl}" --token "${token}" --group "${group}"${scanLocal ? " --scan-local" : ""}`;
 
+  const [outdatedHosts, setOutdatedHosts] = useState<{ id: string; name: string; version: string }[]>([]);
+
+  const parseVer = (v?: string): [number, number, number] => {
+    const cleaned = String(v || "").trim().replace(/^[vV]/, "").split("-")[0];
+    const p = cleaned.match(/\d+/g) || [];
+    return [Number(p[0] || 0), Number(p[1] || 0), Number(p[2] || 0)];
+  };
+
+  const isOutdated = (cur?: string, latest?: string): boolean => {
+    if (!cur || !latest) return false;
+    const c = parseVer(cur);
+    const l = parseVer(latest);
+    for (let i = 0; i < 3; i++) {
+      if (c[i] < l[i]) return true;
+      if (c[i] > l[i]) return false;
+    }
+    return false;
+  };
+
   const loadOta = async (refresh = false) => {
     setOtaLoading(true);
     try {
-      const data = await api<OtaLatest>(`/api/agent/latest${refresh ? "?refresh=true" : ""}`);
+      const [data, hRes] = await Promise.all([
+        api<OtaLatest>(`/api/agent/latest${refresh ? "?refresh=true" : ""}`),
+        api<{ hosts?: { id: string; hostname: string; alias?: string; has_agent?: boolean; agent_version?: string }[] }>("/api/hosts"),
+      ]);
       setOta(data);
+      const latestVer = String(data?.version || data?.tag || "").replace(/^[vV]/, "").trim();
+      const outdated = (hRes.hosts || [])
+        .filter((h) => h.has_agent && isOutdated(h.agent_version, latestVer))
+        .map((h) => ({
+          id: h.id,
+          name: h.alias || h.hostname || h.id,
+          version: h.agent_version || "?",
+        }));
+      setOutdatedHosts(outdated);
     } catch {
       // silencioso se offline
     } finally {
@@ -67,11 +98,20 @@ export function AgentView({
   };
 
   const triggerUpdateAll = async () => {
-    if (!window.confirm("Sinalizar todos os agentes desatualizados para baixar e instalar a última versão agora?")) return;
     setTriggering(true);
     try {
-      await api("/api/agent/trigger-update", { method: "POST", body: JSON.stringify({}) });
-      onToast("Atualização enviada! Os agentes Windows atualizam no próximo heartbeat.");
+      const res = await api<{ outdated_count?: number; latest_version?: string }>("/api/agent/trigger-update", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      const count = res?.outdated_count ?? outdatedHosts.length;
+      const ver = res?.latest_version ? `v${res.latest_version}` : (ota?.tag || "mais recente");
+      if (count > 0) {
+        onToast(`Atualização ${ver} enviada para ${count} agente(s) desatualizado(s)!`);
+      } else {
+        onToast(`Todos os agentes já estão na versão ${ver}!`);
+      }
+      await loadOta(false);
     } catch (e) {
       onToast(e instanceof Error ? e.message : "Erro ao disparar atualização.");
     } finally {
@@ -124,8 +164,14 @@ export function AgentView({
               className="sg-btn-primary sg-btn-sm"
               onClick={triggerUpdateAll}
               disabled={triggering}
+              title="Envia a última versão em 1 clique para todos os agentes desatualizados"
             >
-              <ArrowUpCircle size={14} /> {triggering ? "Enviando..." : "Atualizar todos os agentes"}
+              <ArrowUpCircle size={14} />{" "}
+              {triggering
+                ? "Enviando..."
+                : outdatedHosts.length > 0
+                ? `Atualizar desatualizados (${outdatedHosts.length})`
+                : "Atualizar todos (1 clique)"}
             </button>
           </div>
         </div>
@@ -142,6 +188,22 @@ export function AgentView({
               <code className="text-emerald-300">SHA-256</code>)
             </span>
           </label>
+          {outdatedHosts.length > 0 ? (
+            <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+              <span className="text-amber-300 font-semibold">Desatualizados:</span>
+              {outdatedHosts.map((h) => (
+                <span key={h.id} className="sg-badge bg-amber-500/15 text-amber-300 font-mono">
+                  {h.name} (v{h.version})
+                </span>
+              ))}
+            </div>
+          ) : (
+            ota?.tag && (
+              <p className="text-[11px] text-emerald-300">
+                Todos os agentes reportados estão atualizados ({ota.tag}).
+              </p>
+            )
+          )}
           <p className="text-[11px] text-slate-400">
             No Windows, o agente baixa o novo <code>.msi</code> e instala silenciosamente como <code>SYSTEM</code>. No
             Android, o app exibe uma notificação para baixar e instalar a nova versão.
