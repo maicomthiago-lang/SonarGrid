@@ -399,6 +399,25 @@ def init_db() -> None:
                 status TEXT NOT NULL DEFAULT 'processed',
                 created_at REAL NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS scan_requests (
+                id TEXT PRIMARY KEY,
+                host_id TEXT NOT NULL,
+                subnet TEXT NOT NULL,
+                scan_ports INTEGER NOT NULL DEFAULT 1,
+                snmp_enabled INTEGER NOT NULL DEFAULT 1,
+                snmp_community TEXT DEFAULT 'public',
+                status TEXT NOT NULL DEFAULT 'pending',
+                alive_count INTEGER NOT NULL DEFAULT 0,
+                error_msg TEXT DEFAULT '',
+                requested_by TEXT DEFAULT 'dashboard',
+                created_at REAL NOT NULL,
+                started_at REAL,
+                finished_at REAL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_scan_requests_host_status
+                ON scan_requests(host_id, status, created_at DESC);
             """
             )
         )
@@ -1441,6 +1460,110 @@ def get_latest_discovery_scan() -> Optional[Dict[str, Any]]:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM discovery_scans ORDER BY id DESC LIMIT 1").fetchone()
         return dict(row) if row else None
+
+
+def create_scan_request(
+    host_id: str,
+    subnet: str,
+    scan_ports: bool = True,
+    snmp_enabled: bool = True,
+    snmp_community: str = "public",
+    requested_by: str = "dashboard",
+) -> Dict[str, Any]:
+    now = time.time()
+    req_id = f"scan_{secrets.token_hex(6)}"
+    clean_comm = (snmp_community or "public").strip()[:64]
+    with get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO scan_requests (
+                id, host_id, subnet, scan_ports, snmp_enabled, snmp_community,
+                status, requested_by, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+            """,
+            (req_id, host_id, subnet, 1 if scan_ports else 0, 1 if snmp_enabled else 0, clean_comm, requested_by, now),
+        )
+    return {
+        "id": req_id,
+        "host_id": host_id,
+        "subnet": subnet,
+        "scan_ports": bool(scan_ports),
+        "snmp_enabled": bool(snmp_enabled),
+        "status": "pending",
+        "created_at": now,
+    }
+
+
+def claim_pending_scan_request(host_id: str) -> Optional[Dict[str, Any]]:
+    """Retorna e marca como 'running' a requisição de Net Scan pendente mais antiga para este agente."""
+    now = time.time()
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT id, host_id, subnet, scan_ports, snmp_enabled, snmp_community, created_at
+            FROM scan_requests
+            WHERE host_id = ? AND status = 'pending'
+            ORDER BY created_at ASC
+            LIMIT 1
+            """,
+            (host_id,),
+        ).fetchone()
+        if not row:
+            return None
+        d = dict(row)
+        conn.execute(
+            "UPDATE scan_requests SET status = 'running', started_at = ? WHERE id = ?",
+            (now, d["id"]),
+        )
+        return {
+            "id": d["id"],
+            "subnet": d["subnet"],
+            "scan_ports": bool(d["scan_ports"]),
+            "snmp_enabled": bool(d["snmp_enabled"]),
+            "snmp_community": d.get("snmp_community") or "public",
+        }
+
+
+def complete_scan_request(req_id: str, alive_count: int = 0, error_msg: str = "") -> bool:
+    if not req_id:
+        return False
+    now = time.time()
+    status = "failed" if error_msg else "completed"
+    with get_conn() as conn:
+        cur = conn.execute(
+            """
+            UPDATE scan_requests
+            SET status = ?, alive_count = ?, error_msg = ?, finished_at = ?
+            WHERE id = ?
+            """,
+            (status, int(alive_count), (error_msg or "")[:300], now, req_id),
+        )
+        return cur.rowcount > 0
+
+
+def list_scan_requests(limit: int = 20) -> List[Dict[str, Any]]:
+    """Lista histórico recente de Net Scans sem expor a string de comunidade SNMP."""
+    with get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT r.id, r.host_id, COALESCE(h.alias, h.hostname, r.host_id) AS host_name,
+                   r.subnet, r.scan_ports, r.snmp_enabled, r.status,
+                   r.alive_count, r.error_msg, r.requested_by,
+                   r.created_at, r.started_at, r.finished_at
+            FROM scan_requests r
+            LEFT JOIN hosts h ON h.id = r.host_id
+            ORDER BY r.created_at DESC
+            LIMIT ?
+            """,
+            (int(limit),),
+        ).fetchall()
+        out = []
+        for r in rows:
+            d = dict(r)
+            d["scan_ports"] = bool(d["scan_ports"])
+            d["snmp_enabled"] = bool(d["snmp_enabled"])
+            out.append(d)
+        return out
 
 
 def get_overview_stats() -> Dict[str, Any]:

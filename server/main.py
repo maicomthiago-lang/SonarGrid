@@ -216,6 +216,8 @@ class AgentDiscoveryPayload(BaseModel):
     host_id: str = Field(..., min_length=1, max_length=128)
     subnet: str = ""
     devices: List[AgentDiscoveryItem] = Field(default_factory=list)
+    scan_request_id: Optional[str] = None
+    error_msg: Optional[str] = None
 
 
 class TaskResultPayload(BaseModel):
@@ -415,6 +417,89 @@ def api_trigger_agent_update(payload: TriggerUpdatePayload = TriggerUpdatePayloa
 # -----------------------------
 
 
+def _validate_private_subnet(subnet_str: str) -> str:
+    """Aceita apenas sub-redes privadas RFC1918 (CIDR ou faixa A.B.C.X-Y) com no máximo 512 hosts."""
+    import ipaddress as _ip
+    s = (subnet_str or "").strip()
+    if not s:
+        raise ValueError("Informe uma sub-rede privada (ex.: 192.168.1.0/24).")
+    if "-" in s and "/" not in s:
+        base, end_str = s.rsplit("-", 1)
+        try:
+            start_ip = _ip.IPv4Address(base.strip())
+            end_octet = int(end_str.strip())
+        except Exception:
+            raise ValueError("Formato de faixa inválido. Use ex.: 192.168.1.1-254 ou 192.168.1.0/24.")
+        if not start_ip.is_private or start_ip.is_loopback or start_ip.is_multicast:
+            raise ValueError("Por segurança, apenas redes privadas (RFC1918) são permitidas.")
+        start_octets = str(start_ip).split(".")
+        start_last = int(start_octets[3])
+        if end_octet < start_last or end_octet > 254 or start_last < 1:
+            raise ValueError("Faixa final inválida (permitido 1 a 254).")
+        return f"{'.'.join(start_octets[:3])}.{start_last}-{end_octet}"
+    try:
+        net = _ip.IPv4Network(s, strict=False)
+    except Exception:
+        raise ValueError("Sub-rede CIDR inválida. Use ex.: 192.168.1.0/24.")
+    if not net.is_private or net.is_loopback or net.is_multicast or net.is_link_local:
+        raise ValueError("Por segurança, apenas redes privadas (RFC1918) são permitidas.")
+    if net.num_addresses > 512:
+        raise ValueError("Limite de segurança: máximo de 512 IPs por varredura (use /23 ou /24).")
+    return str(net)
+
+
+class AgentScanRequestPayload(BaseModel):
+    host_id: Optional[str] = None
+    subnet: str = Field(..., min_length=7, max_length=64)
+    scan_ports: bool = True
+    snmp_enabled: bool = True
+    snmp_community: str = Field(default="public", max_length=64)
+
+
+@app.post("/api/discovery/request-agent-scan")
+def api_request_agent_scan(payload: AgentScanRequestPayload):
+    """Agenda um Net Scan seguro (sem shell remoto) para um agente online dentro da LAN."""
+    try:
+        clean_subnet = _validate_private_subnet(payload.subnet)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+    clean_comm = "".join(ch for ch in (payload.snmp_community or "public") if 32 <= ord(ch) <= 126).strip()[:64] or "public"
+    target_id = (payload.host_id or "").strip()
+    if not target_id:
+        hosts = db.list_hosts()
+        candidates = [
+            h for h in hosts
+            if h.get("has_agent")
+            and h.get("status") == "online"
+            and str(h.get("os_name") or "").lower() != "android"
+        ]
+        if not candidates:
+            raise HTTPException(
+                status_code=404,
+                detail="Nenhum agente Windows/Linux online disponível para executar o Net Scan.",
+            )
+        target_id = candidates[0]["id"]
+    else:
+        host = db.get_host(target_id)
+        if not host or not host.get("has_agent"):
+            raise HTTPException(status_code=404, detail="Agente selecionado não encontrado.")
+
+    req = db.create_scan_request(
+        host_id=target_id,
+        subnet=clean_subnet,
+        scan_ports=payload.scan_ports,
+        snmp_enabled=payload.snmp_enabled,
+        snmp_community=clean_comm,
+    )
+    return {"ok": True, "request": req}
+
+
+@app.get("/api/discovery/scan-requests")
+def api_list_scan_requests(limit: int = Query(default=15, ge=1, le=50)):
+    return {"ok": True, "requests": db.list_scan_requests(limit=limit)}
+
+
 @app.post("/api/agent/heartbeat", dependencies=[Depends(verify_agent_token)])
 def agent_heartbeat(payload: HeartbeatPayload, request: Request):
     data = payload.model_dump()
@@ -436,7 +521,19 @@ def agent_heartbeat(payload: HeartbeatPayload, request: Request):
             detail=f"Erro ao gravar heartbeat ({type(exc).__name__}): {str(exc)[:240]}",
         )
     update_info = _build_update_info(data["host_id"], str(data.get("agent_version") or ""))
-    return {"ok": True, "mode": "full" if ENABLE_REMOTE_TASKS else "inventory", "update": update_info, **res}
+    out: Dict[str, Any] = {
+        "ok": True,
+        "mode": "full" if ENABLE_REMOTE_TASKS else "inventory",
+        "update": update_info,
+        **res,
+    }
+    try:
+        scan_req = db.claim_pending_scan_request(data["host_id"])
+        if scan_req:
+            out["scan_request"] = scan_req
+    except Exception:
+        pass
+    return out
 
 
 @app.post("/api/agent/discovery", dependencies=[Depends(verify_agent_token)])
@@ -446,6 +543,12 @@ def agent_report_discovery(payload: AgentDiscoveryPayload):
     if items:
         db.upsert_discovery_results(items, payload.subnet or "LAN", reported_by_host_id=payload.host_id)
         db.sync_discovered_to_hosts()
+    if payload.scan_request_id:
+        db.complete_scan_request(
+            payload.scan_request_id,
+            alive_count=len(items),
+            error_msg=payload.error_msg or "",
+        )
     return {"ok": True, "received": len(items)}
 
 

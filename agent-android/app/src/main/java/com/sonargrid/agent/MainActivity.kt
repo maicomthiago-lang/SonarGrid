@@ -24,6 +24,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var txtDevice: TextView
     private lateinit var btnSend: Button
     private lateinit var btnSchedule: Button
+    private lateinit var btnNetScan: Button
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -38,6 +39,7 @@ class MainActivity : AppCompatActivity() {
         txtDevice = findViewById(R.id.txt_device_info)
         btnSend = findViewById(R.id.btn_send_now)
         btnSchedule = findViewById(R.id.btn_schedule)
+        btnNetScan = findViewById(R.id.btn_net_scan)
 
         inpServer.setText(config.serverUrl)
         inpToken.setText(config.agentToken)
@@ -62,6 +64,19 @@ class MainActivity : AppCompatActivity() {
             saveFields()
             schedulePeriodicSync()
             txtStatus.text = "Monitoramento automático ativado (a cada 15 min)."
+        }
+
+        btnNetScan.setOnClickListener {
+            saveFields()
+            btnNetScan.isEnabled = false
+            txtStatus.text = "Escaneando rede Wi-Fi local (pode levar até 30s)..."
+            thread {
+                val result = LanScanner.scanAndReport(this, config)
+                runOnUiThread {
+                    btnNetScan.isEnabled = true
+                    txtStatus.text = result.second
+                }
+            }
         }
     }
 

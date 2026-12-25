@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-AGENT_VERSION = "3.2.1"
+AGENT_VERSION = "3.3.0"
 
 try:
     import psutil  # type: ignore
@@ -1182,12 +1182,282 @@ def _guess_lan_device_type(open_ports: List[int], vendor: str = "", hostname: st
     return "Desconhecido"
 
 
-def scan_local_subnet(subnet_str: Optional[str] = None) -> Tuple[str, List[Dict[str, Any]]]:
+_COMMON_OUI: Dict[str, str] = {
+    "00:1a:2b": "Cisco", "00:1b:d5": "Cisco", "00:0c:29": "VMware", "00:50:56": "VMware",
+    "08:00:27": "VirtualBox", "b8:27:eb": "Raspberry Pi", "dc:a6:32": "Raspberry Pi",
+    "e4:5f:01": "Raspberry Pi", "18:d6:c7": "TP-Link", "50:c7:bf": "TP-Link",
+    "c0:25:e9": "TP-Link", "30:b5:c2": "TP-Link", "f4:f2:6d": "TP-Link",
+    "24:a4:3c": "Ubiquiti", "78:8a:20": "Ubiquiti", "f0:9f:c2": "Ubiquiti",
+    "80:2a:a8": "Ubiquiti", "48:8f:5a": "MikroTik", "64:d1:54": "MikroTik",
+    "cc:2d:e0": "MikroTik", "4c:5e:0c": "MikroTik", "d4:ca:6d": "MikroTik",
+    "00:17:88": "Philips Hue", "00:11:32": "Synology", "00:08:9b": "QNAP",
+    "3c:fd:fe": "Intel", "a4:34:d9": "Intel", "f8:75:a4": "Intel", "5c:cd:5b": "Intel",
+    "58:a0:23": "Intel", "00:1e:67": "Intel", "d4:3d:7e": "MSI / Intel",
+    "14:fe:b5": "Dell", "f0:4d:a2": "Dell", "b8:ca:3a": "Dell", "d0:67:e5": "Dell",
+    "3c:a8:2a": "HP", "94:57:a5": "HP", "ec:8e:b5": "HP", "10:1f:74": "HP",
+    "28:d2:44": "Lenovo", "68:f7:28": "Lenovo", "54:ee:75": "Lenovo",
+    "c8:60:00": "ASUS", "04:d9:f5": "ASUS", "2c:fd:a1": "ASUS",
+    "00:26:bb": "Apple", "a4:5e:60": "Apple", "f0:18:98": "Apple", "bc:92:6b": "Apple",
+    "00:18:dd": "Silicondust", "00:1b:a9": "Brother", "30:05:5c": "Brother",
+    "00:26:ab": "Epson", "9c:ae:d3": "Epson", "f8:d0:27": "Epson", "00:1e:8f": "Canon",
+    "c0:56:e3": "Hikvision", "bc:ad:28": "Hikvision", "44:19:b6": "Hikvision",
+    "a0:bd:1d": "Dahua", "e0:50:8b": "Dahua", "fc:23:cd": "Intelbras / DVR",
+    "48:8f:4c": "MikroTik / Câmera", "30:42:40": "Intelbras / Rede",
+    "28:c5:d2": "Intel", "64:32:a8": "Dell", "ec:0d:e4": "Mellanox / Realtek",
+}
+
+
+def _lookup_mac_vendor(mac: str) -> str:
+    m = (mac or "").strip().lower().replace("-", ":")
+    if not m or ":" not in m:
+        return ""
+    parts = m.split(":")
+    if len(parts) < 3:
+        return ""
+    prefix = ":".join(parts[:3])
+    if prefix in _COMMON_OUI:
+        return _COMMON_OUI[prefix]
+    try:
+        if int(parts[0], 16) & 0x02:
+            return "MAC Privado / Aleatório"
+    except Exception:
+        pass
+    return ""
+
+
+def _expand_private_targets(subnet_str: Optional[str]) -> Tuple[str, List[str]]:
+    """Valida e expande apenas redes privadas RFC1918 (máximo 512 IPs)."""
     if not subnet_str:
         ip = get_local_ip()
         subnet_str = str(ipaddress.ip_network(f"{ip}/24", strict=False))
-    net = ipaddress.ip_network(subnet_str, strict=False)
-    targets = [str(ip) for ip in net.hosts()][:254]
+    s = subnet_str.strip()
+    if "-" in s and "/" not in s:
+        base, end_str = s.rsplit("-", 1)
+        start_ip = ipaddress.IPv4Address(base.strip())
+        end_octet = int(end_str.strip())
+        if not start_ip.is_private or start_ip.is_loopback or start_ip.is_multicast:
+            raise ValueError("Apenas redes privadas RFC1918 são permitidas.")
+        prefix = ".".join(str(start_ip).split(".")[:3])
+        start_octet = int(str(start_ip).split(".")[3])
+        if end_octet < start_octet or end_octet > 254 or start_octet < 1:
+            raise ValueError("Faixa de IPs inválida (1–254).")
+        targets = [f"{prefix}.{i}" for i in range(start_octet, end_octet + 1)]
+        return f"{prefix}.{start_octet}-{end_octet}", targets
+    net = ipaddress.IPv4Network(s, strict=False)
+    if not net.is_private or net.is_loopback or net.is_multicast:
+        raise ValueError("Apenas redes privadas RFC1918 são permitidas.")
+    if net.num_addresses > 512:
+        raise ValueError("Limite de segurança: máximo de 512 IPs por varredura.")
+    return str(net), [str(ip) for ip in net.hosts()][:510]
+
+
+def _probe_netbios_name(ip_str: str, timeout: float = 0.5) -> str:
+    """Consulta NetBIOS Node Status (UDP 137) para descobrir hostname Windows."""
+    query = (
+        b"\x80\x94\x00\x00\x00\x01\x00\x00\x00\x00\x00\x00"
+        b"\x20CKAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\x00"
+        b"\x00\x21\x00\x01"
+    )
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(timeout)
+    try:
+        sock.sendto(query, (ip_str, 137))
+        data, _ = sock.recvfrom(1024)
+        if len(data) < 57:
+            return ""
+        num_names = data[56]
+        offset = 57
+        for _ in range(min(num_names, 16)):
+            if offset + 18 > len(data):
+                break
+            raw_name = data[offset : offset + 15].decode("ascii", errors="ignore").strip()
+            suffix = data[offset + 15]
+            flags = int.from_bytes(data[offset + 16 : offset + 18], "big")
+            if suffix == 0x00 and not (flags & 0x8000) and raw_name:
+                return raw_name.replace("\x00", "").strip()
+            offset += 18
+    except Exception:
+        pass
+    finally:
+        sock.close()
+    return ""
+
+
+def _probe_http_title(ip_str: str, open_ports: List[int], timeout: float = 1.0) -> str:
+    """Lê <title> ou header Server em portas web locais (limite seguro de 4 KB)."""
+    import re as _re
+    import ssl as _ssl
+    for port in (80, 443, 8080, 8000, 8443):
+        if port not in open_ports:
+            continue
+        scheme = "https" if port in (443, 8443) else "http"
+        try:
+            ctx = _ssl._create_unverified_context() if scheme == "https" else None
+            req = urllib.request.Request(
+                f"{scheme}://{ip_str}:{port}/",
+                headers={"User-Agent": f"SonarGridAgent/{AGENT_VERSION}"},
+            )
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as resp:
+                server_hdr = str(resp.headers.get("Server") or "").strip()
+                raw = resp.read(4096).decode("utf-8", errors="ignore")
+                m = _re.search(r"<title[^>]*>(.*?)</title>", raw, flags=_re.IGNORECASE | _re.DOTALL)
+                if m:
+                    title = " ".join(m.group(1).split()).replace("\x00", "").strip()[:100]
+                    if title:
+                        return title
+                if server_hdr:
+                    return server_hdr[:80]
+        except Exception:
+            pass
+    return ""
+
+
+def _ber_len(n: int) -> bytes:
+    if n < 0x80:
+        return bytes([n])
+    b = n.to_bytes((n.bit_length() + 7) // 8, "big")
+    return bytes([0x80 | len(b)]) + b
+
+
+def _ber_tlv(tag: int, val: bytes) -> bytes:
+    return bytes([tag]) + _ber_len(len(val)) + val
+
+
+def _ber_oid(oid_str: str) -> bytes:
+    nums = [int(p) for p in oid_str.split(".")]
+    out = bytearray([40 * nums[0] + nums[1]])
+    for n in nums[2:]:
+        if n == 0:
+            out.append(0)
+        else:
+            chunk = bytearray()
+            while n > 0:
+                chunk.insert(0, (n & 0x7F) | (0x80 if chunk else 0x00))
+                n >>= 7
+            out.extend(chunk)
+    return _ber_tlv(0x06, bytes(out))
+
+
+def _ber_parse_len(buf: bytes, idx: int) -> Tuple[int, int]:
+    first = buf[idx]
+    idx += 1
+    if first < 0x80:
+        return first, idx
+    num = first & 0x7F
+    val = int.from_bytes(buf[idx : idx + num], "big")
+    return val, idx + num
+
+
+def _snmp_v2c_get(ip_str: str, oid_str: str, community: str = "public", timeout: float = 0.7) -> str:
+    """SNMP v2c GET somente leitura (UDP 161). Nunca envia SET."""
+    comm = (community or "public").encode("ascii", errors="ignore")[:64]
+    if not comm:
+        return ""
+    varbind = _ber_tlv(0x30, _ber_oid(oid_str) + _ber_tlv(0x05, b""))
+    pdu = _ber_tlv(
+        0xA0,  # GetRequest-PDU
+        _ber_tlv(0x02, b"\x01\x02")
+        + _ber_tlv(0x02, b"\x00")
+        + _ber_tlv(0x02, b"\x00")
+        + _ber_tlv(0x30, varbind),
+    )
+    msg = _ber_tlv(0x30, _ber_tlv(0x02, b"\x01") + _ber_tlv(0x04, comm) + pdu)
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    sock.settimeout(timeout)
+    try:
+        sock.sendto(msg, (ip_str, 161))
+        data, _ = sock.recvfrom(2048)
+        # Parse minimal ASN.1 response to extract the value of the first varbind
+        idx = 0
+        if data[idx] != 0x30:
+            return ""
+        _, idx = _ber_parse_len(data, idx + 1)
+        # version
+        ln, idx = _ber_parse_len(data, idx + 1)
+        idx += ln
+        # community
+        ln, idx = _ber_parse_len(data, idx + 1)
+        idx += ln
+        # GetResponse-PDU (0xA2)
+        if data[idx] != 0xA2:
+            return ""
+        _, idx = _ber_parse_len(data, idx + 1)
+        # req_id, err_status, err_index
+        for _ in range(3):
+            ln, idx = _ber_parse_len(data, idx + 1)
+            idx += ln
+        # varbind list
+        if data[idx] != 0x30:
+            return ""
+        _, idx = _ber_parse_len(data, idx + 1)
+        if data[idx] != 0x30:
+            return ""
+        _, idx = _ber_parse_len(data, idx + 1)
+        # oid
+        ln, idx = _ber_parse_len(data, idx + 1)
+        idx += ln
+        val_tag = data[idx]
+        ln, idx = _ber_parse_len(data, idx + 1)
+        if val_tag == 0x04:  # OCTET STRING
+            return data[idx : idx + ln].decode("utf-8", errors="ignore").replace("\x00", "").strip()[:140]
+    except Exception:
+        pass
+    finally:
+        sock.close()
+    return ""
+
+
+def _enrich_discovered_item(
+    item: Dict[str, Any],
+    arp: Dict[str, str],
+    scan_ports: bool,
+    snmp_enabled: bool,
+    snmp_community: str,
+) -> Dict[str, Any]:
+    ip = item["ip_address"]
+    mac = arp.get(ip, "") or item.get("mac_address", "")
+    item["mac_address"] = mac
+    if scan_ports and not item.get("open_ports"):
+        item["open_ports"] = _check_tcp_ports(ip)
+    ports = item.get("open_ports") or []
+
+    if not item.get("hostname"):
+        nb = _probe_netbios_name(ip)
+        if nb:
+            item["hostname"] = nb
+
+    if scan_ports and not item.get("http_title"):
+        item["http_title"] = _probe_http_title(ip, ports)
+
+    vendor = _lookup_mac_vendor(mac)
+    model = item.get("model") or ""
+    if snmp_enabled and (161 in ports or 9100 in ports or 631 in ports or any(p in ports for p in (80, 443))):
+        sys_name = _snmp_v2c_get(ip, "1.3.6.1.2.1.1.5.0", snmp_community)
+        sys_descr = _snmp_v2c_get(ip, "1.3.6.1.2.1.1.1.0", snmp_community)
+        if sys_name and not item.get("hostname"):
+            item["hostname"] = sys_name[:80]
+        if sys_descr:
+            model = sys_descr[:120]
+            if not vendor:
+                for kw in ("HP", "Epson", "Brother", "Canon", "Cisco", "MikroTik", "Ubiquiti", "TP-Link", "Dell", "Synology", "QNAP", "Intelbras", "Hikvision", "Dahua"):
+                    if kw.lower() in sys_descr.lower():
+                        vendor = kw
+                        break
+
+    item["vendor"] = vendor
+    item["model"] = model
+    item["device_type"] = _guess_lan_device_type(ports, vendor, item.get("hostname", ""), item.get("http_title", ""))
+    return item
+
+
+def scan_local_subnet(
+    subnet_str: Optional[str] = None,
+    scan_ports: bool = True,
+    snmp_enabled: bool = True,
+    snmp_community: str = "public",
+) -> Tuple[str, List[Dict[str, Any]]]:
+    label, targets = _expand_private_targets(subnet_str)
+    target_set = set(targets)
     found: List[Dict[str, Any]] = []
     with ThreadPoolExecutor(max_workers=32) as ex:
         futs = [ex.submit(_ping_one, ip) for ip in targets]
@@ -1197,38 +1467,32 @@ def scan_local_subnet(subnet_str: Optional[str] = None) -> Tuple[str, List[Dict[
                 found.append(res)
     arp = _read_arp_map()
     found_ips = {item["ip_address"] for item in found}
-    # Inclui hosts que bloquearam ICMP mas responderam ARP na sub-rede local
+    # Inclui hosts que bloquearam ICMP mas responderam ARP na faixa alvo
     for ip, mac in arp.items():
-        if ip in found_ips:
-            continue
-        try:
-            ip_obj = ipaddress.ip_address(ip)
-            if ip_obj not in net or ip_obj == net.network_address or ip_obj == net.broadcast_address:
-                continue
-        except Exception:
+        if ip in found_ips or ip not in target_set:
             continue
         try:
             hn, _, _ = socket.gethostbyaddr(ip)
         except Exception:
             hn = ""
-        ports = _check_tcp_ports(ip)
-        found.append({"ip_address": ip, "hostname": hn, "mac_address": mac, "vendor": "", "model": "", "serial_number": "", "device_type": "", "http_title": "", "is_alive": True, "open_ports": ports, "latency_ms": None})
+        found.append({
+            "ip_address": ip, "hostname": hn, "mac_address": mac,
+            "vendor": "", "model": "", "serial_number": "",
+            "device_type": "", "http_title": "", "is_alive": True,
+            "open_ports": [], "latency_ms": None,
+        })
         found_ips.add(ip)
 
-    for item in found:
-        mac = arp.get(item["ip_address"], "") or item.get("mac_address", "")
-        item["mac_address"] = mac
-        vendor = ""
-        if mac:
-            try:
-                first_byte = int(mac.split(":")[0], 16)
-                if first_byte & 0x02:
-                    vendor = "MAC Privado / Aleatório"
-            except Exception:
-                pass
-        item["vendor"] = vendor
-        item["device_type"] = _guess_lan_device_type(item.get("open_ports", []), vendor, item.get("hostname", ""), item.get("http_title", ""))
-    return str(net), found
+    if found:
+        with ThreadPoolExecutor(max_workers=16) as ex:
+            enriched = list(
+                ex.map(
+                    lambda it: _enrich_discovered_item(it, arp, scan_ports, snmp_enabled, snmp_community),
+                    found,
+                )
+            )
+        found = enriched
+    return label, found
 
 
 def http_json(method: str, url: str, token: str, body: Optional[Dict[str, Any]] = None, timeout: int = 20) -> Dict[str, Any]:
@@ -1345,7 +1609,7 @@ def main() -> None:
 
     while True:
         try:
-            _run_heartbeat_cycle(
+            hb_resp = _run_heartbeat_cycle(
                 collector=collector,
                 host_id=host_id,
                 group_name=group_name,
@@ -1357,6 +1621,52 @@ def main() -> None:
             if not first_ok_logged:
                 _safe_print(f"[SonarGrid] Heartbeat OK enviado para {server_url} (host_id={host_id})")
                 first_ok_logged = True
+
+            scan_req = hb_resp.get("scan_request") if isinstance(hb_resp, dict) else None
+            if isinstance(scan_req, dict) and scan_req.get("id"):
+                def _run_on_demand_scan(req_obj: Dict[str, Any]) -> None:
+                    rid = str(req_obj.get("id") or "")
+                    r_sub = str(req_obj.get("subnet") or "")
+                    r_ports = bool(req_obj.get("scan_ports", True))
+                    r_snmp = bool(req_obj.get("snmp_enabled", True))
+                    r_comm = str(req_obj.get("snmp_community") or "public")
+                    try:
+                        _safe_print(f"[NetScan] Executando scan sob demanda {rid} em {r_sub} (ports={r_ports}, snmp={r_snmp})")
+                        lbl, devs = scan_local_subnet(r_sub, scan_ports=r_ports, snmp_enabled=r_snmp, snmp_community=r_comm)
+                        http_json(
+                            "POST",
+                            f"{server_url}/api/agent/discovery",
+                            token,
+                            body={
+                                "host_id": host_id,
+                                "subnet": lbl,
+                                "devices": devs,
+                                "scan_request_id": rid,
+                            },
+                            timeout=30,
+                        )
+                        _safe_print(f"[NetScan] Scan {rid} concluído: {len(devs)} dispositivos em {lbl}")
+                    except Exception as scan_exc:
+                        _safe_print(f"[NetScan] Falha no scan {rid}: {scan_exc}", is_error=True)
+                        try:
+                            http_json(
+                                "POST",
+                                f"{server_url}/api/agent/discovery",
+                                token,
+                                body={
+                                    "host_id": host_id,
+                                    "subnet": r_sub,
+                                    "devices": [],
+                                    "scan_request_id": rid,
+                                    "error_msg": str(scan_exc)[:240],
+                                },
+                                timeout=20,
+                            )
+                        except Exception:
+                            pass
+
+                import threading as _threading
+                _threading.Thread(target=_run_on_demand_scan, args=(scan_req,), daemon=True).start()
 
             if scan_local and (args.once or (time.time() - last_scan_ts) >= scan_interval):
                 subnet, devices = scan_local_subnet(scan_subnet)

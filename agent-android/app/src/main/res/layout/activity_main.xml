@@ -194,6 +194,22 @@
             app:strokeColor="@color/sg_border"
             app:strokeWidth="1dp" />
 
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_net_scan"
+            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:paddingTop="11dp"
+            android:paddingBottom="11dp"
+            android:text="Escanear Rede Wi-Fi (Net Scan)"
+            android:textAllCaps="false"
+            android:textColor="@color/sg_cyan"
+            app:backgroundTint="@color/sg_surface_elevated"
+            app:cornerRadius="10dp"
+            app:strokeColor="@color/sg_cyan"
+            app:strokeWidth="1dp" />
+
         <!-- Status Console -->
         <TextView
             android:id="@+id/txt_status"

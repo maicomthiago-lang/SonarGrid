@@ -1,9 +1,23 @@
-import { useEffect, useRef, useState } from "react";
-import { Copy, Loader2, Radar, Send, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Copy, Download, Loader2, Radar, Send, X } from "lucide-react";
 import { api } from "../api";
 import { StatusBadge } from "../components/Charts";
-import type { DiscoveryState, RemoteInstallResultItem, SettingsData } from "../types";
-import { formatTime } from "../utils";
+import type { DiscoveryState, Host, RemoteInstallResultItem, SettingsData } from "../types";
+import { downloadTextFile, formatTime } from "../utils";
+
+type ScanRequestItem = {
+  id: string;
+  host_id: string;
+  host_name: string;
+  subnet: string;
+  scan_ports: boolean;
+  snmp_enabled: boolean;
+  status: string;
+  alive_count: number;
+  error_msg?: string;
+  created_at: number;
+  finished_at?: number;
+};
 
 export function DiscoveryView({
   discovery,
@@ -20,6 +34,14 @@ export function DiscoveryView({
 }) {
   const [subnet, setSubnet] = useState("");
   const [scanPorts, setScanPorts] = useState(true);
+  const [snmpEnabled, setSnmpEnabled] = useState(true);
+  const [snmpCommunity, setSnmpCommunity] = useState("public");
+  const [selectedAgentId, setSelectedAgentId] = useState("");
+  const [agents, setAgents] = useState<Host[]>([]);
+  const [scanRequests, setScanRequests] = useState<ScanRequestItem[]>([]);
+  const [queueingScan, setQueueingScan] = useState(false);
+  const [filterType, setFilterType] = useState("all");
+  const [filterPort, setFilterPort] = useState("");
   const [selectedIps, setSelectedIps] = useState<Set<string>>(new Set());
 
   // Modal instalação remota
@@ -36,6 +58,33 @@ export function DiscoveryView({
   const [hbText, setHbText] = useState("");
   const timerRef = useRef<number | null>(null);
   const pollRef = useRef<number | null>(null);
+
+  const loadMeta = async () => {
+    try {
+      const [hRes, sRes] = await Promise.all([
+        api<{ hosts?: Host[] }>("/api/hosts"),
+        api<{ requests?: ScanRequestItem[] }>("/api/discovery/scan-requests?limit=8"),
+      ]);
+      const list = (hRes.hosts || []).filter(
+        (h) => h.has_agent && String(h.os_name || "").toLowerCase() !== "android"
+      );
+      setAgents(list);
+      if (!selectedAgentId && list.length > 0) {
+        const online = list.find((h) => h.status === "online") || list[0];
+        setSelectedAgentId(online.id);
+      }
+      setScanRequests(sRes.requests || []);
+    } catch {
+      // silencioso
+    }
+  };
+
+  useEffect(() => {
+    loadMeta();
+    const id = window.setInterval(loadMeta, 12000);
+    return () => window.clearInterval(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     if (!subnet && discovery?.default_subnet) {
@@ -56,7 +105,67 @@ export function DiscoveryView({
 
   useEffect(() => () => stopTimers(), []);
 
-  const rows = discovery?.results || [];
+  const allRows = discovery?.results || [];
+  const deviceTypes = useMemo(
+    () => Array.from(new Set(allRows.map((r) => r.device_type || "").filter(Boolean))).sort(),
+    [allRows]
+  );
+  const rows = useMemo(() => {
+    const portNum = filterPort.trim();
+    return allRows.filter((r) => {
+      if (filterType !== "all" && (r.device_type || "") !== filterType) return false;
+      if (portNum && !(r.open_ports || []).some((p) => String(p) === portNum)) return false;
+      return true;
+    });
+  }, [allRows, filterType, filterPort]);
+
+  const exportDelimited = (sep: string, ext: string) => {
+    const header = ["IP", "Tipo", "Hostname", "Fabricante", "Modelo", "MAC", "Latência (ms)", "Portas", "Web/Título", "Agente"].join(sep);
+    const lines = rows.map((r) =>
+      [
+        r.ip_address,
+        r.device_type || "",
+        r.hostname || "",
+        r.vendor || "",
+        r.model || "",
+        r.mac_address || "",
+        r.latency_ms ?? "",
+        (r.open_ports || []).join(","),
+        r.http_title || "",
+        r.has_agent ? "Instalado" : "Sem agente",
+      ]
+        .map((v) => `"${String(v).replace(/"/g, '""')}"`)
+        .join(sep)
+    );
+    downloadTextFile(`net-scan.${ext}`, [header, ...lines].join("\r\n"), "text/csv;charset=utf-8");
+    onToast(`Exportado ${rows.length} dispositivo(s)!`);
+  };
+
+  const startAgentNetScan = async () => {
+    if (!subnet.trim()) {
+      onToast("Informe uma sub-rede privada (ex.: 192.168.1.0/24).");
+      return;
+    }
+    setQueueingScan(true);
+    try {
+      await api("/api/discovery/request-agent-scan", {
+        method: "POST",
+        body: JSON.stringify({
+          host_id: selectedAgentId || undefined,
+          subnet: subnet.trim(),
+          scan_ports: scanPorts,
+          snmp_enabled: snmpEnabled,
+          snmp_community: snmpCommunity.trim() || "public",
+        }),
+      });
+      onToast("Net Scan agendado! O agente executará no próximo heartbeat (~30s).");
+      await loadMeta();
+    } catch (e) {
+      onToast(`Erro: ${(e as Error).message}`);
+    } finally {
+      setQueueingScan(false);
+    }
+  };
 
   const startScan = async () => {
     try {
@@ -176,15 +285,88 @@ export function DiscoveryView({
               onChange={(e) => setScanPorts(e.target.checked)}
               className="accent-emerald-500"
             />
-            Verificar portas comuns
+            Portas TCP
           </label>
-          <button type="button" className="sg-btn-primary" disabled={discovery?.scan_running} onClick={startScan}>
-            {discovery?.scan_running ? "Varrendo..." : "Iniciar Varredura"}
+          <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-300">
+            <input
+              type="checkbox"
+              checked={snmpEnabled}
+              onChange={(e) => setSnmpEnabled(e.target.checked)}
+              className="accent-emerald-500"
+            />
+            SNMP leitura (v2c)
+          </label>
+          {snmpEnabled && (
+            <input
+              className="sg-input w-28 py-1.5 font-mono text-xs"
+              placeholder="public"
+              title="Comunidade SNMP somente leitura"
+              value={snmpCommunity}
+              onChange={(e) => setSnmpCommunity(e.target.value)}
+            />
+          )}
+          <select
+            className="sg-input w-48 py-1.5 text-xs"
+            value={selectedAgentId}
+            onChange={(e) => setSelectedAgentId(e.target.value)}
+            title="Agente dentro da LAN que executará o Net Scan"
+          >
+            <option value="">Auto (primeiro agente online)</option>
+            {agents.map((a) => (
+              <option key={a.id} value={a.id}>
+                {a.alias || a.hostname} ({a.status === "online" ? "online" : "offline"})
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="sg-btn-primary"
+            disabled={queueingScan}
+            onClick={startAgentNetScan}
+          >
+            <Radar size={14} /> {queueingScan ? "Agendando..." : "Net Scan via Agente"}
+          </button>
+          <button
+            type="button"
+            className="sg-btn sg-btn-sm"
+            disabled={discovery?.scan_running}
+            onClick={startScan}
+            title="Varredura local direta pelo servidor (quando hospedado na mesma LAN)"
+          >
+            {discovery?.scan_running ? "Varrendo..." : "Scan Local (Servidor)"}
           </button>
         </div>
+        {scanRequests.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-slate-800/80 px-4 py-2 text-[11px] text-slate-400">
+            <span className="font-semibold text-slate-300">Últimos Net Scans:</span>
+            {scanRequests.slice(0, 4).map((sr) => {
+              const cls =
+                sr.status === "completed"
+                  ? "bg-emerald-500/15 text-emerald-300"
+                  : sr.status === "failed"
+                  ? "bg-rose-500/15 text-rose-300"
+                  : sr.status === "running"
+                  ? "bg-sky-500/15 text-sky-300"
+                  : "bg-amber-500/15 text-amber-300";
+              const label =
+                sr.status === "completed"
+                  ? `${sr.alive_count} disp.`
+                  : sr.status === "failed"
+                  ? "erro"
+                  : sr.status === "running"
+                  ? "executando"
+                  : "aguardando";
+              return (
+                <span key={sr.id} className={`sg-badge ${cls}`} title={sr.error_msg || `${sr.host_name} · ${sr.subnet}`}>
+                  {sr.host_name}: {sr.subnet} ({label})
+                </span>
+              );
+            })}
+          </div>
+        )}
         {discovery?.latest_scan && (
           <div className="border-t border-slate-800/80 px-4 py-2 text-xs text-slate-400">
-            Última varredura: {discovery.latest_scan.subnet} · {discovery.latest_scan.alive_count} hosts ativos de{" "}
+            Última varredura do servidor: {discovery.latest_scan.subnet} · {discovery.latest_scan.alive_count} hosts ativos de{" "}
             {discovery.latest_scan.total_ips} IPs (
             {formatTime(discovery.latest_scan.finished_at || discovery.latest_scan.started_at)}).
           </div>
@@ -192,9 +374,33 @@ export function DiscoveryView({
       </div>
 
       <div className="sg-panel">
-        <div className="sg-panel-header">
+        <div className="sg-panel-header flex-wrap gap-2">
           <h2 className="text-sm font-semibold text-white">Dispositivos Descobertos</h2>
           <div className="flex flex-wrap items-center gap-2">
+            <select
+              className="sg-input w-40 py-1 text-xs"
+              value={filterType}
+              onChange={(e) => setFilterType(e.target.value)}
+            >
+              <option value="all">Todos os tipos</option>
+              {deviceTypes.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+            <input
+              className="sg-input w-24 py-1 text-xs font-mono"
+              placeholder="Porta..."
+              value={filterPort}
+              onChange={(e) => setFilterPort(e.target.value)}
+            />
+            <button type="button" className="sg-btn sg-btn-sm" onClick={() => exportDelimited(";", "csv")}>
+              <Download size={13} /> CSV
+            </button>
+            <button type="button" className="sg-btn sg-btn-sm" onClick={() => exportDelimited("\t", "xls")}>
+              <Download size={13} /> XLS
+            </button>
             <span className="sg-badge bg-slate-800 text-slate-300">{selectedIps.size} selecionado(s)</span>
             <button
               type="button"
