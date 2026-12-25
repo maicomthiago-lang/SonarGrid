@@ -1664,6 +1664,29 @@ def list_scan_requests(limit: int = 20) -> List[Dict[str, Any]]:
         return out
 
 
+def clear_discovery_results(also_remove_disc_hosts: bool = True) -> Dict[str, Any]:
+    """Limpa todos os registros de discovery_results e (opcional) remove hosts disc-* sem edição manual."""
+    removed_disc_hosts = 0
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM discovery_results")
+        removed_discovery = int(cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0)
+        if also_remove_disc_hosts:
+            disc_rows = [dict(r) for r in conn.execute("SELECT * FROM hosts WHERE id LIKE 'disc-%'").fetchall()]
+            for d in disc_rows:
+                has_manual = any(
+                    (d.get(f) or "").strip()
+                    for f in ("alias", "patrimonio", "observacoes", "responsavel", "nota_fiscal")
+                )
+                if not has_manual:
+                    conn.execute("DELETE FROM hosts WHERE id = ?", (d["id"],))
+                    removed_disc_hosts += 1
+    return {
+        "ok": True,
+        "removed_discovery": removed_discovery,
+        "removed_disc_hosts": removed_disc_hosts,
+    }
+
+
 def get_overview_stats() -> Dict[str, Any]:
     hosts = list_hosts()
     total = len(hosts)

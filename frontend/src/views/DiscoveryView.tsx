@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Copy, Download, Loader2, Radar, Send, X } from "lucide-react";
+import { Copy, Download, Loader2, Radar, Send, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import { StatusBadge } from "../components/Charts";
 import type { DiscoveryState, Host, RemoteInstallResultItem, SettingsData } from "../types";
@@ -40,6 +40,7 @@ export function DiscoveryView({
   const [agents, setAgents] = useState<Host[]>([]);
   const [scanRequests, setScanRequests] = useState<ScanRequestItem[]>([]);
   const [queueingScan, setQueueingScan] = useState(false);
+  const [clearing, setClearing] = useState(false);
   const [filterType, setFilterType] = useState("all");
   const [filterPort, setFilterPort] = useState("");
   const [selectedIps, setSelectedIps] = useState<Set<string>>(new Set());
@@ -177,6 +178,32 @@ export function DiscoveryView({
       await onRefresh();
     } catch (e) {
       onToast(`Erro: ${(e as Error).message}`);
+    }
+  };
+
+  const clearDiscovery = async () => {
+    if (
+      !window.confirm(
+        "Excluir TODOS os dispositivos da Descoberta de Rede?\n\nHosts com agente instalado e ativos editados manualmente serão preservados."
+      )
+    ) {
+      return;
+    }
+    setClearing(true);
+    try {
+      const res = await api<{ removed_discovery?: number; removed_disc_hosts?: number }>("/api/discovery/clear", {
+        method: "POST",
+      });
+      setSelectedIps(new Set());
+      onToast(
+        `Descoberta limpa: ${res.removed_discovery ?? 0} registro(s) e ${res.removed_disc_hosts ?? 0} host(s) sem agente removido(s).`
+      );
+      await onRefresh();
+      await loadMeta();
+    } catch (e) {
+      onToast(`Erro ao limpar descoberta: ${(e as Error).message}`);
+    } finally {
+      setClearing(false);
     }
   };
 
@@ -400,6 +427,15 @@ export function DiscoveryView({
             </button>
             <button type="button" className="sg-btn sg-btn-sm" onClick={() => exportDelimited("\t", "xls")}>
               <Download size={13} /> XLS
+            </button>
+            <button
+              type="button"
+              className="sg-btn sg-btn-sm border-rose-500/40 text-rose-300 hover:bg-rose-500/15"
+              disabled={clearing || allRows.length === 0}
+              onClick={clearDiscovery}
+              title="Excluir todos os dispositivos da Descoberta de Rede (preserva agentes instalados)"
+            >
+              <Trash2 size={13} /> {clearing ? "Limpando..." : "Limpar todos"}
             </button>
             <span className="sg-badge bg-slate-800 text-slate-300">{selectedIps.size} selecionado(s)</span>
             <button

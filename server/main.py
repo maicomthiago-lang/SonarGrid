@@ -1084,6 +1084,13 @@ def _run_discovery_worker(subnet: str, scan_ports: bool) -> None:
             _scan_running = False
 
 
+@app.post("/api/discovery/clear")
+@app.delete("/api/discovery")
+def api_clear_discovery():
+    """Remove todos os dispositivos descobertos (e hosts disc-* sem edição manual) para refazer a varredura."""
+    return db.clear_discovery_results(also_remove_disc_hosts=True)
+
+
 @app.post("/api/discovery/sync-to-hosts")
 def api_sync_discovery_to_hosts():
     """Importa todos os dispositivos descobertos para a lista de Computadores/Ativos."""
