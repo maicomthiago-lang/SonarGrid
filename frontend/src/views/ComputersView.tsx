@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Download, Pencil, Printer, RefreshCw, Trash2, X } from "lucide-react";
+import { ArrowUpCircle, Download, Pencil, Printer, RefreshCw, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import { PerfBadge, StatusBadge } from "../components/Charts";
 import type { Host } from "../types";
@@ -66,6 +66,7 @@ export function ComputersView({
   const [saving, setSaving] = useState(false);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [updatingAll, setUpdatingAll] = useState(false);
 
   useEffect(() => {
     api<{ version?: string; tag?: string }>("/api/agent/latest")
@@ -77,6 +78,34 @@ export function ComputersView({
         // silencioso se offline
       });
   }, []);
+
+  const outdatedCount = useMemo(() => {
+    if (!latestVersion) return 0;
+    return hosts.filter((h) => h.has_agent && isVersionOutdated(h.agent_version, latestVersion)).length;
+  }, [hosts, latestVersion]);
+
+  const handleUpdateOutdated = async () => {
+    setUpdatingAll(true);
+    try {
+      const res = await api<{ outdated_count?: number; latest_version?: string }>("/api/agent/trigger-update", {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+      const ver = String(res?.latest_version || latestVersion || "").replace(/^[vV]/, "").trim();
+      if (ver) setLatestVersion(ver);
+      const count = res?.outdated_count ?? outdatedCount;
+      if (count > 0) {
+        onToast(`Atualização v${ver || "mais recente"} enviada para ${count} agente(s) desatualizado(s)!`);
+      } else {
+        onToast(`Todos os agentes já estão atualizados${ver ? ` (v${ver})` : ""}!`);
+      }
+      onRefresh();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Erro ao disparar atualização dos agentes.");
+    } finally {
+      setUpdatingAll(false);
+    }
+  };
 
   const locals = useMemo(
     () => Array.from(new Set(hosts.map((h) => h.local_nome || h.group_name || "Geral"))).sort(),
@@ -248,6 +277,24 @@ export function ComputersView({
         </button>
         <button type="button" className="sg-btn" onClick={() => window.print()}>
           <Printer size={14} /> Imprimir
+        </button>
+        <button
+          type="button"
+          className={outdatedCount > 0 ? "sg-btn-primary" : "sg-btn"}
+          disabled={updatingAll}
+          onClick={handleUpdateOutdated}
+          title={
+            outdatedCount > 0
+              ? `Enviar atualização v${latestVersion} em 1 clique para ${outdatedCount} agente(s) desatualizado(s)`
+              : "Verificar e enviar a última versão para agentes desatualizados em 1 clique"
+          }
+        >
+          <ArrowUpCircle size={14} />{" "}
+          {updatingAll
+            ? "Enviando..."
+            : outdatedCount > 0
+            ? `Atualizar desatualizados (${outdatedCount})`
+            : "Atualizar agentes"}
         </button>
         {selectedIds.size > 0 && (
           <button
