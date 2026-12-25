@@ -67,6 +67,7 @@ export function ComputersView({
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [updatingAll, setUpdatingAll] = useState(false);
+  const [cleaning, setCleaning] = useState(false);
 
   useEffect(() => {
     api<{ version?: string; tag?: string }>("/api/agent/latest")
@@ -104,6 +105,24 @@ export function ComputersView({
       onToast(e instanceof Error ? e.message : "Erro ao disparar atualização dos agentes.");
     } finally {
       setUpdatingAll(false);
+    }
+  };
+
+  const handleDeduplicate = async () => {
+    setCleaning(true);
+    try {
+      const res = await api<{ removed?: number }>("/api/hosts/deduplicate", { method: "POST" });
+      const n = Number(res?.removed || 0);
+      if (n > 0) {
+        onToast(`Limpeza concluída: ${n} duplicata(s) / IP(s) inválido(s) removido(s)!`);
+      } else {
+        onToast("Nenhuma duplicata encontrada.");
+      }
+      onRefresh();
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Erro ao limpar duplicatas.");
+    } finally {
+      setCleaning(false);
     }
   };
 
@@ -295,6 +314,15 @@ export function ComputersView({
             : outdatedCount > 0
             ? `Atualizar desatualizados (${outdatedCount})`
             : "Atualizar agentes"}
+        </button>
+        <button
+          type="button"
+          className="sg-btn"
+          disabled={cleaning}
+          onClick={handleDeduplicate}
+          title="Remove agentes duplicados, IPs inválidos (169.254.x.x) e descobertas sem MAC/hostname/portas"
+        >
+          <RefreshCw size={14} /> {cleaning ? "Limpando..." : "Limpar duplicados"}
         </button>
         {selectedIds.size > 0 && (
           <button

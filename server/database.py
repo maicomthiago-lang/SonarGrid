@@ -762,14 +762,59 @@ def _deduplicate_disc_for_agent(
     return merged
 
 
+def _is_transient_or_invalid_ip(ip_str: str) -> bool:
+    s = (ip_str or "").strip()
+    if not s:
+        return True
+    parts = s.split(".")
+    if len(parts) != 4:
+        return False
+    try:
+        a, b = int(parts[0]), int(parts[1])
+    except ValueError:
+        return False
+    # APIPA (169.254.x.x), loopback (127.x.x.x), 0.x.x.x, multicast/broadcast (224+)
+    return (a == 169 and b == 254) or a in (0, 127) or a >= 224
+
+
 def deduplicate_hosts() -> Dict[str, Any]:
-    """Correlaciona e remove todas as duplicatas disc-* que correspondam a hosts com agente instalado."""
+    """
+    Correlaciona e remove duplicatas:
+    1. Agentes duplicados com mesmo (hostname normalizado + SO) -> mantém o mais recente (last_seen).
+    2. Registros disc-* que correspondam a qualquer host com agente por MAC, IP ou hostname.
+    3. Registros disc-* com IP inválido/APIPA (169.254.x.x, 127.x.x.x).
+    4. Registros disc-ip-* sem MAC, sem hostname real, sem portas abertas e sem patrimônio/alias.
+    """
     now = time.time()
     merged_map: Dict[str, List[str]] = {}
+    removed_invalid: List[str] = []
+    removed_unidentified: List[str] = []
     with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM hosts WHERE id NOT LIKE 'disc-%'").fetchall()
-        for r in rows:
-            d = dict(r)
+        # 1) Deduplica agentes reais com mesmo (hostname normalizado, os_name)
+        real_rows = [
+            dict(r) for r in conn.execute("SELECT * FROM hosts WHERE id NOT LIKE 'disc-%'").fetchall()
+        ]
+        real_rows = [d for d in real_rows if _is_real_agent_host(d)]
+        groups: Dict[tuple, List[Dict[str, Any]]] = {}
+        for d in real_rows:
+            hn = _normalize_hostname(d.get("hostname"))
+            os_l = (d.get("os_name") or "").strip().lower()
+            if hn and os_l:
+                groups.setdefault((hn, os_l), []).append(d)
+        for _key, items in groups.items():
+            if len(items) < 2:
+                continue
+            items.sort(key=lambda x: float(x.get("last_seen") or 0), reverse=True)
+            winner = items[0]
+            for stale in items[1:]:
+                merged_id = _merge_disc_row_into_agent(conn, winner["id"], stale, now)
+                merged_map.setdefault(winner["id"], []).append(merged_id)
+
+        # 2) Deduplica disc-* contra agentes reais sobreviventes
+        survivors = [
+            dict(r) for r in conn.execute("SELECT * FROM hosts WHERE id NOT LIKE 'disc-%'").fetchall()
+        ]
+        for d in survivors:
             if not _is_real_agent_host(d):
                 continue
             merged = _deduplicate_disc_for_agent(
@@ -781,9 +826,45 @@ def deduplicate_hosts() -> Dict[str, Any]:
                 now,
             )
             if merged:
-                merged_map[d["id"]] = merged
-    total_removed = sum(len(v) for v in merged_map.values())
-    return {"ok": True, "removed": total_removed, "merged": merged_map}
+                merged_map.setdefault(d["id"], []).extend(merged)
+
+        # 3) Remove disc-* com IP APIPA/inválido e disc-ip-* sem MAC/hostname/portas/patrimônio
+        disc_rows = [dict(r) for r in conn.execute("SELECT * FROM hosts WHERE id LIKE 'disc-%'").fetchall()]
+        for d in disc_rows:
+            did = d["id"]
+            dip = (d.get("ip_address") or "").strip()
+            has_manual = any(
+                (d.get(f) or "").strip()
+                for f in ("alias", "patrimonio", "observacoes", "responsavel", "nota_fiscal")
+            )
+            if _is_transient_or_invalid_ip(dip) and not has_manual:
+                conn.execute("DELETE FROM hosts WHERE id = ?", (did,))
+                removed_invalid.append(did)
+                continue
+            if did.startswith("disc-ip-") and not has_manual:
+                d_mac = (d.get("mac_address") or "").strip()
+                d_hn = _normalize_hostname(d.get("hostname"))
+                try:
+                    extra = json.loads(d.get("extra_json") or "{}")
+                except Exception:
+                    extra = {}
+                ports = extra.get("open_ports") or []
+                if not d_mac and not d_hn and not ports:
+                    conn.execute("DELETE FROM hosts WHERE id = ?", (did,))
+                    removed_unidentified.append(did)
+
+    total_removed = (
+        sum(len(v) for v in merged_map.values())
+        + len(removed_invalid)
+        + len(removed_unidentified)
+    )
+    return {
+        "ok": True,
+        "removed": total_removed,
+        "merged": merged_map,
+        "removed_invalid": removed_invalid,
+        "removed_unidentified": len(removed_unidentified),
+    }
 
 
 def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -1326,19 +1407,22 @@ def sync_discovered_to_hosts() -> int:
             mac = (r.get("mac_address") or "").strip().lower()
             raw_hn = (r.get("hostname") or "").strip()
             hn_norm = _normalize_hostname(raw_hn)
-            if not ip:
+            if not ip or _is_transient_or_invalid_ip(ip):
                 continue
             # Já possui agente real -> não cria duplicata nem sobrescreve dados ricos do agente
             if (mac and mac in real_by_mac) or (ip in real_by_ip) or (hn_norm and hn_norm in real_by_hn):
                 continue
 
+            ports = json.loads(r.get("open_ports_json") or "[]")
             disc_id = f"disc-{mac.replace(':', '')}" if mac else f"disc-ip-{ip.replace('.', '-')}"
             existing = conn.execute(
                 "SELECT id, alias, manufacturer, classe FROM hosts WHERE id = ? OR (id LIKE 'disc-%' AND ((? != '' AND LOWER(mac_address) = ?) OR ip_address = ?)) LIMIT 1",
                 (disc_id, mac, mac, ip),
             ).fetchone()
+            # Não polui a aba Computadores com IPs transitórios sem MAC, sem hostname e sem portas
+            if not existing and not mac and not hn_norm and not ports:
+                continue
 
-            ports = json.loads(r.get("open_ports_json") or "[]")
             dtype = (r.get("device_type") or "").strip()
             vendor = (r.get("vendor") or "").strip()
             model = (r.get("model") or "").strip()
