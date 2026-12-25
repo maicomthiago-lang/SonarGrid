@@ -1308,7 +1308,18 @@ def api_start_discovery_scan(payload: ScanRequestPayload):
 def api_get_settings(request: Request):
     local_ip = discovery.detect_local_ip()
     port = request.url.port or 8000
-    server_url = f"{request.url.scheme}://{local_ip}:{port}" if request.url.hostname in ("localhost", "127.0.0.1") else str(request.base_url).rstrip("/")
+    if request.url.hostname in ("localhost", "127.0.0.1"):
+        server_url = f"{request.url.scheme}://{local_ip}:{port}"
+    else:
+        raw_host = (request.url.hostname or "").lower()
+        prod_host = (os.getenv("VERCEL_PROJECT_PRODUCTION_URL") or "").strip().lower()
+        public_override = (os.getenv("SONARGRID_PUBLIC_URL") or "").strip().rstrip("/")
+        if public_override:
+            server_url = public_override
+        elif raw_host.startswith("sonargrid-agent-") and raw_host.endswith(".vercel.app"):
+            server_url = f"https://{prod_host}" if prod_host else "https://sonargrid-agent.vercel.app"
+        else:
+            server_url = str(request.base_url).rstrip("/")
     return {
         "agent_token": db.get_agent_token(),
         "server_url": server_url,

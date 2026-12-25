@@ -23,14 +23,22 @@ export function AgentView({
   onSettingsChange: (s: SettingsData) => void;
   onToast: (msg: string) => void;
 }) {
-  const [serverUrl, setServerUrl] = useState(settings?.server_url || window.location.origin);
+  const normalizeServerUrl = (raw?: string) => {
+    const u = String(raw || "").trim().replace(/\/+$/, "");
+    if (/^https?:\/\/sonargrid-agent-[a-z0-9-]+-[a-z0-9-]+\.vercel\.app$/i.test(u)) {
+      return "https://sonargrid-agent.vercel.app";
+    }
+    return u;
+  };
+
+  const [serverUrl, setServerUrl] = useState(normalizeServerUrl(settings?.server_url || window.location.origin));
   const [group, setGroup] = useState("Geral");
   const [scanLocal, setScanLocal] = useState(false);
   const [ota, setOta] = useState<OtaLatest | null>(null);
   const [otaLoading, setOtaLoading] = useState(false);
   const [triggering, setTriggering] = useState(false);
 
-  const cleanUrl = (serverUrl || settings?.server_url || window.location.origin).replace(/\/+$/, "");
+  const cleanUrl = normalizeServerUrl(serverUrl || settings?.server_url || window.location.origin);
   const token = settings?.agent_token || "";
 
   const msiCmd = `msiexec /i SonarGridAgent.msi /qn SERVER_URL="${cleanUrl}" AGENT_TOKEN="${token}" GROUP_NAME="${group}" SCAN_LOCAL="${scanLocal ? "true" : "false"}"`;
