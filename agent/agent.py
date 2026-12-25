@@ -1768,11 +1768,35 @@ def _maybe_apply_windows_update(update_info: Any, state_dir: Path) -> None:
         ok = _download_and_verify_msi(msi_url, msi_path, str(update_info.get("msi_sha256") or ""))
         if not ok:
             return
+        import base64
         log_path = state_dir / "update.log"
-        cmd = f'timeout /t 2 /nobreak >nul & msiexec /i "{msi_path}" /qn /norestart /l*v "{log_path}"'
-        creation_flags = getattr(subprocess, "DETACHED_PROCESS", 0x00000008) | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-        subprocess.Popen(["cmd.exe", "/c", cmd], creationflags=creation_flags, close_fds=True)
-        _safe_print(f"[OTA] Instalador {latest_ver} disparado silenciosamente em segundo plano.")
+        # Escapa aspas simples para PowerShell e usa -EncodedCommand (evita bug de \" do cmd.exe e falha do timeout.exe sob SYSTEM)
+        ps_msi = str(msi_path).replace("'", "''")
+        ps_log = str(log_path).replace("'", "''")
+        ps_script = (
+            "Start-Sleep -Seconds 3; "
+            f"$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i','\"{ps_msi}\"','/qn','/norestart','/l*v','\"{ps_log}\"' -Wait -PassThru; "
+            f"Add-Content -Path '{ps_log}' -Value \"`n[OTA] msiexec ExitCode=$($p.ExitCode)\" -ErrorAction SilentlyContinue"
+        )
+        encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
+        creation_flags = (
+            getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+            | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+            | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        )
+        subprocess.Popen(
+            [
+                "powershell.exe",
+                "-NoProfile",
+                "-NonInteractive",
+                "-WindowStyle", "Hidden",
+                "-ExecutionPolicy", "Bypass",
+                "-EncodedCommand", encoded,
+            ],
+            creationflags=creation_flags,
+            close_fds=True,
+        )
+        _safe_print(f"[OTA] Instalador {latest_ver} disparado silenciosamente em segundo plano (PowerShell EncodedCommand).")
     except Exception as exc:
         _safe_print(f"[OTA] Falha ao atualizar para {latest_ver}: {exc}", is_error=True)
 
