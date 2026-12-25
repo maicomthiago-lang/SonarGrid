@@ -828,7 +828,14 @@ def deduplicate_hosts() -> Dict[str, Any]:
             if merged:
                 merged_map.setdefault(d["id"], []).extend(merged)
 
-        # 3) Remove disc-* com IP APIPA/inválido e disc-ip-* sem MAC/hostname/portas/patrimônio
+        # 3) Remove IPs inválidos/APIPA de discovery_results também
+        all_disc_res = conn.execute("SELECT ip_address FROM discovery_results").fetchall()
+        for dr in all_disc_res:
+            rip = (dr["ip_address"] or "").strip()
+            if _is_transient_or_invalid_ip(rip):
+                conn.execute("DELETE FROM discovery_results WHERE ip_address = ?", (rip,))
+
+        # 4) Remove disc-* com IP APIPA/inválido e disc-ip-* sem MAC e sem hostname real (sem edição manual)
         disc_rows = [dict(r) for r in conn.execute("SELECT * FROM hosts WHERE id LIKE 'disc-%'").fetchall()]
         for d in disc_rows:
             did = d["id"]
@@ -844,12 +851,7 @@ def deduplicate_hosts() -> Dict[str, Any]:
             if did.startswith("disc-ip-") and not has_manual:
                 d_mac = (d.get("mac_address") or "").strip()
                 d_hn = _normalize_hostname(d.get("hostname"))
-                try:
-                    extra = json.loads(d.get("extra_json") or "{}")
-                except Exception:
-                    extra = {}
-                ports = extra.get("open_ports") or []
-                if not d_mac and not d_hn and not ports:
+                if not d_mac and not d_hn:
                     conn.execute("DELETE FROM hosts WHERE id = ?", (did,))
                     removed_unidentified.append(did)
 
@@ -1186,6 +1188,18 @@ def update_host_meta(host_id: str, alias: Optional[str], group_name: Optional[st
 
 def delete_host(host_id: str) -> bool:
     with get_conn() as conn:
+        if host_id.startswith("disc-"):
+            row = conn.execute(
+                "SELECT ip_address, mac_address FROM hosts WHERE id = ?",
+                (host_id,),
+            ).fetchone()
+            if row:
+                dip = (row["ip_address"] or "").strip()
+                dmac = (row["mac_address"] or "").strip().lower()
+                if dip:
+                    conn.execute("DELETE FROM discovery_results WHERE ip_address = ?", (dip,))
+                if dmac:
+                    conn.execute("DELETE FROM discovery_results WHERE LOWER(mac_address) = ?", (dmac,))
         cur = conn.execute("DELETE FROM hosts WHERE id = ?", (host_id,))
         return cur.rowcount > 0
 
@@ -1419,8 +1433,8 @@ def sync_discovered_to_hosts() -> int:
                 "SELECT id, alias, manufacturer, classe FROM hosts WHERE id = ? OR (id LIKE 'disc-%' AND ((? != '' AND LOWER(mac_address) = ?) OR ip_address = ?)) LIMIT 1",
                 (disc_id, mac, mac, ip),
             ).fetchone()
-            # Não polui a aba Computadores com IPs transitórios sem MAC, sem hostname e sem portas
-            if not existing and not mac and not hn_norm and not ports:
+            # Não polui a aba Computadores com IPs sem MAC e sem hostname real (ficam apenas em Descoberta de Rede)
+            if not existing and not mac and not hn_norm:
                 continue
 
             dtype = (r.get("device_type") or "").strip()
