@@ -1,0 +1,297 @@
+"""
+Suíte automatizada de testes do SonarGrid (zero dependências externas além de FastAPI/stdlib).
+Executar com: python3 -m unittest discover -s tests -v
+"""
+
+import asyncio
+import hashlib
+import hmac
+import json
+import os
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit
+
+ROOT_DIR = Path(__file__).resolve().parent.parent
+SERVER_DIR = ROOT_DIR / "server"
+AGENT_DIR = ROOT_DIR / "agent"
+for p in (str(SERVER_DIR), str(AGENT_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+# Isola banco SQLite temporário antes de importar módulos do servidor
+_TMP_DIR = tempfile.mkdtemp(prefix="sonargrid_test_")
+os.environ["SONARGRID_DB_PATH"] = os.path.join(_TMP_DIR, "test.db")
+for _k in ("SONARGRID_DATABASE_URL", "DATABASE_URL", "POSTGRES_URL", "POSTGRES_URL_NON_POOLING", "POSTGRES_PRISMA_URL"):
+    os.environ.pop(_k, None)
+
+import agent as sg_agent  # noqa: E402
+import auth  # noqa: E402
+import billing  # noqa: E402
+import database as db  # noqa: E402
+import main as server_main  # noqa: E402
+
+
+def asgi_request(
+    method: str,
+    path: str,
+    body: Optional[Any] = None,
+    headers: Optional[Dict[str, str]] = None,
+    cookies: Optional[Dict[str, str]] = None,
+) -> Tuple[int, Dict[str, str], Any]:
+    """Executa uma requisição HTTP diretamente contra a aplicação ASGI FastAPI."""
+    parsed = urlsplit(path)
+    raw_body = b""
+    req_headers: List[Tuple[bytes, bytes]] = [(b"host", b"sonargrid-agent.vercel.app")]
+    if body is not None:
+        raw_body = body if isinstance(body, bytes) else json.dumps(body).encode("utf-8")
+        req_headers.append((b"content-type", b"application/json"))
+        req_headers.append((b"content-length", str(len(raw_body)).encode("ascii")))
+    if cookies:
+        cookie_str = "; ".join(f"{k}={v}" for k, v in cookies.items())
+        req_headers.append((b"cookie", cookie_str.encode("utf-8")))
+    for k, v in (headers or {}).items():
+        req_headers.append((k.lower().encode("latin-1"), v.encode("latin-1")))
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": method.upper(),
+        "scheme": "https",
+        "path": parsed.path,
+        "raw_path": parsed.path.encode("utf-8"),
+        "query_string": parsed.query.encode("utf-8"),
+        "headers": req_headers,
+        "client": ("127.0.0.1", 54321),
+        "server": ("sonargrid-agent.vercel.app", 443),
+    }
+
+    sent = False
+    status_code = 500
+    resp_headers: Dict[str, str] = {}
+    chunks: List[bytes] = []
+
+    async def receive() -> Dict[str, Any]:
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": raw_body, "more_body": False}
+        return {"type": "http.disconnect"}
+
+    async def send(message: Dict[str, Any]) -> None:
+        nonlocal status_code
+        if message["type"] == "http.response.start":
+            status_code = int(message["status"])
+            for hk, hv in message.get("headers", []):
+                k_str = hk.decode("latin-1").lower()
+                v_str = hv.decode("latin-1")
+                resp_headers[k_str] = f"{resp_headers[k_str]}, {v_str}" if k_str in resp_headers else v_str
+        elif message["type"] == "http.response.body":
+            chunks.append(message.get("body", b""))
+
+    asyncio.run(server_main.app(scope, receive, send))
+    full = b"".join(chunks)
+    try:
+        parsed_json = json.loads(full.decode("utf-8")) if full else {}
+    except Exception:
+        parsed_json = full.decode("utf-8", errors="replace")
+    return status_code, resp_headers, parsed_json
+
+
+def _extract_cookie(headers: Dict[str, str], name: str) -> str:
+    sc = headers.get("set-cookie", "")
+    for part in sc.split(";"):
+        part = part.strip()
+        if part.startswith(f"{name}="):
+            return part.split("=", 1)[1]
+    return ""
+
+
+class SonarGridTestSuite(unittest.TestCase):
+    def setUp(self) -> None:
+        self.db_file = Path(tempfile.mkdtemp(prefix="sg_case_")) / "case.db"
+        db.DB_PATH = self.db_file
+        db._HOST_LIST_COLS_CACHE.clear()
+        db.init_db()
+        auth._invalidate_auth_cache()
+        auth._secret_cache = None
+        auth._failures.clear()
+        billing.invalidate_subscription_cache()
+        server_main._AGENT_TOKEN_CACHE["value"] = None
+
+    def test_sql_pg_translation_escapes_percent_and_or_ignore(self) -> None:
+        sql = "INSERT OR IGNORE INTO hosts (id, hostname) VALUES (?, ?) -- LIKE 'disc-%'"
+        translated = db._translate_sql_to_pg(sql, escape_percent=True)
+        self.assertIn("%s, %s", translated)
+        self.assertIn("disc-%%", translated)
+        self.assertTrue(translated.endswith("ON CONFLICT DO NOTHING"))
+
+    def test_console_auth_setup_login_and_session_invalidation(self) -> None:
+        # Antes de configurar senha: setup_required=True, enforced=False
+        code, hdrs, st = asgi_request("GET", "/api/auth/status")
+        self.assertEqual(code, 200)
+        self.assertTrue(st["setup_required"])
+        self.assertFalse(st["enforced"])
+        self.assertEqual(hdrs.get("x-frame-options"), "DENY")
+        self.assertEqual(hdrs.get("x-content-type-options"), "nosniff")
+
+        # Setup com token errado é bloqueado (403)
+        code, _, _ = asgi_request(
+            "POST",
+            "/api/auth/setup",
+            {"username": "admin", "password": "StrongPassword123!", "agent_token": "errado"},
+        )
+        self.assertEqual(code, 403)
+
+        # Setup com token real ativa proteção imediatamente
+        real_token = db.get_agent_token()
+        code, setup_hdrs, res = asgi_request(
+            "POST",
+            "/api/auth/setup",
+            {"username": "admin", "password": "StrongPassword123!", "agent_token": real_token},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(res["ok"])
+        sess = _extract_cookie(setup_hdrs, auth.SESSION_COOKIE)
+        self.assertTrue(sess)
+
+        # Agora chamadas sem cookie recebem 401 AUTH_REQUIRED
+        code, _, err = asgi_request("GET", "/api/hosts")
+        self.assertEqual(code, 401)
+        self.assertEqual(err.get("code"), "AUTH_REQUIRED")
+
+        # Com cookie de sessão válido, /api/hosts retorna 200
+        code, _, ok_hosts = asgi_request("GET", "/api/hosts", cookies={auth.SESSION_COOKIE: sess})
+        self.assertEqual(code, 200)
+        self.assertIn("hosts", ok_hosts)
+
+        # Alterar senha invalida o token de sessão anterior
+        code, chg_hdrs, _ = asgi_request(
+            "POST",
+            "/api/auth/change-password",
+            {"current_password": "StrongPassword123!", "new_password": "NewStrongPassword456!"},
+            cookies={auth.SESSION_COOKIE: sess},
+        )
+        self.assertEqual(code, 200)
+        new_sess = _extract_cookie(chg_hdrs, auth.SESSION_COOKIE)
+        code_old, _, _ = asgi_request("GET", "/api/hosts", cookies={auth.SESSION_COOKIE: sess})
+        self.assertEqual(code_old, 401)
+        code_new, _, _ = asgi_request("GET", "/api/hosts", cookies={auth.SESSION_COOKIE: new_sess})
+        self.assertEqual(code_new, 200)
+
+    def test_heartbeat_deduplicates_discovered_host_and_omits_heavy_inventory_in_list(self) -> None:
+        token = db.get_agent_token()
+        now = time.time()
+        with db.get_conn() as conn:
+            conn.execute(
+                "INSERT INTO discovery_results (ip_address, hostname, mac_address, discovered_at) VALUES (?, ?, ?, ?)",
+                ("192.168.1.50", "Acer-Nitro5", "aa:bb:cc:dd:ee:ff", now),
+            )
+            conn.execute(
+                "INSERT INTO hosts (id, hostname, ip_address, mac_address, alias, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("disc-aabbccddeeff", "Acer-Nitro5", "192.168.1.50", "aa:bb:cc:dd:ee:ff", "Notebook Lab", now, now),
+            )
+
+        # Sem token -> 401
+        code, _, _ = asgi_request("POST", "/api/agent/heartbeat", {"host_id": "acer-1", "hostname": "Acer-Nitro5"})
+        self.assertEqual(code, 401)
+
+        # Com token -> correlaciona disc-*, preserva alias manual e grava inventário
+        hb_payload = {
+            "host_id": "acer-nitro5-aabbccddeeff",
+            "hostname": "Acer-Nitro5",
+            "ip_address": "192.168.1.50",
+            "mac_address": "aa:bb:cc:dd:ee:ff",
+            "os_name": "Windows",
+            "os_version": "11",
+            "agent_version": "3.4.2",
+            "cpu_pct": 18.5,
+            "ram_pct": 42.0,
+            "disk_pct": 55.0,
+            "inventory": {"software": [{"name": "Python 3.12", "version": "3.12.0"}]},
+        }
+        code, _, hb_res = asgi_request(
+            "POST",
+            "/api/agent/heartbeat",
+            hb_payload,
+            headers={"X-Agent-Token": token},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(hb_res["ok"])
+
+        hosts = db.list_hosts()
+        self.assertEqual(len(hosts), 1)
+        self.assertEqual(hosts[0]["id"], "acer-nitro5-aabbccddeeff")
+        self.assertEqual(hosts[0]["alias"], "Notebook Lab")
+        self.assertNotIn("inventory", hosts[0])
+
+        full_host = db.get_host("acer-nitro5-aabbccddeeff")
+        self.assertIsNotNone(full_host)
+        assert full_host is not None
+        self.assertEqual(len(full_host["inventory"]["software"]), 1)
+
+    def test_clear_discovery_preserves_agents_and_edited_assets(self) -> None:
+        now = time.time()
+        with db.get_conn() as conn:
+            conn.execute(
+                "INSERT INTO discovery_results (ip_address, hostname, discovered_at) VALUES ('192.168.1.10', 'sw1', ?), ('192.168.1.11', 'rt1', ?)",
+                (now, now),
+            )
+            conn.execute(
+                "INSERT INTO hosts (id, hostname, ip_address, agent_version, first_seen, last_seen) VALUES ('agent-real', 'PC1', '192.168.1.5', '3.4.2', ?, ?)",
+                (now, now),
+            )
+            conn.execute(
+                "INSERT INTO hosts (id, hostname, ip_address, first_seen, last_seen) VALUES ('disc-temp', 'sw1', '192.168.1.10', ?, ?)",
+                (now, now),
+            )
+            conn.execute(
+                "INSERT INTO hosts (id, hostname, ip_address, patrimonio, first_seen, last_seen) VALUES ('disc-edited', 'rt1', '192.168.1.11', 'PAT-001', ?, ?)",
+                (now, now),
+            )
+
+        res = db.clear_discovery_results(also_remove_disc_hosts=True)
+        self.assertEqual(res["removed_discovery"], 2)
+        self.assertEqual(res["removed_disc_hosts"], 1)
+        ids = sorted(h["id"] for h in db.list_hosts())
+        self.assertEqual(ids, ["agent-real", "disc-edited"])
+
+    def test_unsigned_webhooks_rejected_and_stripe_replay_blocked(self) -> None:
+        code, _, _ = asgi_request(
+            "POST",
+            "/api/webhooks/payments?gateway=asaas",
+            {"event": "PAYMENT_CONFIRMED", "payment": {"id": "pay_1"}},
+        )
+        self.assertEqual(code, 401)
+
+        secret = "whsec_test_secret"
+        raw = b'{"id":"evt_1","type":"invoice.paid"}'
+        old_ts = int(time.time()) - 900
+        old_sig = hmac.new(secret.encode(), f"{old_ts}.".encode() + raw, hashlib.sha256).hexdigest()
+        self.assertFalse(billing.verify_stripe_signature(raw, f"t={old_ts},v1={old_sig}", secret))
+
+        fresh_ts = int(time.time())
+        fresh_sig = hmac.new(secret.encode(), f"{fresh_ts}.".encode() + raw, hashlib.sha256).hexdigest()
+        self.assertTrue(billing.verify_stripe_signature(raw, f"t={fresh_ts},v1={fresh_sig}", secret))
+
+    def test_agent_preview_url_normalization_and_rfc1918_guard(self) -> None:
+        self.assertEqual(
+            sg_agent._normalize_server_url("https://sonargrid-agent-3lduddo5u-maicomthiago-2828.vercel.app/"),
+            "https://sonargrid-agent.vercel.app",
+        )
+        self.assertEqual(
+            sg_agent._normalize_server_url("http://192.168.1.10:8000/"),
+            "http://192.168.1.10:8000",
+        )
+        self.assertEqual(sg_agent._parse_semver_tuple("3.4.2-android"), (3, 4, 2))
+        with self.assertRaises(ValueError):
+            sg_agent._expand_private_targets("8.8.8.0/24")
+
+
+if __name__ == "__main__":
+    unittest.main()

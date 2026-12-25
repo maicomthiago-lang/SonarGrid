@@ -24,21 +24,46 @@ function Write-InstallLog {
 
 if ($Action -eq "uninstall") {
     Write-InstallLog "Iniciando desinstalacao do SonarGrid Agent."
-    Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
-    Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue
-    Remove-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -Name "SonarGridAgentTray" -ErrorAction SilentlyContinue
-    Get-Process -Name "sonargrid-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
+    try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue } catch {}
+    try { Stop-ScheduledTask -TaskName "SonarGridAgentTray" -ErrorAction SilentlyContinue } catch {}
+    try { Unregister-ScheduledTask -TaskName "SonarGridAgentTray" -Confirm:$false -ErrorAction SilentlyContinue } catch {}
+    try { Remove-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -Name "SonarGridAgentTray" -ErrorAction SilentlyContinue } catch {}
+    try { Get-Process -Name "sonargrid-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
     Write-InstallLog "Desinstalacao concluida."
     exit 0
 }
+
+try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+} catch {}
 
 $CleanInstallDir = $InstallDir.Trim().TrimEnd('\').TrimEnd('.')
 $scanBool = $false
 if ($ScanLocal -match "^(1|true|yes|sim)$") { $scanBool = $true }
 
 $cleanServer = $ServerUrl.Trim().TrimEnd("/")
+if ($cleanServer -match "^https?://sonargrid-agent-[a-z0-9-]+-[a-z0-9-]+\.vercel\.app$") {
+    $cleanServer = "https://sonargrid-agent.vercel.app"
+}
 $cleanToken = $Token.Trim()
 $cleanGroup = if ($Group) { $Group.Trim() } else { "Geral" }
+
+# Preserva valores existentes de config.json durante upgrades silenciosos (OTA) caso os defaults estejam vazios
+if (Test-Path $ConfigPath) {
+    try {
+        $prev = Get-Content -Path $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ((-not $cleanServer -or $cleanServer -match "seu-servidor\.sonargrid\.app") -and $prev.server_url) {
+            $cleanServer = ([string]$prev.server_url).Trim().TrimEnd("/")
+        }
+        if ((-not $cleanToken) -and $prev.agent_token) {
+            $cleanToken = ([string]$prev.agent_token).Trim()
+        }
+        if (($cleanGroup -eq "Geral") -and $prev.group_name -and ([string]$prev.group_name -ne "Geral")) {
+            $cleanGroup = ([string]$prev.group_name).Trim()
+        }
+    } catch {}
+}
 
 $cfg = [ordered]@{
     server_url = $cleanServer
@@ -117,7 +142,7 @@ try {
     }
 }
 
-# Registra icone de bandeja (System Tray) para iniciar no logon dos usuarios
+# Registra icone de bandeja (System Tray) para iniciar no logon e imediatamente na sessao interativa atual
 $TrayPath = Join-Path $CleanInstallDir "sonargrid_tray.ps1"
 if (Test-Path $TrayPath) {
     try {
@@ -131,6 +156,16 @@ if (Test-Path $TrayPath) {
     } catch {
         Write-InstallLog "AVISO: Nao foi possivel registrar icone da bandeja em HKLM Run ($($_.Exception.Message))."
     }
+    try {
+        $TrayAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$TrayPath`""
+        $TrayTrigger = New-ScheduledTaskTrigger -AtLogOn
+        $TrayPrincipal = New-ScheduledTaskPrincipal -GroupId "S-1-5-32-545" -RunLevel Limited
+        $TraySettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
+        Register-ScheduledTask -TaskName "SonarGridAgentTray" -Action $TrayAction -Trigger $TrayTrigger -Principal $TrayPrincipal -Settings $TraySettings -Force | Out-Null
+        if (Get-Process -Name "explorer" -ErrorAction SilentlyContinue) {
+            Start-ScheduledTask -TaskName "SonarGridAgentTray" -ErrorAction SilentlyContinue
+        }
+    } catch {}
 }
 
 # Inicia imediatamente se URL e token foram fornecidos

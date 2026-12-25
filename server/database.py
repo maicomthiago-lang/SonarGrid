@@ -7,9 +7,11 @@ resultados de descoberta de rede, assinaturas SaaS e configurações.
 
 import json
 import os
+import random
 import re
 import secrets
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
@@ -418,6 +420,9 @@ def init_db() -> None:
 
             CREATE INDEX IF NOT EXISTS idx_scan_requests_host_status
                 ON scan_requests(host_id, status, created_at DESC);
+
+            CREATE INDEX IF NOT EXISTS idx_hosts_last_seen
+                ON hosts(last_seen DESC);
             """
             )
         )
@@ -587,17 +592,91 @@ def init_db() -> None:
             )
 
 
+_pg_local = threading.local()
+_PG_MAX_IDLE_SECONDS = float(os.environ.get("SONARGRID_PG_MAX_IDLE", "240"))
+_PG_PING_AFTER_SECONDS = 20.0
+
+
+def _acquire_pg_raw() -> Any:
+    """Reaproveita a conexão da thread atual se ainda estiver saudável."""
+    import psycopg2
+
+    raw = getattr(_pg_local, "conn", None)
+    last = getattr(_pg_local, "last_used", 0.0)
+    if raw is not None:
+        idle = time.time() - last
+        healthy = getattr(raw, "closed", 1) == 0 and idle < _PG_MAX_IDLE_SECONDS
+        if healthy and idle > _PG_PING_AFTER_SECONDS:
+            try:
+                cur = raw.cursor()
+                cur.execute("SELECT 1")
+                cur.fetchone()
+                cur.close()
+                raw.rollback()
+            except Exception:
+                healthy = False
+        if healthy:
+            return raw
+        try:
+            raw.close()
+        except Exception:
+            pass
+        _pg_local.conn = None
+    raw = psycopg2.connect(_normalize_pg_url(DATABASE_URL), connect_timeout=15)
+    _pg_local.conn = raw
+    return raw
+
+
+def _discard_pg_raw() -> None:
+    raw = getattr(_pg_local, "conn", None)
+    _pg_local.conn = None
+    if raw is not None:
+        try:
+            raw.close()
+        except Exception:
+            pass
+
+
 @contextmanager
 def get_conn():
     if USE_POSTGRES:
         import psycopg2
         import psycopg2.extras
 
-        raw_conn = psycopg2.connect(_normalize_pg_url(DATABASE_URL), connect_timeout=15)
+        depth = getattr(_pg_local, "depth", 0)
+        if depth > 0:
+            # Chamada aninhada: usa conexão dedicada para não misturar transações
+            nested_raw = psycopg2.connect(_normalize_pg_url(DATABASE_URL), connect_timeout=15)
+            nested: Any = _PGConn(nested_raw, psycopg2.extras.DictCursor)
+            try:
+                yield nested
+                nested_raw.commit()
+            except Exception:
+                nested_raw.rollback()
+                raise
+            finally:
+                nested_raw.close()
+            return
+
+        raw_conn = _acquire_pg_raw()
         conn: Any = _PGConn(raw_conn, psycopg2.extras.DictCursor)
-    else:
-        conn = sqlite3.connect(str(DB_PATH), timeout=15.0)
-        conn.row_factory = sqlite3.Row
+        _pg_local.depth = 1
+        try:
+            yield conn
+            raw_conn.commit()
+        except Exception:
+            try:
+                raw_conn.rollback()
+            except Exception:
+                _discard_pg_raw()
+            raise
+        finally:
+            _pg_local.depth = 0
+            _pg_local.last_used = time.time()
+        return
+
+    conn = sqlite3.connect(str(DB_PATH), timeout=15.0)
+    conn.row_factory = sqlite3.Row
     try:
         yield conn
         conn.commit()
@@ -1083,16 +1162,18 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
             ),
         )
 
-        # Limpeza leve: mantém até 1000 pontos por host
-        conn.execute(
-            """
-            DELETE FROM metrics_history
-            WHERE host_id = ? AND id NOT IN (
-                SELECT id FROM metrics_history WHERE host_id = ? ORDER BY timestamp DESC LIMIT 1000
+        # Limpeza leve: mantém até 1000 pontos por host (executada por amostragem
+        # para não pesar em todo heartbeat; o resultado é o mesmo ao longo do tempo)
+        if random.random() < 0.05:
+            conn.execute(
+                """
+                DELETE FROM metrics_history
+                WHERE host_id = ? AND id NOT IN (
+                    SELECT id FROM metrics_history WHERE host_id = ? ORDER BY timestamp DESC LIMIT 1000
+                )
+                """,
+                (host_id, host_id),
             )
-            """,
-            (host_id, host_id),
-        )
 
         # Atualiza campos derivados de inventário/performance
         perf_lbl = compute_performance_label(
@@ -1150,10 +1231,27 @@ def _format_host(row: sqlite3.Row, now: Optional[float] = None, include_inventor
     return d
 
 
+_HOST_LIST_COLS_CACHE: Dict[str, str] = {}
+
+
+def _get_host_list_columns(conn: Any) -> str:
+    cache_key = f"pg" if USE_POSTGRES else f"sqlite:{DB_PATH}"
+    cached = _HOST_LIST_COLS_CACHE.get(cache_key)
+    if cached:
+        return cached
+    cols = sorted(_get_table_columns(conn, "hosts") - {"inventory_json"})
+    if not cols:
+        return "*"
+    col_sql = ", ".join(cols)
+    _HOST_LIST_COLS_CACHE[cache_key] = col_sql
+    return col_sql
+
+
 def list_hosts() -> List[Dict[str, Any]]:
     now = time.time()
     with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM hosts ORDER BY hostname ASC").fetchall()
+        col_sql = _get_host_list_columns(conn)
+        rows = conn.execute(f"SELECT {col_sql} FROM hosts ORDER BY hostname ASC").fetchall()
         return [_format_host(r, now, include_inventory=False) for r in rows]
 
 

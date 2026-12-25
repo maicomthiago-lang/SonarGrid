@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-AGENT_VERSION = "3.4.1"
+AGENT_VERSION = "3.4.2"
 
 try:
     import psutil  # type: ignore
@@ -1495,18 +1495,68 @@ def scan_local_subnet(
     return label, found
 
 
-def http_json(method: str, url: str, token: str, body: Optional[Dict[str, Any]] = None, timeout: int = 20) -> Dict[str, Any]:
+def _normalize_server_url(raw_url: str) -> str:
+    import re as _re
+    u = str(raw_url or "").strip().rstrip("/")
+    if not os.environ.get("SONARGRID_KEEP_PREVIEW_URL"):
+        if _re.match(r"^https?://sonargrid-agent-[a-z0-9-]+-[a-z0-9-]+\.vercel\.app$", u, flags=_re.IGNORECASE):
+            return "https://sonargrid-agent.vercel.app"
+    return u
+
+
+def http_json(
+    method: str,
+    url: str,
+    token: str,
+    body: Optional[Dict[str, Any]] = None,
+    timeout: int = 20,
+    retries: int = 3,
+) -> Dict[str, Any]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {
         "Content-Type": "application/json",
+        "Accept": "application/json",
         "User-Agent": f"SonarGridAgent/{AGENT_VERSION}",
     }
     if token:
         headers["X-Agent-Token"] = token
-    req = urllib.request.Request(url, data=data, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        raw = resp.read().decode("utf-8")
-        return json.loads(raw) if raw else {}
+
+    retryable_codes = {408, 429, 500, 502, 503, 504}
+    attempts = max(1, int(retries))
+    last_exc: Optional[Exception] = None
+    for attempt in range(1, attempts + 1):
+        req = urllib.request.Request(url, data=data, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read().decode("utf-8")
+                return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as exc:
+            detail = ""
+            try:
+                err_raw = exc.read().decode("utf-8", errors="replace")[:300]
+                if err_raw:
+                    try:
+                        detail = str(json.loads(err_raw).get("detail") or err_raw)
+                    except Exception:
+                        detail = err_raw
+            except Exception:
+                pass
+            if detail:
+                exc.reason = f"{exc.reason} ({detail})"
+            if exc.code in retryable_codes and attempt < attempts:
+                time.sleep(1.2 * attempt)
+                last_exc = exc
+                continue
+            raise
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
+            last_exc = exc
+            if attempt < attempts:
+                time.sleep(1.2 * attempt)
+                continue
+            raise
+    if last_exc:
+        raise last_exc
+    return {}
 
 
 def execute_task(task: Dict[str, Any]) -> Dict[str, Any]:
@@ -1533,46 +1583,66 @@ def execute_task(task: Dict[str, Any]) -> Dict[str, Any]:
         return {"status": "failed", "exit_code": -1, "stdout": "", "stderr": str(exc)}
 
 
+_AGENT_LOG_FILE: Optional[Any] = None
+_STDIO_REDIRECTED_TO_LOG = False
+
+
 def _setup_safe_stdio(state_dir: Path) -> None:
-    """Evita AttributeError com PyInstaller --noconsole (onde sys.stdout/stderr são None)."""
-    log_file = None
+    """Garante log persistente em agent.log (com rotação em 2 MB) mesmo em Scheduled Task / --noconsole."""
+    global _AGENT_LOG_FILE, _STDIO_REDIRECTED_TO_LOG
+    log_path = state_dir / "agent.log"
+    try:
+        state_dir.mkdir(parents=True, exist_ok=True)
+        if log_path.exists() and log_path.stat().st_size > 2 * 1024 * 1024:
+            bak = state_dir / "agent.log.bak"
+            if bak.exists():
+                bak.unlink()
+            log_path.rename(bak)
+        _AGENT_LOG_FILE = open(log_path, "a", encoding="utf-8", buffering=1)
+    except Exception:
+        _AGENT_LOG_FILE = None
+
     if sys.stdout is None or sys.stderr is None:
-        log_path = state_dir / "agent.log"
-        try:
-            if log_path.exists() and log_path.stat().st_size > 2 * 1024 * 1024:
-                bak = state_dir / "agent.log.bak"
-                if bak.exists():
-                    bak.unlink()
-                log_path.rename(bak)
-            log_file = open(log_path, "a", encoding="utf-8", buffering=1)
-        except Exception:
+        fallback = _AGENT_LOG_FILE
+        if fallback is None:
             try:
-                log_file = open(os.devnull, "w", encoding="utf-8")
+                fallback = open(os.devnull, "w", encoding="utf-8")
             except Exception:
-                log_file = None
+                fallback = None
         if sys.stdout is None:
-            sys.stdout = log_file  # type: ignore[assignment]
+            sys.stdout = fallback  # type: ignore[assignment]
+            _STDIO_REDIRECTED_TO_LOG = True
         if sys.stderr is None:
-            sys.stderr = log_file  # type: ignore[assignment]
+            sys.stderr = fallback  # type: ignore[assignment]
+            _STDIO_REDIRECTED_TO_LOG = True
 
 
 def _safe_print(msg: str, is_error: bool = False) -> None:
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    line = f"[{ts}] {msg}\n"
     stream = sys.stderr if is_error else sys.stdout
-    if stream is None:
-        return
-    try:
-        ts = time.strftime("%Y-%m-%d %H:%M:%S")
-        stream.write(f"[{ts}] {msg}\n")
-        stream.flush()
-    except Exception:
-        pass
+    if stream is not None:
+        try:
+            stream.write(line)
+            stream.flush()
+        except Exception:
+            pass
+    if _AGENT_LOG_FILE is not None and not _STDIO_REDIRECTED_TO_LOG:
+        try:
+            _AGENT_LOG_FILE.write(line)
+            _AGENT_LOG_FILE.flush()
+        except Exception:
+            pass
+
+
+_ACTIVE_SCAN_IDS: set = set()
 
 
 def main() -> None:
     state_dir = get_state_dir()
     _setup_safe_stdio(state_dir)
 
-    parser = argparse.ArgumentParser(description="SonarGrid Agent v2 (Inventário & Descoberta)")
+    parser = argparse.ArgumentParser(description="SonarGrid Agent (Inventário & Descoberta)")
     parser.add_argument("--config", default=None, help="Caminho para config.json")
     parser.add_argument("--server", default=None, help="URL do servidor SonarGrid SaaS")
     parser.add_argument("--token", default=None, help="Token de autenticação do agente")
@@ -1584,10 +1654,14 @@ def main() -> None:
     parser.add_argument("--scan-interval", type=int, default=None, help="Intervalo entre scans LAN em segundos")
     parser.add_argument("--allow-remote", action="store_true", help="Permite execução remota de tarefas (desabilitado na v1)")
     parser.add_argument("--once", action="store_true", help="Executa apenas um ciclo completo e encerra")
+    parser.add_argument("--diagnose", action="store_true", help="Testa conectividade, mostra diagnóstico e encerra")
     args = parser.parse_args()
 
     cfg = load_config_file(args.config)
-    server_url = (args.server or os.environ.get("SONARGRID_SERVER") or cfg.get("server_url") or "http://127.0.0.1:8000").rstrip("/")
+    raw_server = args.server or os.environ.get("SONARGRID_SERVER") or cfg.get("server_url") or "http://127.0.0.1:8000"
+    server_url = _normalize_server_url(raw_server)
+    if server_url != str(raw_server).strip().rstrip("/"):
+        _safe_print(f"[SonarGrid] URL de preview normalizada para produção: {server_url}")
     token = args.token if args.token is not None else (os.environ.get("SONARGRID_TOKEN") or cfg.get("agent_token") or cfg.get("token") or "")
     interval = int(args.interval or os.environ.get("SONARGRID_INTERVAL") or cfg.get("interval") or 30)
     inv_interval = int(args.inventory_interval or cfg.get("inventory_interval") or 600)
@@ -1598,6 +1672,22 @@ def main() -> None:
     allow_remote = bool(args.allow_remote or cfg.get("allow_remote", False))
 
     host_id = get_host_id(state_dir)
+
+    if args.diagnose:
+        _safe_print(f"=== Diagnóstico SonarGrid Agent v{AGENT_VERSION} ===")
+        _safe_print(f"State dir : {state_dir}")
+        _safe_print(f"Host ID   : {host_id}")
+        _safe_print(f"Local IP  : {get_local_ip()} | MAC: {get_mac_address()}")
+        _safe_print(f"Server URL: {server_url}")
+        _safe_print(f"Token     : {'CONFIGURADO (' + str(len(token)) + ' chars)' if token else 'AUSENTE!'}")
+        try:
+            health = http_json("GET", f"{server_url}/api/health", token="", timeout=10, retries=2)
+            _safe_print(f"Health OK : {health}")
+        except Exception as exc:
+            _safe_print(f"Health ERRO: {exc}", is_error=True)
+            sys.exit(1)
+        return
+
     collector = MetricsCollector(inventory_interval=inv_interval)
     last_scan_ts = 0.0
     first_ok_logged = False
@@ -1623,7 +1713,10 @@ def main() -> None:
                 first_ok_logged = True
 
             scan_req = hb_resp.get("scan_request") if isinstance(hb_resp, dict) else None
-            if isinstance(scan_req, dict) and scan_req.get("id"):
+            req_id = str(scan_req.get("id") or "") if isinstance(scan_req, dict) else ""
+            if isinstance(scan_req, dict) and req_id and req_id not in _ACTIVE_SCAN_IDS:
+                _ACTIVE_SCAN_IDS.add(req_id)
+
                 def _run_on_demand_scan(req_obj: Dict[str, Any]) -> None:
                     rid = str(req_obj.get("id") or "")
                     r_sub = str(req_obj.get("subnet") or "")
@@ -1664,6 +1757,8 @@ def main() -> None:
                             )
                         except Exception:
                             pass
+                    finally:
+                        _ACTIVE_SCAN_IDS.discard(rid)
 
                 import threading as _threading
                 _threading.Thread(target=_run_on_demand_scan, args=(scan_req,), daemon=True).start()
@@ -1890,6 +1985,10 @@ def _maybe_apply_windows_update(update_info: Any, state_dir: Path) -> None:
         ok = _download_and_verify_msi(msi_url, msi_path, expected_sha)
         if not ok:
             return
+        if update_info.get("force") and not _has_interactive_windows_user():
+            _safe_print(f"[OTA] Nenhuma sessão interativa ativa; aplicando v{latest_ver} automaticamente.")
+            _launch_msi_silent(msi_path, state_dir, latest_ver)
+            return
         ready_path.write_text(
             json.dumps(
                 {
@@ -1905,6 +2004,27 @@ def _maybe_apply_windows_update(update_info: Any, state_dir: Path) -> None:
         _safe_print(f"[OTA] Atualização v{latest_ver} baixada e verificada. Aguardando clique na bandeja do Windows.")
     except Exception as exc:
         _safe_print(f"[OTA] Falha ao baixar atualização {latest_ver}: {exc}", is_error=True)
+
+
+def _has_interactive_windows_user() -> bool:
+    if HAS_PSUTIL and psutil is not None:
+        try:
+            for p in psutil.process_iter(["name"]):
+                if (p.info.get("name") or "").lower() == "explorer.exe":
+                    return True
+            return False
+        except Exception:
+            pass
+    try:
+        out = subprocess.check_output(
+            ["tasklist", "/FI", "IMAGENAME eq explorer.exe", "/NH"],
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+        )
+        return "explorer.exe" in out.lower()
+    except Exception:
+        return True
 
 
 def _run_heartbeat_cycle(

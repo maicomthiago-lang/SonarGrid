@@ -1,0 +1,201 @@
+"""
+Autenticação do console SonarGrid.
+
+- Senha do administrador: variável de ambiente SONARGRID_ADMIN_PASSWORD (prioritária)
+  ou hash PBKDF2-SHA256 salvo na tabela settings (definido no primeiro acesso).
+- Sessão: cookie HttpOnly assinado com HMAC-SHA256 (segredo em SONARGRID_SECRET_KEY
+  ou gerado uma única vez e persistido no banco, compartilhado entre instâncias serverless).
+- Proteção contra força bruta: PBKDF2 com 200k iterações + limite de tentativas por IP.
+"""
+
+import base64
+import hashlib
+import hmac
+import os
+import secrets
+import threading
+import time
+from typing import Dict, List, Optional, Tuple
+
+import database as db
+
+SESSION_COOKIE = "sg_session"
+SESSION_TTL_SECONDS = int(os.environ.get("SONARGRID_SESSION_TTL", str(7 * 86400)))
+PBKDF2_ITERATIONS = 200_000
+MIN_PASSWORD_LEN = 8
+
+_LOGIN_WINDOW_SECONDS = 15 * 60
+_LOGIN_MAX_FAILURES = 10
+_failures: Dict[str, List[float]] = {}
+_failures_lock = threading.Lock()
+
+_secret_cache: Optional[bytes] = None
+
+
+def _b64e(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _b64d(txt: str) -> bytes:
+    pad = "=" * (-len(txt) % 4)
+    return base64.urlsafe_b64decode(txt + pad)
+
+
+def hash_password(password: str, salt: Optional[bytes] = None, iterations: int = PBKDF2_ITERATIONS) -> str:
+    salt = salt or secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, iterations)
+    return f"pbkdf2_sha256${iterations}${_b64e(salt)}${_b64e(dk)}"
+
+
+def verify_password(password: str, encoded: str) -> bool:
+    try:
+        algo, iters, salt_b64, hash_b64 = encoded.split("$", 3)
+        if algo != "pbkdf2_sha256":
+            return False
+        dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), _b64d(salt_b64), int(iters))
+        return hmac.compare_digest(dk, _b64d(hash_b64))
+    except Exception:
+        return False
+
+
+_auth_cfg_cache: Dict[str, object] = {"hash": None, "user": None, "ts": 0.0}
+_AUTH_CFG_TTL = 10.0
+
+
+def _invalidate_auth_cache() -> None:
+    _auth_cfg_cache["ts"] = 0.0
+
+
+def _cached_admin_cfg() -> Tuple[str, str]:
+    now = time.time()
+    if _auth_cfg_cache["hash"] is None or (now - float(_auth_cfg_cache["ts"])) > _AUTH_CFG_TTL:
+        _auth_cfg_cache["hash"] = db.get_setting("admin_password_hash", "") or ""
+        _auth_cfg_cache["user"] = db.get_setting("admin_username", "admin") or "admin"
+        _auth_cfg_cache["ts"] = now
+    return str(_auth_cfg_cache["hash"] or ""), str(_auth_cfg_cache["user"] or "admin")
+
+
+def _env_password() -> str:
+    return (os.environ.get("SONARGRID_ADMIN_PASSWORD") or "").strip()
+
+
+def admin_username() -> str:
+    env_u = (os.environ.get("SONARGRID_ADMIN_USER") or "").strip()
+    if env_u:
+        return env_u
+    _, u = _cached_admin_cfg()
+    return (u or "admin").strip()
+
+
+def is_auth_disabled() -> bool:
+    """Permite desativar a autenticação apenas explicitamente (ex.: laboratório isolado)."""
+    return (os.environ.get("SONARGRID_AUTH_DISABLED") or "").strip().lower() in ("1", "true", "yes")
+
+
+def setup_required() -> bool:
+    if is_auth_disabled() or _env_password():
+        return False
+    pwd_hash, _ = _cached_admin_cfg()
+    return not bool(pwd_hash)
+
+
+def is_auth_enforced() -> bool:
+    """Ativa o bloqueio de sessão assim que uma senha estiver configurada (ou SONARGRID_REQUIRE_AUTH=true)."""
+    if is_auth_disabled():
+        return False
+    if _env_password():
+        return True
+    pwd_hash, _ = _cached_admin_cfg()
+    if pwd_hash:
+        return True
+    return (os.environ.get("SONARGRID_REQUIRE_AUTH") or "").strip().lower() in ("1", "true", "yes")
+
+
+def _session_secret() -> bytes:
+    global _secret_cache
+    if _secret_cache:
+        return _secret_cache
+    env_secret = (os.environ.get("SONARGRID_SECRET_KEY") or "").strip()
+    if env_secret:
+        _secret_cache = env_secret.encode("utf-8")
+        return _secret_cache
+    stored = db.get_setting("session_secret", "") or ""
+    if not stored:
+        stored = secrets.token_hex(32)
+        db.set_setting("session_secret", stored)
+        # Relê para evitar corrida entre instâncias (a última gravação vence para todos)
+        stored = db.get_setting("session_secret", stored) or stored
+    _secret_cache = stored.encode("utf-8")
+    return _secret_cache
+
+
+def _password_version() -> str:
+    """Muda quando a senha muda, invalidando sessões antigas."""
+    pwd_hash, _ = _cached_admin_cfg()
+    src = _env_password() or pwd_hash
+    return hashlib.sha256(src.encode("utf-8")).hexdigest()[:12]
+
+
+def create_session_token(username: str) -> str:
+    exp = int(time.time()) + SESSION_TTL_SECONDS
+    payload = f"{username}|{exp}|{_password_version()}"
+    sig = hmac.new(_session_secret(), payload.encode("utf-8"), hashlib.sha256).digest()
+    return f"{_b64e(payload.encode('utf-8'))}.{_b64e(sig)}"
+
+
+def validate_session_token(token: Optional[str]) -> Optional[str]:
+    if not token or "." not in token:
+        return None
+    try:
+        payload_b64, sig_b64 = token.split(".", 1)
+        payload = _b64d(payload_b64)
+        expected = hmac.new(_session_secret(), payload, hashlib.sha256).digest()
+        if not hmac.compare_digest(expected, _b64d(sig_b64)):
+            return None
+        username, exp_s, pwd_ver = payload.decode("utf-8").split("|", 2)
+        if int(exp_s) < int(time.time()):
+            return None
+        if not hmac.compare_digest(pwd_ver, _password_version()):
+            return None
+        return username
+    except Exception:
+        return None
+
+
+def check_credentials(username: str, password: str) -> bool:
+    if not hmac.compare_digest((username or "").strip().lower(), admin_username().lower()):
+        # Executa o hash mesmo assim para tempo de resposta constante
+        verify_password(password or "", hash_password("dummy-password", iterations=PBKDF2_ITERATIONS))
+        return False
+    env_pwd = _env_password()
+    if env_pwd:
+        return hmac.compare_digest((password or "").encode("utf-8"), env_pwd.encode("utf-8"))
+    stored, _ = _cached_admin_cfg()
+    return bool(stored) and verify_password(password or "", stored)
+
+
+def set_admin_password(password: str, username: str = "admin") -> None:
+    db.set_setting("admin_password_hash", hash_password(password))
+    db.set_setting("admin_username", (username or "admin").strip() or "admin")
+    _invalidate_auth_cache()
+
+
+def rate_limited(ip: str) -> Tuple[bool, int]:
+    now = time.time()
+    with _failures_lock:
+        lst = [t for t in _failures.get(ip, []) if now - t < _LOGIN_WINDOW_SECONDS]
+        _failures[ip] = lst
+        if len(lst) >= _LOGIN_MAX_FAILURES:
+            retry = int(_LOGIN_WINDOW_SECONDS - (now - lst[0])) + 1
+            return True, max(1, retry)
+    return False, 0
+
+
+def register_failure(ip: str) -> None:
+    with _failures_lock:
+        _failures.setdefault(ip, []).append(time.time())
+
+
+def clear_failures(ip: str) -> None:
+    with _failures_lock:
+        _failures.pop(ip, None)

@@ -81,7 +81,18 @@ def get_tenant_usage(tenant_id: str = "default") -> Dict[str, int]:
     }
 
 
-def evaluate_subscription_access(tenant_id: str = "default") -> Dict[str, Any]:
+_ACCESS_CACHE: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_ACCESS_CACHE_TTL = 15.0
+
+
+def invalidate_subscription_cache(tenant_id: Optional[str] = None) -> None:
+    if tenant_id:
+        _ACCESS_CACHE.pop(tenant_id, None)
+    else:
+        _ACCESS_CACHE.clear()
+
+
+def evaluate_subscription_access(tenant_id: str = "default", use_cache: bool = False) -> Dict[str, Any]:
     """
     Avalia se o tenant pode acessar o sistema:
     - active / trialing dentro do prazo -> allowed=True
@@ -89,11 +100,16 @@ def evaluate_subscription_access(tenant_id: str = "default") -> Dict[str, Any]:
     - canceled ou vencido além do grace period -> allowed=False (HTTP 402)
     """
     now = time.time()
+    if use_cache:
+        cached = _ACCESS_CACHE.get(tenant_id)
+        if cached and (now - cached[0]) < _ACCESS_CACHE_TTL:
+            return cached[1]
+
     sub = get_tenant_subscription(tenant_id)
     usage = get_tenant_usage(tenant_id)
 
     if not sub:
-        return {
+        res = {
             "allowed": not ENFORCE_BILLING,
             "enforce_billing": ENFORCE_BILLING,
             "allow_simulation": ALLOW_BILLING_SIMULATION,
@@ -106,6 +122,8 @@ def evaluate_subscription_access(tenant_id: str = "default") -> Dict[str, Any]:
             "limits": {"max_assets": 0, "max_users": 0},
             "usage": usage,
         }
+        _ACCESS_CACHE[tenant_id] = (now, res)
+        return res
 
     status = sub["status"]
     period_end = float(sub["current_period_end"] or 0)
@@ -152,7 +170,7 @@ def evaluate_subscription_access(tenant_id: str = "default") -> Dict[str, Any]:
     if not ENFORCE_BILLING:
         allowed = True
 
-    return {
+    res = {
         "allowed": allowed,
         "enforce_billing": ENFORCE_BILLING,
         "allow_simulation": ALLOW_BILLING_SIMULATION,
@@ -167,6 +185,8 @@ def evaluate_subscription_access(tenant_id: str = "default") -> Dict[str, Any]:
         "limits": limits,
         "usage": usage,
     }
+    _ACCESS_CACHE[tenant_id] = (now, res)
+    return res
 
 
 def check_asset_limit(tenant_id: str, host_id: str) -> Tuple[bool, str]:
@@ -285,6 +305,11 @@ def verify_stripe_signature(raw_body: bytes, sig_header: str, secret: str) -> bo
     v1 = parts.get("v1")
     if not ts or not v1:
         return False
+    try:
+        if abs(time.time() - int(ts)) > 300:
+            return False
+    except ValueError:
+        return False
     signed_payload = f"{ts}.{raw_body.decode('utf-8', errors='replace')}".encode("utf-8")
     expected = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
     return hmac.compare_digest(expected, v1)
@@ -306,13 +331,23 @@ def process_payment_webhook(
         else:
             gw = "generic"
 
-    # Validação de assinatura de segurança
-    if gw == "asaas" and ASAAS_WEBHOOK_TOKEN:
-        if not asaas_token_header or not hmac.compare_digest(asaas_token_header.strip(), ASAAS_WEBHOOK_TOKEN):
-            raise PermissionError("Token do webhook Asaas inválido.")
-    elif gw == "stripe" and STRIPE_WEBHOOK_SECRET:
-        if not verify_stripe_signature(raw_body, stripe_sig_header or "", STRIPE_WEBHOOK_SECRET):
-            raise PermissionError("Assinatura do webhook Stripe inválida.")
+    # Validação de assinatura de segurança (webhooks sem segredo configurado são rejeitados,
+    # exceto se SONARGRID_ALLOW_UNSIGNED_WEBHOOKS=true para testes locais)
+    allow_unsigned = os.environ.get("SONARGRID_ALLOW_UNSIGNED_WEBHOOKS", "").strip().lower() in ("1", "true", "yes")
+    if gw == "asaas":
+        if ASAAS_WEBHOOK_TOKEN:
+            if not asaas_token_header or not hmac.compare_digest(asaas_token_header.strip(), ASAAS_WEBHOOK_TOKEN):
+                raise PermissionError("Token do webhook Asaas inválido.")
+        elif not allow_unsigned:
+            raise PermissionError("Webhook Asaas não configurado (defina ASAAS_WEBHOOK_TOKEN).")
+    elif gw == "stripe":
+        if STRIPE_WEBHOOK_SECRET:
+            if not verify_stripe_signature(raw_body, stripe_sig_header or "", STRIPE_WEBHOOK_SECRET):
+                raise PermissionError("Assinatura do webhook Stripe inválida.")
+        elif not allow_unsigned:
+            raise PermissionError("Webhook Stripe não configurado (defina STRIPE_WEBHOOK_SECRET).")
+    elif not allow_unsigned:
+        raise PermissionError("Webhook genérico desabilitado em produção.")
 
     # Extração padronizada do evento
     if gw == "asaas":

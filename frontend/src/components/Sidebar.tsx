@@ -3,8 +3,11 @@ import {
   CreditCard,
   Download,
   Globe,
+  KeyRound,
   LayoutGrid,
+  LogOut,
   Monitor,
+  ShieldAlert,
   Terminal,
 } from "lucide-react";
 import sonargridIcon from "../assets/sonargrid-icon.svg";
@@ -15,9 +18,24 @@ interface SidebarProps {
   onSelect: (view: ViewId) => void;
   showTasks: boolean;
   lastRefresh: string;
+  authEnforced?: boolean;
+  setupRequired?: boolean;
+  username?: string;
+  onOpenPasswordModal?: () => void;
+  onLogout?: () => void;
 }
 
-export function Sidebar({ currentView, onSelect, showTasks, lastRefresh }: SidebarProps) {
+export function Sidebar({
+  currentView,
+  onSelect,
+  showTasks,
+  lastRefresh,
+  authEnforced,
+  setupRequired,
+  username,
+  onOpenPasswordModal,
+  onLogout,
+}: SidebarProps) {
   const items: { id: ViewId; label: string; icon: typeof LayoutGrid; hidden?: boolean }[] = [
     { id: "overview", label: "Visão Geral", icon: LayoutGrid },
     { id: "dashboard", label: "Dashboard", icon: BarChart3 },
@@ -67,12 +85,53 @@ export function Sidebar({ currentView, onSelect, showTasks, lastRefresh }: Sideb
           })}
       </nav>
 
-      <div className="mt-4 hidden rounded-xl border border-slate-800/80 bg-sg-surface/90 p-3 text-xs text-slate-400 lg:block">
-        <div className="mb-1 flex items-center gap-2 font-semibold text-slate-200">
-          <span className="sg-sonar-dot h-2 w-2 rounded-full bg-emerald-500" />
-          <span>Monitoramento Ativo</span>
+      <div className="mt-4 hidden space-y-2 lg:block">
+        {setupRequired && onOpenPasswordModal && (
+          <button
+            type="button"
+            onClick={onOpenPasswordModal}
+            className="flex w-full items-center gap-2 rounded-xl border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-left text-xs text-amber-200 transition hover:bg-amber-500/20"
+          >
+            <ShieldAlert size={15} className="shrink-0 text-amber-400" />
+            <span>Definir senha do console</span>
+          </button>
+        )}
+
+        {authEnforced && (
+          <div className="flex items-center justify-between rounded-xl border border-slate-800/80 bg-sg-surface/70 px-3 py-2 text-xs text-slate-300">
+            <span className="truncate font-medium">{username || "admin"}</span>
+            <div className="flex items-center gap-1">
+              {onOpenPasswordModal && (
+                <button
+                  type="button"
+                  onClick={onOpenPasswordModal}
+                  title="Alterar senha"
+                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                >
+                  <KeyRound size={13} />
+                </button>
+              )}
+              {onLogout && (
+                <button
+                  type="button"
+                  onClick={onLogout}
+                  title="Sair do console"
+                  className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-rose-300"
+                >
+                  <LogOut size={13} />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        <div className="rounded-xl border border-slate-800/80 bg-sg-surface/90 p-3 text-xs text-slate-400">
+          <div className="mb-1 flex items-center gap-2 font-semibold text-slate-200">
+            <span className="sg-sonar-dot h-2 w-2 rounded-full bg-emerald-500" />
+            <span>Monitoramento Ativo</span>
+          </div>
+          <div className="text-[11.5px] text-slate-500">{lastRefresh}</div>
         </div>
-        <div className="text-[11.5px] text-slate-500">{lastRefresh}</div>
       </div>
     </aside>
   );

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
-import { RefreshCw } from "lucide-react";
-import { api } from "./api";
+import { RefreshCw, ShieldAlert } from "lucide-react";
+import { ApiError, api } from "./api";
+import { type AuthStatus, LoginScreen, PasswordSetupModal } from "./components/AuthGate";
 import { FloatingScrollbar } from "./components/FloatingScrollbar";
 import { Sidebar } from "./components/Sidebar";
 import type {
@@ -38,6 +39,11 @@ const VIEW_META: Record<ViewId, [string, string]> = {
 export function App() {
   const [view, setView] = useState<ViewId>("overview");
   const [activeHostId, setActiveHostId] = useState<string | null>(null);
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
+  const [authChecking, setAuthChecking] = useState(true);
+  const [passwordModalMode, setPasswordModalMode] = useState<"setup" | "change" | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+
   const [config, setConfig] = useState<AppConfig | null>(null);
   const [overview, setOverview] = useState<OverviewStats | null>(null);
   const [hosts, setHosts] = useState<Host[]>([]);
@@ -52,7 +58,19 @@ export function App() {
     setToast(msg);
     window.setTimeout(() => {
       setToast((cur) => (cur === msg ? null : cur));
-    }, 3200);
+    }, 3600);
+  }, []);
+
+  const checkAuth = useCallback(async () => {
+    try {
+      const st = await api<AuthStatus>("/api/auth/status");
+      setAuthStatus(st);
+      return st;
+    } catch {
+      return null;
+    } finally {
+      setAuthChecking(false);
+    }
   }, []);
 
   const refreshDiscovery = useCallback(async () => {
@@ -63,6 +81,7 @@ export function App() {
   }, []);
 
   const refreshAll = useCallback(async () => {
+    setRefreshing(true);
     try {
       const [cfg, ov, hs, st, ts, bil] = await Promise.all([
         api<AppConfig>("/api/config"),
@@ -81,15 +100,67 @@ export function App() {
       setLastRefresh(`Atualizado às ${new Date().toLocaleTimeString("pt-BR")} · auto 15 min`);
       await refreshDiscovery();
     } catch (e) {
-      showToast(`Erro ao atualizar dados: ${(e as Error).message}`);
+      if (e instanceof ApiError && e.status === 402) {
+        setView("billing");
+        api<BillingStatus>("/api/billing/status")
+          .then((bil) => setBillingStatus(bil))
+          .catch(() => {});
+      } else if (!(e instanceof ApiError && e.status === 401)) {
+        showToast(`Erro ao atualizar dados: ${(e as Error).message}`);
+      }
+    } finally {
+      setRefreshing(false);
     }
   }, [refreshDiscovery, showToast]);
 
   useEffect(() => {
-    refreshAll();
-    const id = window.setInterval(refreshAll, AUTO_REFRESH_MS);
-    return () => window.clearInterval(id);
-  }, [refreshAll]);
+    const onAuthReq = () => {
+      checkAuth();
+    };
+    window.addEventListener("sg:auth-required", onAuthReq);
+    return () => window.removeEventListener("sg:auth-required", onAuthReq);
+  }, [checkAuth]);
+
+  useEffect(() => {
+    let timerId: number | undefined;
+    checkAuth().then((st) => {
+      if (!st || st.authenticated) {
+        refreshAll();
+        timerId = window.setInterval(refreshAll, AUTO_REFRESH_MS);
+      }
+    });
+    return () => {
+      if (timerId) window.clearInterval(timerId);
+    };
+  }, [checkAuth, refreshAll]);
+
+  const handleLogout = async () => {
+    try {
+      await api("/api/auth/logout", { method: "POST" });
+    } catch {}
+    await checkAuth();
+  };
+
+  if (authChecking) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-sg-bg text-sm text-slate-400">
+        Carregando console SonarGrid...
+      </div>
+    );
+  }
+
+  if (authStatus && authStatus.enforced && !authStatus.authenticated) {
+    return (
+      <LoginScreen
+        setupRequired={authStatus.setup_required}
+        defaultUsername={authStatus.username}
+        onAuthenticated={async () => {
+          await checkAuth();
+          await refreshAll();
+        }}
+      />
+    );
+  }
 
   const openHost = (id: string) => {
     setActiveHostId(id);
@@ -106,9 +177,34 @@ export function App() {
         onSelect={setView}
         showTasks={Boolean(config?.enable_remote_tasks)}
         lastRefresh={lastRefresh}
+        authEnforced={Boolean(authStatus?.enforced)}
+        setupRequired={Boolean(authStatus?.setup_required)}
+        username={authStatus?.username}
+        onOpenPasswordModal={() =>
+          setPasswordModalMode(authStatus?.setup_required ? "setup" : "change")
+        }
+        onLogout={authStatus?.enforced ? handleLogout : undefined}
       />
 
       <main className="min-w-0 flex-1 p-4 pb-12 lg:p-6">
+        {authStatus?.setup_required && (
+          <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/35 bg-sky-500/10 px-4 py-2.5 text-xs text-sky-100">
+            <div className="flex items-center gap-2">
+              <ShieldAlert size={15} className="shrink-0 text-sky-400" />
+              <span>
+                <strong>Segurança recomendada:</strong> ative uma senha de administrador para proteger o acesso ao console web.
+              </span>
+            </div>
+            <button
+              type="button"
+              className="sg-btn sg-btn-sm border-sky-400/40 text-sky-200 hover:bg-sky-500/20"
+              onClick={() => setPasswordModalMode("setup")}
+            >
+              Configurar Senha
+            </button>
+          </div>
+        )}
+
         {billingStatus && (!billingStatus.allowed || billingStatus.in_grace_period) && (
           <div
             className={`no-print mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border px-4 py-2.5 text-sm ${
@@ -126,6 +222,7 @@ export function App() {
             </button>
           </div>
         )}
+
         <header className="mb-5 flex flex-wrap items-start justify-between gap-3">
           <div>
             <h1 className="text-xl font-bold tracking-tight text-white">
@@ -135,8 +232,9 @@ export function App() {
             </h1>
             <p className="text-sm text-slate-400">{subtitle}</p>
           </div>
-          <button type="button" className="no-print sg-btn" onClick={refreshAll}>
-            <RefreshCw size={14} /> Atualizar
+          <button type="button" className="no-print sg-btn" disabled={refreshing} onClick={refreshAll}>
+            <RefreshCw size={14} className={refreshing ? "animate-spin" : ""} />{" "}
+            {refreshing ? "Atualizando..." : "Atualizar"}
           </button>
         </header>
 
@@ -179,6 +277,20 @@ export function App() {
       </main>
 
       <FloatingScrollbar />
+
+      {passwordModalMode && (
+        <PasswordSetupModal
+          mode={passwordModalMode}
+          prefilledAgentToken={settings?.agent_token}
+          defaultUsername={authStatus?.username || "admin"}
+          onClose={() => setPasswordModalMode(null)}
+          onSuccess={async (msg) => {
+            setPasswordModalMode(null);
+            showToast(msg);
+            await checkAuth();
+          }}
+        />
+      )}
 
       {toast && (
         <div className="no-print fixed bottom-6 right-6 z-50 rounded-lg border border-slate-700/80 border-l-[3px] border-l-emerald-500 bg-sg-elevated px-4 py-2.5 text-sm text-white shadow-2xl">

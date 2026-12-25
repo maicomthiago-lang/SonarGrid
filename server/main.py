@@ -3,6 +3,7 @@ SonarGrid - Servidor Central de Monitoramento e Automação de Rede Local.
 Inspirado no Zabbix, com foco em laboratórios/redes locais de alunos.
 """
 
+import hmac
 import json
 import os
 import shutil
@@ -19,6 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, Red
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+import auth
 import billing
 import database as db
 import discovery
@@ -40,23 +42,44 @@ APK_GITHUB_RELEASE_URL = os.environ.get(
 # v1: Foco em inventário e descoberta de rede (execução remota desabilitada por padrão no SaaS)
 ENABLE_REMOTE_TASKS = os.environ.get("SONARGRID_ENABLE_REMOTE_TASKS", "false").strip().lower() in ("1", "true", "yes")
 
-app = FastAPI(title="SonarGrid API", version="2.2.0")
+APP_VERSION = "3.4.2"
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+app = FastAPI(title="SonarGrid API", version=APP_VERSION)
+
+# CORS: o console é servido na mesma origem e os agentes não usam navegador,
+# então nenhuma origem externa é liberada por padrão (configurável via env).
+_cors_origins = [o.strip() for o in (os.environ.get("SONARGRID_CORS_ORIGINS") or "").split(",") if o.strip()]
+if _cors_origins:
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=_cors_origins,
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        allow_headers=["Content-Type", "X-Agent-Token", "X-Tenant-Id"],
+    )
 
 BILLING_EXEMPT_PREFIXES = (
     "/api/health",
     "/api/config",
+    "/api/auth",
     "/api/billing",
     "/api/webhooks",
     "/api/agent",
     "/api/settings",
 )
+
+# Rotas da API acessíveis sem sessão do console (agentes usam X-Agent-Token próprio)
+AUTH_PUBLIC_PREFIXES = (
+    "/api/health",
+    "/api/auth/",
+    "/api/webhooks/",
+    "/api/agent/heartbeat",
+    "/api/agent/discovery",
+    "/api/agent/tasks/",
+    "/api/agent/latest",
+)
+
+MAX_BODY_BYTES = int(os.environ.get("SONARGRID_MAX_BODY_BYTES", str(8 * 1024 * 1024)))
 
 
 @app.middleware("http")
@@ -68,7 +91,7 @@ async def subscription_gate_middleware(request: Request, call_next):
         and not path.startswith(BILLING_EXEMPT_PREFIXES)
     ):
         tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
-        access = billing.evaluate_subscription_access(tenant_id)
+        access = billing.evaluate_subscription_access(tenant_id, use_cache=True)
         if not access["allowed"]:
             return JSONResponse(
                 status_code=402,
@@ -80,6 +103,47 @@ async def subscription_gate_middleware(request: Request, call_next):
                 },
             )
     return await call_next(request)
+
+
+@app.middleware("http")
+async def console_auth_middleware(request: Request, call_next):
+    path = request.url.path
+    if (
+        request.method != "OPTIONS"
+        and path.startswith("/api/")
+        and not path.startswith(AUTH_PUBLIC_PREFIXES)
+        and auth.is_auth_enforced()
+    ):
+        user = auth.validate_session_token(request.cookies.get(auth.SESSION_COOKIE))
+        if not user:
+            return JSONResponse(
+                status_code=401,
+                content={
+                    "detail": "Sessão expirada ou não autenticada. Faça login no console.",
+                    "code": "AUTH_REQUIRED",
+                    "setup_required": auth.setup_required(),
+                },
+            )
+        request.state.user = user
+    return await call_next(request)
+
+
+@app.middleware("http")
+async def security_middleware(request: Request, call_next):
+    cl = request.headers.get("content-length")
+    if cl and cl.isdigit() and int(cl) > MAX_BODY_BYTES:
+        return JSONResponse(status_code=413, content={"detail": "Requisição muito grande."})
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+    if proto == "https":
+        response.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+    return response
 
 
 # Estado em memória para acompanhar scan ativo
@@ -151,12 +215,145 @@ def on_startup() -> None:
     db.init_db()
 
 
+_AGENT_TOKEN_CACHE: Dict[str, Any] = {"value": None, "ts": 0.0}
+_AGENT_TOKEN_TTL = 30.0
+
+
+def _cached_agent_token() -> str:
+    now = time.time()
+    if _AGENT_TOKEN_CACHE["value"] is None or now - _AGENT_TOKEN_CACHE["ts"] > _AGENT_TOKEN_TTL:
+        _AGENT_TOKEN_CACHE["value"] = db.get_agent_token()
+        _AGENT_TOKEN_CACHE["ts"] = now
+    return _AGENT_TOKEN_CACHE["value"] or ""
+
+
 def verify_agent_token(x_agent_token: Optional[str] = Header(default=None)) -> None:
-    expected = db.get_agent_token()
+    expected = _cached_agent_token()
     if not expected:
         return
-    if not x_agent_token or x_agent_token.strip() != expected:
-        raise HTTPException(status_code=401, detail="Token do agente inválido ou ausente.")
+    provided = (x_agent_token or "").strip()
+    if not provided or not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
+        # Token pode ter sido rotacionado em outra instância: revalida sem cache uma vez
+        _AGENT_TOKEN_CACHE["value"] = None
+        fresh = _cached_agent_token()
+        if not provided or not fresh or not hmac.compare_digest(provided.encode("utf-8"), fresh.encode("utf-8")):
+            raise HTTPException(status_code=401, detail="Token do agente inválido ou ausente.")
+
+
+# -----------------------------
+# Autenticação do console
+# -----------------------------
+
+
+class LoginPayload(BaseModel):
+    username: str = Field(default="admin", max_length=64)
+    password: str = Field(..., min_length=1, max_length=256)
+
+
+class SetupPayload(BaseModel):
+    username: str = Field(default="admin", min_length=3, max_length=64)
+    password: str = Field(..., min_length=auth.MIN_PASSWORD_LEN, max_length=256)
+    agent_token: str = Field(..., min_length=1, max_length=256)
+
+
+class ChangePasswordPayload(BaseModel):
+    current_password: str = Field(..., min_length=1, max_length=256)
+    new_password: str = Field(..., min_length=auth.MIN_PASSWORD_LEN, max_length=256)
+
+
+def _client_ip(request: Request) -> str:
+    fwd = request.headers.get("x-forwarded-for", "")
+    if fwd:
+        return fwd.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def _set_session_cookie(request: Request, response: JSONResponse, username: str) -> None:
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+    response.set_cookie(
+        auth.SESSION_COOKIE,
+        auth.create_session_token(username),
+        max_age=auth.SESSION_TTL_SECONDS,
+        httponly=True,
+        secure=(proto == "https"),
+        samesite="strict",
+        path="/",
+    )
+
+
+@app.get("/api/auth/status")
+def api_auth_status(request: Request):
+    if auth.is_auth_disabled():
+        return {"authenticated": True, "enforced": False, "setup_required": False, "username": "admin", "auth_disabled": True}
+    enforced = auth.is_auth_enforced()
+    user = auth.validate_session_token(request.cookies.get(auth.SESSION_COOKIE))
+    return {
+        "authenticated": bool(user) if enforced else True,
+        "has_session": bool(user),
+        "enforced": enforced,
+        "setup_required": auth.setup_required(),
+        "username": user or auth.admin_username(),
+        "auth_disabled": False,
+    }
+
+
+@app.post("/api/auth/setup")
+def api_auth_setup(payload: SetupPayload, request: Request):
+    if not auth.setup_required():
+        raise HTTPException(status_code=409, detail="O administrador já foi configurado. Use o login.")
+    ip = _client_ip(request)
+    limited, retry = auth.rate_limited(ip)
+    if limited:
+        raise HTTPException(status_code=429, detail=f"Muitas tentativas. Aguarde {retry}s.")
+    expected = db.get_agent_token()
+    if not expected or not hmac.compare_digest(payload.agent_token.strip().encode("utf-8"), expected.encode("utf-8")):
+        auth.register_failure(ip)
+        raise HTTPException(status_code=403, detail="Token do agente incorreto. Use o token configurado nos instaladores.")
+    auth.set_admin_password(payload.password, payload.username)
+    auth.clear_failures(ip)
+    resp = JSONResponse({"ok": True, "username": payload.username.strip()})
+    _set_session_cookie(request, resp, payload.username.strip())
+    return resp
+
+
+@app.post("/api/auth/login")
+def api_auth_login(payload: LoginPayload, request: Request):
+    if auth.setup_required():
+        raise HTTPException(status_code=409, detail="Defina a senha do administrador primeiro.")
+    ip = _client_ip(request)
+    limited, retry = auth.rate_limited(ip)
+    if limited:
+        raise HTTPException(status_code=429, detail=f"Muitas tentativas de login. Aguarde {retry}s.")
+    if not auth.check_credentials(payload.username, payload.password):
+        auth.register_failure(ip)
+        raise HTTPException(status_code=401, detail="Usuário ou senha inválidos.")
+    auth.clear_failures(ip)
+    username = auth.admin_username()
+    resp = JSONResponse({"ok": True, "username": username})
+    _set_session_cookie(request, resp, username)
+    return resp
+
+
+@app.post("/api/auth/logout")
+def api_auth_logout():
+    resp = JSONResponse({"ok": True})
+    resp.delete_cookie(auth.SESSION_COOKIE, path="/")
+    return resp
+
+
+@app.post("/api/auth/change-password")
+def api_auth_change_password(payload: ChangePasswordPayload, request: Request):
+    user = auth.validate_session_token(request.cookies.get(auth.SESSION_COOKIE))
+    if not user:
+        raise HTTPException(status_code=401, detail="Faça login novamente.")
+    if os.environ.get("SONARGRID_ADMIN_PASSWORD"):
+        raise HTTPException(status_code=400, detail="A senha é definida pela variável SONARGRID_ADMIN_PASSWORD no servidor.")
+    if not auth.check_credentials(user, payload.current_password):
+        raise HTTPException(status_code=401, detail="Senha atual incorreta.")
+    auth.set_admin_password(payload.new_password, user)
+    resp = JSONResponse({"ok": True})
+    _set_session_cookie(request, resp, user)
+    return resp
 
 
 # -----------------------------
@@ -663,7 +860,7 @@ def download_install_windows():
 def api_config():
     return {
         "name": "SonarGrid",
-        "version": "2.0.0",
+        "version": APP_VERSION,
         "mode": "full" if ENABLE_REMOTE_TASKS else "inventory",
         "enable_remote_tasks": ENABLE_REMOTE_TASKS,
         "msi_available_locally": MSI_LOCAL_PATH.exists(),
@@ -1332,6 +1529,7 @@ def api_get_settings(request: Request):
 @app.post("/api/settings/rotate-token")
 def api_rotate_token():
     new_token = db.rotate_agent_token()
+    _AGENT_TOKEN_CACHE["value"] = None
     return {"ok": True, "agent_token": new_token}
 
 
