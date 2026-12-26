@@ -224,10 +224,10 @@ export function AgentView({
           <h2 className="text-sm font-semibold text-white">Configuração do Instalador</h2>
           <div className="flex flex-wrap gap-2">
             <a href="/download/SonarGridAgent.msi" className="sg-btn-primary sg-btn-sm">
-              <Download size={14} /> Baixar Windows (.msi)
+              <Download size={14} /> Baixar Windows{ota?.version ? ` v${ota.version}` : ""} (.msi)
             </a>
             <a href="/download/SonarGridAgent.apk" className="sg-btn sg-btn-sm">
-              <Download size={14} /> Baixar Android (.apk)
+              <Download size={14} /> Baixar Android{ota?.version ? ` v${ota.version}` : ""} (.apk)
             </a>
           </div>
         </div>

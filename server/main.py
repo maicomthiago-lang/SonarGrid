@@ -42,7 +42,7 @@ APK_GITHUB_RELEASE_URL = os.environ.get(
 # v1: Foco em inventário e descoberta de rede (execução remota desabilitada por padrão no SaaS)
 ENABLE_REMOTE_TASKS = os.environ.get("SONARGRID_ENABLE_REMOTE_TASKS", "false").strip().lower() in ("1", "true", "yes")
 
-APP_VERSION = "3.4.8"
+APP_VERSION = "3.4.9"
 
 app = FastAPI(title="SonarGrid API", version=APP_VERSION)
 
@@ -498,6 +498,8 @@ def _fetch_latest_release(force: bool = False) -> Dict[str, Any]:
         version = tag.lstrip("vV").strip()
         msi_url = fallback["msi_url"]
         apk_url = fallback["apk_url"]
+        msi_versioned_url = ""
+        apk_versioned_url = ""
         msi_sha = ""
         apk_sha = ""
         for asset in (rel.get("assets") or []):
@@ -508,17 +510,27 @@ def _fetch_latest_release(force: bool = False) -> Dict[str, Any]:
             if name == "sonargridagent.msi" and dl:
                 msi_url = dl
                 msi_sha = sha
+            elif name.startswith("sonargridagent-") and name.endswith(".msi") and dl:
+                msi_versioned_url = dl
+                if not msi_sha:
+                    msi_sha = sha
             elif name == "sonargridagent.apk" and dl:
                 apk_url = dl
                 apk_sha = sha
+            elif name.startswith("sonargridagent-") and name.endswith(".apk") and dl:
+                apk_versioned_url = dl
+                if not apk_sha:
+                    apk_sha = sha
         data = {
             "tag": tag,
             "version": version,
             "release_url": str(rel.get("html_url") or fallback["release_url"]),
             "published_at": str(rel.get("published_at") or ""),
             "msi_url": msi_url,
+            "msi_versioned_url": msi_versioned_url,
             "msi_sha256": msi_sha,
             "apk_url": apk_url,
+            "apk_versioned_url": apk_versioned_url,
             "apk_sha256": apk_sha,
         }
         _RELEASE_CACHE["ts"] = now
@@ -816,8 +828,15 @@ def download_agent_msi():
         return FileResponse(
             str(MSI_LOCAL_PATH),
             media_type="application/octet-stream",
-            filename="SonarGridAgent.msi",
+            filename=f"SonarGridAgent-v{APP_VERSION}.msi",
         )
+    try:
+        rel = _fetch_latest_release()
+        target = str(rel.get("msi_versioned_url") or rel.get("msi_url") or "").strip()
+        if target:
+            return RedirectResponse(url=target, status_code=302)
+    except Exception:
+        pass
     return RedirectResponse(url=MSI_GITHUB_RELEASE_URL, status_code=302)
 
 
@@ -827,8 +846,15 @@ def download_agent_apk():
         return FileResponse(
             str(APK_LOCAL_PATH),
             media_type="application/vnd.android.package-archive",
-            filename="SonarGridAgent.apk",
+            filename=f"SonarGridAgent-v{APP_VERSION}.apk",
         )
+    try:
+        rel = _fetch_latest_release()
+        target = str(rel.get("apk_versioned_url") or rel.get("apk_url") or "").strip()
+        if target:
+            return RedirectResponse(url=target, status_code=302)
+    except Exception:
+        pass
     return RedirectResponse(url=APK_GITHUB_RELEASE_URL, status_code=302)
 
 
