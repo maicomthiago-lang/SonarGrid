@@ -58,7 +58,7 @@ try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 } catch {}
 
-$CleanInstallDir = $InstallDir.Trim().TrimEnd('\').TrimEnd('.')
+$CleanInstallDir = $InstallDir.Trim().TrimEnd('\', '.')
 $scanBool = $false
 if ($ScanLocal -match "^(1|true|yes|sim)$") { $scanBool = $true }
 
@@ -139,33 +139,49 @@ try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction 
 # Registra Tarefa Agendada como SYSTEM com inicio no boot + watchdog a cada 5 minutos (revive automaticamente se parar)
 $ExePath = Join-Path $CleanInstallDir "sonargrid-agent.exe"
 $TaskRegistered = $false
+$TaskAction = New-ScheduledTaskAction -Execute $ExePath -Argument "--config `"$ConfigPath`""
+$TrigBoot = New-ScheduledTaskTrigger -AtStartup
+$TaskSettings = New-ScheduledTaskSettingsSet `
+    -AllowStartIfOnBatteries `
+    -DontStopIfGoingOnBatteries `
+    -StartWhenAvailable `
+    -MultipleInstances IgnoreNew `
+    -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -RestartCount 5 `
+    -RestartInterval (New-TimeSpan -Minutes 1)
+
+# Tentativa 1: Boot + Watchdog a cada 5 min sem RepetitionDuration (evita "Parâmetro incorreto" no Windows)
 try {
-    $TaskAction = New-ScheduledTaskAction -Execute $ExePath -Argument "--config `"$ConfigPath`""
-    $TrigBoot = New-ScheduledTaskTrigger -AtStartup
-    $TrigWatchdog = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes 5) -RepetitionDuration (New-TimeSpan -Days 3650)
-    $TaskSettings = New-ScheduledTaskSettingsSet `
-        -AllowStartIfOnBatteries `
-        -DontStopIfGoingOnBatteries `
-        -StartWhenAvailable `
-        -MultipleInstances IgnoreNew `
-        -ExecutionTimeLimit ([TimeSpan]::Zero) `
-        -RestartCount 5 `
-        -RestartInterval (New-TimeSpan -Minutes 1)
+    $TrigWatchdog = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes 5)
     Register-ScheduledTask -TaskName $TaskName -Action $TaskAction -Trigger @($TrigBoot, $TrigWatchdog) -Settings $TaskSettings -User "SYSTEM" -RunLevel Highest -Force | Out-Null
     $TaskRegistered = $true
     Write-InstallLog "Tarefa agendada $TaskName (boot + watchdog 5 min) registrada para $ExePath."
 } catch {
-    Write-InstallLog "AVISO: Register-ScheduledTask falhou ($($_.Exception.Message)). Tentando fallback via schtasks.exe..."
+    Write-InstallLog "AVISO: Tentativa 1 (boot + watchdog) falhou ($($_.Exception.Message)). Tentando apenas boot..."
+}
+
+# Tentativa 2: Apenas AtStartup
+if (-not $TaskRegistered) {
     try {
-        $trCmd = "`"$ExePath`" --config `"$ConfigPath`""
-        & schtasks.exe /Create /F /TN $TaskName /SC MINUTE /MO 5 /RU "SYSTEM" /RL HIGHEST /TR $trCmd 2>&1 | Out-Null
-        $schExit = $LASTEXITCODE
-        $global:LASTEXITCODE = 0
-        if ($schExit -eq 0) {
+        Register-ScheduledTask -TaskName $TaskName -Action $TaskAction -Trigger $TrigBoot -Settings $TaskSettings -User "SYSTEM" -RunLevel Highest -Force | Out-Null
+        $TaskRegistered = $true
+        Write-InstallLog "Tarefa agendada $TaskName (boot) registrada para $ExePath."
+    } catch {
+        Write-InstallLog "AVISO: Tentativa 2 (boot) falhou ($($_.Exception.Message)). Tentando fallback via schtasks.exe..."
+    }
+}
+
+# Tentativa 3: schtasks.exe com aspas escapadas corretamente para caminhos com espacos ("C:\Program Files\SonarGrid Agent")
+if (-not $TaskRegistered) {
+    try {
+        $trEscaped = "\`"$ExePath\`" --config \`"$ConfigPath\`""
+        $schArgs = "/Create /F /TN `"$TaskName`" /SC MINUTE /MO 5 /RU SYSTEM /RL HIGHEST /TR `"$trEscaped`""
+        $p = Start-Process -FilePath "schtasks.exe" -ArgumentList $schArgs -Wait -NoNewWindow -PassThru
+        if ($p.ExitCode -eq 0) {
             $TaskRegistered = $true
             Write-InstallLog "Tarefa agendada $TaskName (watchdog 5 min) registrada via schtasks.exe para $ExePath."
         } else {
-            Write-InstallLog "ERRO: schtasks.exe /Create retornou codigo $schExit."
+            Write-InstallLog "ERRO: schtasks.exe /Create retornou codigo $($p.ExitCode)."
         }
     } catch {
         Write-InstallLog "ERRO: Fallback schtasks.exe falhou ($($_.Exception.Message))."
