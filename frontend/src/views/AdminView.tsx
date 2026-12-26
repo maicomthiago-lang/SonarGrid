@@ -4,10 +4,12 @@ import {
   Check,
   Copy,
   CreditCard,
+  Database,
   KeyRound,
   Plus,
   RefreshCw,
   Search,
+  ShieldCheck,
   Terminal,
   Trash2,
   Users,
@@ -103,11 +105,17 @@ export function AdminView({
   const [formPlan, setFormPlan] = useState("trial");
   const [formStatus, setFormStatus] = useState<"trialing" | "active">("trialing");
   const [formDays, setFormDays] = useState(30);
+  const [formDbMode, setFormDbMode] = useState<"dedicated_schema" | "dedicated_db">("dedicated_schema");
+  const [formDbUrl, setFormDbUrl] = useState("");
   const [formAdminUser, setFormAdminUser] = useState("");
   const [formAdminPass, setFormAdminPass] = useState("");
 
-  // Modal: Integração / Comandos do Tenant
+  // Modal: Integração / Comandos / Banco / Licença do Tenant
   const [integrationTenant, setIntegrationTenant] = useState<TenantItem | null>(null);
+  const [dbEditMode, setDbEditMode] = useState<"dedicated_schema" | "dedicated_db" | "shared">("dedicated_schema");
+  const [dbEditUrl, setDbEditUrl] = useState("");
+  const [dbWorking, setDbWorking] = useState(false);
+  const [licWorking, setLicWorking] = useState(false);
 
   // Modal: Assinatura do Tenant
   const [subTenant, setSubTenant] = useState<TenantItem | null>(null);
@@ -164,33 +172,43 @@ export function AdminView({
     }
     setCreating(true);
     try {
-      const res = await api<{ ok: boolean; tenant: TenantItem }>("/api/admin/tenants", {
-        method: "POST",
-        body: JSON.stringify({
-          name: formName.trim(),
-          slug: formSlug.trim() || slugify(formName),
-          document: formDoc.trim(),
-          email: formEmail.trim(),
-          notes: formNotes.trim(),
-          plan_id: formPlan,
-          status: formStatus,
-          period_days: Number(formDays) || 30,
-          admin_username: formAdminUser.trim(),
-          admin_password: formAdminPass,
-        }),
-      });
+      const res = await api<{ ok: boolean; tenant: TenantItem; provisioning?: { ok: boolean; db_error?: string } }>(
+        "/api/admin/tenants",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            name: formName.trim(),
+            slug: formSlug.trim() || slugify(formName),
+            document: formDoc.trim(),
+            email: formEmail.trim(),
+            notes: formNotes.trim(),
+            plan_id: formPlan,
+            status: formStatus,
+            period_days: Number(formDays) || 30,
+            db_mode: formDbMode,
+            db_url: formDbMode === "dedicated_db" ? formDbUrl.trim() : "",
+            admin_username: formAdminUser.trim(),
+            admin_password: formAdminPass,
+          }),
+        },
+      );
       setShowCreate(false);
       setFormName("");
       setFormSlug("");
       setFormDoc("");
       setFormEmail("");
       setFormNotes("");
+      setFormDbUrl("");
       setFormAdminUser("");
       setFormAdminPass("");
       await loadAll();
-      onToast(`Tenant "${res.tenant?.name}" criado com sucesso!`);
+      if (res.provisioning && !res.provisioning.ok) {
+        onToast(`Tenant criado, mas falha ao provisionar banco: ${res.provisioning.db_error || "erro"}`);
+      } else {
+        onToast(`Tenant "${res.tenant?.name}" criado com banco e licença vinculados!`);
+      }
       if (res.tenant) {
-        setIntegrationTenant({
+        const merged: TenantItem = {
           ...res.tenant,
           hosts_count: 0,
           users_count: formAdminUser.trim() ? 1 : 0,
@@ -203,12 +221,74 @@ export function AdminView({
           days_remaining: formDays,
           max_assets: -1,
           in_grace_period: false,
-        });
+        };
+        openIntegrationModal(merged);
       }
     } catch (err) {
       onToast(`Erro ao criar tenant: ${(err as Error).message}`);
     } finally {
       setCreating(false);
+    }
+  };
+
+  const openIntegrationModal = (t: TenantItem) => {
+    setIntegrationTenant(t);
+    const mode = t.db_mode === "dedicated_db" || t.db_mode === "shared" ? t.db_mode : "dedicated_schema";
+    setDbEditMode(mode);
+    setDbEditUrl("");
+  };
+
+  const handleProvisionDb = async () => {
+    if (!integrationTenant) return;
+    setDbWorking(true);
+    try {
+      const res = await api<{ ok: boolean; tenant: TenantItem; provisioning?: { db_error?: string } }>(
+        `/api/admin/tenants/${integrationTenant.id}/database`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            db_mode: dbEditMode,
+            db_url: dbEditMode === "dedicated_db" ? dbEditUrl.trim() : "",
+          }),
+        },
+      );
+      if (res.tenant) {
+        setIntegrationTenant({ ...integrationTenant, ...res.tenant });
+      }
+      setDbEditUrl("");
+      await loadAll();
+      if (res.ok) {
+        onToast("Banco provisionado e licença atualizada com sucesso!");
+      } else {
+        onToast(`Falha ao provisionar banco: ${res.provisioning?.db_error || "verifique a URL"}`);
+      }
+    } catch (err) {
+      onToast(`Erro: ${(err as Error).message}`);
+    } finally {
+      setDbWorking(false);
+    }
+  };
+
+  const handleIssueLicense = async (status: "trialing" | "active", days: number) => {
+    if (!integrationTenant) return;
+    setLicWorking(true);
+    try {
+      const res = await api<{ ok: boolean; tenant: TenantItem }>(
+        `/api/admin/tenants/${integrationTenant.id}/license`,
+        {
+          method: "POST",
+          body: JSON.stringify({ status, period_days: days }),
+        },
+      );
+      if (res.tenant) {
+        setIntegrationTenant({ ...integrationTenant, ...res.tenant, subscription_status: status, days_remaining: days });
+      }
+      await loadAll();
+      onToast(`Licença ${status === "trialing" ? "de teste" : "comercial"} (${days} dias) gerada!`);
+    } catch (err) {
+      onToast(`Erro: ${(err as Error).message}`);
+    } finally {
+      setLicWorking(false);
     }
   };
 
@@ -469,7 +549,7 @@ export function AdminView({
                     <th className="px-4 py-2.5">Plano &amp; Status</th>
                     <th className="px-4 py-2.5">Ativos</th>
                     <th className="px-4 py-2.5">Vencimento</th>
-                    <th className="px-4 py-2.5">Token do Agente</th>
+                    <th className="px-4 py-2.5">Banco &amp; Licença</th>
                     <th className="px-4 py-2.5 text-right">Ações</th>
                   </tr>
                 </thead>
@@ -518,18 +598,37 @@ export function AdminView({
                         )}
                       </td>
                       <td className="px-4 py-3">
+                        <div className="mb-1 flex items-center gap-1.5">
+                          <Database size={12} className="text-sky-400" />
+                          <span className="text-[11px] text-slate-200">
+                            {t.db_mode === "dedicated_db"
+                              ? "Banco dedicado"
+                              : t.db_mode === "dedicated_schema"
+                                ? `Schema: ${t.db_schema || "isolado"}`
+                                : "Compartilhado"}
+                          </span>
+                          <span
+                            className={`rounded px-1 py-0.5 text-[10px] ${
+                              t.db_status === "error"
+                                ? "bg-rose-500/20 text-rose-300"
+                                : "bg-emerald-500/15 text-emerald-300"
+                            }`}
+                          >
+                            {t.db_status === "error" ? "Erro" : "OK"}
+                          </span>
+                        </div>
                         <div className="flex items-center gap-1.5">
-                          <code className="max-w-[150px] truncate rounded bg-sg-input px-2 py-1 text-[11px] text-emerald-300">
-                            {t.agent_token || "(padrão)"}
+                          <code className="max-w-[135px] truncate rounded bg-sg-input px-1.5 py-0.5 text-[10.5px] text-emerald-300">
+                            {t.license_token ? t.license_token : t.agent_token || "(sem licença)"}
                           </code>
-                          {t.agent_token && (
+                          {(t.license_token || t.agent_token) && (
                             <button
                               type="button"
-                              className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
-                              title="Copiar token"
-                              onClick={() => copyText(t.agent_token, `tok_${t.id}`)}
+                              className="rounded p-0.5 text-slate-400 hover:bg-slate-800 hover:text-white"
+                              title="Copiar token de licença"
+                              onClick={() => copyText(t.license_token || t.agent_token, `tok_${t.id}`)}
                             >
-                              {copiedKey === `tok_${t.id}` ? <Check size={13} /> : <Copy size={13} />}
+                              {copiedKey === `tok_${t.id}` ? <Check size={12} /> : <Copy size={12} />}
                             </button>
                           )}
                         </div>
@@ -539,8 +638,8 @@ export function AdminView({
                           <button
                             type="button"
                             className="sg-btn sg-btn-sm px-2 py-1"
-                            title="Integração & Comandos de Instalação"
-                            onClick={() => setIntegrationTenant(t)}
+                            title="Licença, Banco & Comandos de Instalação"
+                            onClick={() => openIntegrationModal(t)}
                           >
                             <Terminal size={13} />
                           </button>
@@ -685,6 +784,35 @@ export function AdminView({
                   />
                 </div>
               </div>
+              <div className="rounded-lg border border-sky-500/25 bg-sky-500/5 p-3">
+                <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-sky-300">
+                  <Database size={13} />
+                  Banco de Dados Separado do Tenant (obrigatório)
+                </div>
+                <div className="space-y-2">
+                  <select
+                    className="sg-input"
+                    value={formDbMode}
+                    onChange={(e) => setFormDbMode(e.target.value as "dedicated_schema" | "dedicated_db")}
+                  >
+                    <option value="dedicated_schema">
+                      Schema Isolado Automático (cria tenant_&lt;slug&gt; separado no Postgres na hora)
+                    </option>
+                    <option value="dedicated_db">
+                      Banco PostgreSQL Dedicado (URL exclusiva Neon/Supabase deste cliente)
+                    </option>
+                  </select>
+                  {formDbMode === "dedicated_db" && (
+                    <input
+                      required
+                      className="sg-input font-mono text-[11px]"
+                      placeholder="postgresql://usuario:senha@host.neon.tech/neondb?sslmode=require"
+                      value={formDbUrl}
+                      onChange={(e) => setFormDbUrl(e.target.value)}
+                    />
+                  )}
+                </div>
+              </div>
               <div className="rounded-lg border border-slate-800 bg-sg-input/50 p-3">
                 <div className="mb-2 text-[11px] font-semibold text-emerald-400">
                   Acesso do Cliente (opcional — sem Administração e sem Assinatura)
@@ -733,13 +861,13 @@ export function AdminView({
         </div>
       )}
 
-      {/* Modal: Integração & Comandos do Tenant */}
+      {/* Modal: Licença, Banco Separado & Integração do Tenant */}
       {integrationTenant && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <div className="w-full max-w-2xl rounded-xl border border-slate-700 bg-sg-surface shadow-2xl">
             <div className="flex items-center justify-between border-b border-slate-800 px-5 py-3.5">
               <h3 className="text-sm font-semibold text-white">
-                Integração do Tenant — {integrationTenant.name}
+                Licença, Banco &amp; Integração — {integrationTenant.name}
               </h3>
               <button
                 type="button"
@@ -749,28 +877,144 @@ export function AdminView({
                 <X size={16} />
               </button>
             </div>
-            <div className="space-y-4 p-5 text-xs">
-              <p className="text-slate-300">
-                Use o <strong>token exclusivo</strong> abaixo para vincular automaticamente os agentes deste cliente ao tenant{" "}
-                <code className="text-emerald-300">{integrationTenant.slug}</code>.
-              </p>
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-sg-input px-3 py-2">
-                <code className="truncate font-mono text-emerald-300">{integrationTenant.agent_token}</code>
-                <div className="flex items-center gap-1.5">
+            <div className="max-h-[75vh] space-y-4 overflow-y-auto p-5 text-xs">
+              {/* 1. Token de Licença Assinado */}
+              <div className="space-y-2 rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
+                    <ShieldCheck size={14} />
+                    Token de Licença (vinculado ao tenant e ao banco)
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <button
+                      type="button"
+                      disabled={licWorking}
+                      className="sg-btn sg-btn-sm"
+                      onClick={() => handleIssueLicense("trialing", 14)}
+                    >
+                      Teste +14d
+                    </button>
+                    <button
+                      type="button"
+                      disabled={licWorking}
+                      className="sg-btn sg-btn-sm"
+                      onClick={() => handleIssueLicense("active", 30)}
+                    >
+                      Mensal +30d
+                    </button>
+                    <button
+                      type="button"
+                      disabled={licWorking}
+                      className="sg-btn sg-btn-sm"
+                      onClick={() => handleIssueLicense("active", 365)}
+                    >
+                      Anual +365d
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-sg-input px-3 py-2">
+                  <code className="truncate font-mono text-[11px] text-emerald-300">
+                    {integrationTenant.license_token || "Clique em Teste / Mensal / Anual para emitir a licença."}
+                  </code>
+                  {integrationTenant.license_token && (
+                    <button
+                      type="button"
+                      className="sg-btn sg-btn-sm shrink-0"
+                      onClick={() => copyText(integrationTenant.license_token || "", "int_lic")}
+                    >
+                      <Copy size={13} /> Copiar Licença
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* 2. Banco Separado do Tenant */}
+              <div className="space-y-2 rounded-lg border border-sky-500/25 bg-sky-500/5 p-3">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5 font-semibold text-sky-300">
+                    <Database size={14} />
+                    Banco de Dados Vinculado
+                  </div>
+                  <span
+                    className={`rounded px-2 py-0.5 text-[10px] font-semibold ${
+                      integrationTenant.db_status === "error"
+                        ? "bg-rose-500/20 text-rose-300"
+                        : "bg-emerald-500/20 text-emerald-300"
+                    }`}
+                  >
+                    {integrationTenant.db_status === "error" ? "Erro" : "Pronto"}
+                  </span>
+                </div>
+                <div className="text-[11px] text-slate-300">
+                  Atual:{" "}
+                  <strong>
+                    {integrationTenant.db_mode === "dedicated_db"
+                      ? `Banco dedicado (${integrationTenant.db_url_masked || "configurado"})`
+                      : integrationTenant.db_mode === "dedicated_schema"
+                        ? `Schema isolado (${integrationTenant.db_schema || "tenant"})`
+                        : "Compartilhado (principal)"}
+                  </strong>
+                </div>
+                {integrationTenant.db_error && (
+                  <div className="rounded border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 text-[11px] text-rose-200">
+                    {integrationTenant.db_error}
+                  </div>
+                )}
+                <div className="grid gap-2 pt-1 sm:grid-cols-3">
+                  <select
+                    className="sg-input sm:col-span-2"
+                    value={dbEditMode}
+                    onChange={(e) =>
+                      setDbEditMode(e.target.value as "dedicated_schema" | "dedicated_db" | "shared")
+                    }
+                  >
+                    <option value="dedicated_schema">Schema Isolado Automático (tenant_&lt;slug&gt;)</option>
+                    <option value="dedicated_db">Banco PostgreSQL Dedicado (URL exclusiva)</option>
+                    {integrationTenant.id === "default" && <option value="shared">Compartilhado (Principal)</option>}
+                  </select>
                   <button
                     type="button"
-                    className="sg-btn sg-btn-sm"
-                    onClick={() => copyText(integrationTenant.agent_token, "int_tok")}
+                    disabled={dbWorking}
+                    className="sg-btn-primary justify-center"
+                    onClick={handleProvisionDb}
                   >
-                    <Copy size={13} /> Copiar Token
+                    {dbWorking ? "Provisionando..." : "Provisionar Banco"}
                   </button>
-                  <button
-                    type="button"
-                    className="sg-btn sg-btn-sm"
-                    onClick={() => handleRotateToken(integrationTenant)}
-                  >
-                    <RefreshCw size={13} /> Rotacionar
-                  </button>
+                </div>
+                {dbEditMode === "dedicated_db" && (
+                  <input
+                    className="sg-input font-mono text-[11px]"
+                    placeholder="Nova URL Postgres (deixe vazio para reutilizar a atual)"
+                    value={dbEditUrl}
+                    onChange={(e) => setDbEditUrl(e.target.value)}
+                  />
+                )}
+              </div>
+
+              {/* 3. Token do Agente e Comandos */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-semibold text-slate-300">
+                  Token do Agente (vincula os endpoints ao tenant{" "}
+                  <code className="text-emerald-300">{integrationTenant.slug}</code>)
+                </div>
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-sg-input px-3 py-2">
+                  <code className="truncate font-mono text-emerald-300">{integrationTenant.agent_token}</code>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      className="sg-btn sg-btn-sm"
+                      onClick={() => copyText(integrationTenant.agent_token, "int_tok")}
+                    >
+                      <Copy size={13} /> Copiar Token
+                    </button>
+                    <button
+                      type="button"
+                      className="sg-btn sg-btn-sm"
+                      onClick={() => handleRotateToken(integrationTenant)}
+                    >
+                      <RefreshCw size={13} /> Rotacionar
+                    </button>
+                  </div>
                 </div>
               </div>
               {(() => {

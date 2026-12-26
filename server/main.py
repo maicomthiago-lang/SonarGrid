@@ -24,6 +24,7 @@ import auth
 import billing
 import database as db
 import discovery
+import tenant_db
 
 BASE_DIR = Path(__file__).parent
 STATIC_DIR = BASE_DIR / "static"
@@ -66,6 +67,7 @@ BILLING_EXEMPT_PREFIXES = (
     "/api/webhooks",
     "/api/agent",
     "/api/settings",
+    "/api/license",
 )
 
 # Rotas da API acessíveis sem sessão do console (agentes usam X-Agent-Token próprio)
@@ -73,6 +75,7 @@ AUTH_PUBLIC_PREFIXES = (
     "/api/health",
     "/api/auth/",
     "/api/webhooks/",
+    "/api/license/",
     "/api/agent/heartbeat",
     "/api/agent/discovery",
     "/api/agent/tasks/",
@@ -1750,6 +1753,9 @@ class AdminCreateTenantPayload(BaseModel):
     plan_id: str = Field(default="trial")
     status: str = Field(default="trialing", pattern="^(trialing|active|past_due|canceled)$")
     period_days: int = Field(default=30, ge=1, le=3650)
+    db_mode: str = Field(default="dedicated_schema", pattern="^(dedicated_schema|dedicated_db|shared)$")
+    db_url: str = Field(default="", max_length=512)
+    db_schema: str = Field(default="", max_length=64)
     admin_username: str = Field(default="", max_length=64)
     admin_password: str = Field(default="", max_length=256)
 
@@ -1763,11 +1769,60 @@ class AdminUpdateTenantPayload(BaseModel):
     rotate_token: bool = False
 
 
+class AdminTenantDatabasePayload(BaseModel):
+    db_mode: str = Field(default="dedicated_schema", pattern="^(dedicated_schema|dedicated_db|shared)$")
+    db_url: str = Field(default="", max_length=512)
+    db_schema: str = Field(default="", max_length=64)
+
+
+class AdminTenantLicensePayload(BaseModel):
+    plan_id: Optional[str] = None
+    status: Optional[str] = Field(default=None, pattern="^(trialing|active|past_due|canceled)$")
+    period_days: Optional[int] = Field(default=None, ge=1, le=3650)
+
+
 class AdminTenantSubscriptionPayload(BaseModel):
     plan_id: Optional[str] = None
     status: Optional[str] = Field(default=None, pattern="^(trialing|active|past_due|canceled)$")
     period_offset_days: Optional[int] = Field(default=None, ge=-3650, le=3650)
     gateway: str = "manual"
+
+
+def _issue_and_save_license(tenant_id: str) -> Optional[Dict[str, Any]]:
+    tenant = db.get_tenant(tenant_id)
+    if not tenant:
+        return None
+    access = billing.evaluate_subscription_access(tenant_id)
+    sub = access.get("subscription") or {}
+    plan_id = str(sub.get("plan_id") or "trial")
+    status = str(access.get("status") or "trialing")
+    max_assets = int((access.get("limits") or {}).get("max_assets", -1))
+    now = time.time()
+    expires_at = float(access.get("current_period_end") or (now + 30 * 86400))
+    db_mode = str(tenant.get("db_mode") or "dedicated_schema")
+    db_ref = (
+        tenant.get("db_url_masked")
+        if db_mode == "dedicated_db"
+        else f"schema:{tenant.get('db_schema') or tenant_db.normalize_schema_name(tenant.get('slug') or '')}"
+        if db_mode == "dedicated_schema"
+        else "shared:public"
+    )
+    lic = tenant_db.generate_license_token(
+        tenant_id=tenant_id,
+        slug=str(tenant.get("slug") or tenant_id),
+        plan_id=plan_id,
+        status=status,
+        max_assets=max_assets,
+        expires_at=expires_at,
+        db_mode=db_mode,
+        db_ref=str(db_ref or ""),
+    )
+    return db.update_tenant_db_and_license(
+        tenant_id,
+        license_token=lic,
+        license_expires_at=expires_at,
+        license_issued_at=now,
+    )
 
 
 class AdminCreateUserPayload(BaseModel):
@@ -1825,6 +1880,24 @@ def api_admin_create_tenant(payload: AdminCreateTenantPayload, request: Request)
             notes=payload.notes,
         )
         tid = tenant["id"]
+        # 1) Provisiona banco separado (dedicated_db) ou schema isolado (dedicated_schema)
+        prov = tenant_db.provision_tenant_database(
+            tenant_id=tid,
+            slug=tenant["slug"],
+            db_mode=payload.db_mode,
+            db_url=payload.db_url,
+            db_schema=payload.db_schema,
+        )
+        db.update_tenant_db_and_license(
+            tid,
+            db_mode=prov["db_mode"],
+            db_url=payload.db_url.strip() if payload.db_mode == "dedicated_db" else "",
+            db_schema=prov["db_schema"],
+            db_status=prov["db_status"],
+            db_error=prov["db_error"],
+            db_provisioned_at=prov["db_provisioned_at"],
+        )
+        # 2) Configura assinatura inicial (teste ou venda)
         if payload.plan_id:
             try:
                 billing.change_plan(tenant_id=tid, plan_id=payload.plan_id, gateway="manual")
@@ -1836,6 +1909,9 @@ def api_admin_create_tenant(payload: AdminCreateTenantPayload, request: Request)
                     )
             except ValueError:
                 pass
+        # 3) Gera token de licença assinado vinculado ao tenant e ao banco
+        _issue_and_save_license(tid)
+        # 4) Cria usuário do cliente (opcional)
         created_user = None
         if payload.admin_username.strip():
             if len(payload.admin_password) < auth.MIN_PASSWORD_LEN:
@@ -1850,7 +1926,7 @@ def api_admin_create_tenant(payload: AdminCreateTenantPayload, request: Request)
                 role="tenant_admin",
                 email=payload.email.strip(),
             )
-        return {"ok": True, "tenant": db.get_tenant(tid), "user": created_user}
+        return {"ok": True, "tenant": db.get_tenant(tid), "provisioning": prov, "user": created_user}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -1885,6 +1961,69 @@ def api_admin_delete_tenant(tenant_id: str, request: Request):
     return {"ok": True}
 
 
+@app.post("/api/admin/tenants/{tenant_id}/database")
+def api_admin_configure_tenant_database(
+    tenant_id: str,
+    payload: AdminTenantDatabasePayload,
+    request: Request,
+):
+    _require_superadmin(request)
+    tenant = db.get_tenant(tenant_id)
+    if not tenant:
+        raise HTTPException(status_code=404, detail="Tenant não encontrado.")
+    effective_url = payload.db_url.strip() or (
+        db.get_tenant_raw_db_url(tenant_id) if payload.db_mode == "dedicated_db" else ""
+    )
+    prov = tenant_db.provision_tenant_database(
+        tenant_id=tenant_id,
+        slug=tenant["slug"],
+        db_mode=payload.db_mode,
+        db_url=effective_url,
+        db_schema=payload.db_schema or tenant.get("db_schema") or "",
+    )
+    db.update_tenant_db_and_license(
+        tenant_id,
+        db_mode=prov["db_mode"],
+        db_url=effective_url if payload.db_mode == "dedicated_db" else "",
+        db_schema=prov["db_schema"],
+        db_status=prov["db_status"],
+        db_error=prov["db_error"],
+        db_provisioned_at=prov["db_provisioned_at"],
+    )
+    updated = _issue_and_save_license(tenant_id) or db.get_tenant(tenant_id)
+    return {"ok": bool(prov.get("ok")), "provisioning": prov, "tenant": updated}
+
+
+@app.post("/api/admin/tenants/{tenant_id}/license")
+def api_admin_issue_tenant_license(
+    tenant_id: str,
+    payload: AdminTenantLicensePayload,
+    request: Request,
+):
+    _require_superadmin(request)
+    if not db.get_tenant(tenant_id):
+        raise HTTPException(status_code=404, detail="Tenant não encontrado.")
+    try:
+        if payload.plan_id:
+            billing.change_plan(tenant_id=tenant_id, plan_id=payload.plan_id, gateway="manual")
+        if payload.status or payload.period_days is not None:
+            cur = billing.evaluate_subscription_access(tenant_id)
+            billing.set_subscription_status(
+                tenant_id=tenant_id,
+                status=payload.status or cur.get("status") or "active",
+                period_offset_days=payload.period_days,
+            )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    updated = _issue_and_save_license(tenant_id)
+    return {"ok": True, "tenant": updated}
+
+
+@app.get("/api/license/verify")
+def api_license_verify(token: str = Query(..., min_length=8)):
+    return tenant_db.verify_license_token(token)
+
+
 @app.post("/api/admin/tenants/{tenant_id}/subscription")
 def api_admin_update_tenant_subscription(
     tenant_id: str,
@@ -1907,14 +2046,16 @@ def api_admin_update_tenant_subscription(
                     status=payload.status or access.get("status", "active"),
                     period_offset_days=payload.period_offset_days,
                 )
-            return {"ok": True, **access}
+            updated = _issue_and_save_license(tenant_id)
+            return {"ok": True, **access, "license_token": (updated or {}).get("license_token", "")}
         if payload.status:
             access = billing.set_subscription_status(
                 tenant_id=tenant_id,
                 status=payload.status,
                 period_offset_days=payload.period_offset_days,
             )
-            return {"ok": True, **access}
+            updated = _issue_and_save_license(tenant_id)
+            return {"ok": True, **access, "license_token": (updated or {}).get("license_token", "")}
         return {"ok": True, **billing.evaluate_subscription_access(tenant_id)}
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

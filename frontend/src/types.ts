@@ -399,6 +399,15 @@ export interface TenantItem {
   days_remaining: number;
   max_assets: number;
   in_grace_period: boolean;
+  db_mode?: string;
+  db_schema?: string;
+  db_url_masked?: string;
+  db_status?: string;
+  db_error?: string;
+  db_provisioned_at?: number | null;
+  license_token?: string;
+  license_expires_at?: number | null;
+  license_issued_at?: number | null;
 }
 
 export interface TenantUser {

@@ -492,11 +492,21 @@ def init_db() -> None:
         tenant_migrations = [
             ("is_active", "INTEGER NOT NULL DEFAULT 1"),
             ("notes", "TEXT DEFAULT ''"),
+            ("db_mode", "TEXT DEFAULT 'shared'"),
+            ("db_url", "TEXT DEFAULT ''"),
+            ("db_schema", "TEXT DEFAULT ''"),
+            ("db_status", "TEXT DEFAULT 'ready'"),
+            ("db_error", "TEXT DEFAULT ''"),
+            ("db_provisioned_at", "REAL"),
+            ("license_token", "TEXT DEFAULT ''"),
+            ("license_expires_at", "REAL"),
+            ("license_issued_at", "REAL"),
         ]
         for col_name, col_def in tenant_migrations:
             if col_name not in existing_tenant_cols:
+                pg_def = re.sub(r"\bREAL\b", "DOUBLE PRECISION", col_def) if USE_POSTGRES else col_def
                 add_clause = "ADD COLUMN IF NOT EXISTS" if USE_POSTGRES else "ADD COLUMN"
-                conn.execute(f"ALTER TABLE tenants {add_clause} {col_name} {col_def}")
+                conn.execute(f"ALTER TABLE tenants {add_clause} {col_name} {pg_def}")
 
         existing_disc_cols = _get_table_columns(conn, "discovery_results")
         disc_migrations = [
@@ -2286,14 +2296,44 @@ def _slugify_tenant(raw: str) -> str:
     return s[:48] or f"tenant-{secrets.token_hex(3)}"
 
 
+def _mask_url_simple(url: str) -> str:
+    u = (url or "").strip()
+    if not u:
+        return ""
+    try:
+        p = urlparse(u)
+        if not p.hostname:
+            return "***"
+        port = f":{p.port}" if p.port else ""
+        return f"{p.scheme}://***@{p.hostname}{port}{p.path or ''}"
+    except Exception:
+        return "***"
+
+
+def _format_tenant_row(d: Dict[str, Any]) -> Dict[str, Any]:
+    raw_url = str(d.pop("db_url", "") or "")
+    d["db_url_masked"] = _mask_url_simple(raw_url)
+    d["db_mode"] = str(d.get("db_mode") or "shared")
+    d["db_schema"] = str(d.get("db_schema") or "")
+    d["db_status"] = str(d.get("db_status") or "ready")
+    d["db_error"] = str(d.get("db_error") or "")
+    d["license_token"] = str(d.get("license_token") or "")
+    d["is_active"] = bool(d.get("is_active", 1))
+    return d
+
+
 def get_tenant(tenant_id: str) -> Optional[Dict[str, Any]]:
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM tenants WHERE id = ?", (tenant_id,)).fetchone()
     if not row:
         return None
-    d = dict(row)
-    d["is_active"] = bool(d.get("is_active", 1))
-    return d
+    return _format_tenant_row(dict(row))
+
+
+def get_tenant_raw_db_url(tenant_id: str) -> str:
+    with get_conn() as conn:
+        row = conn.execute("SELECT db_url FROM tenants WHERE id = ?", (tenant_id,)).fetchone()
+    return str(row["db_url"] or "") if row else ""
 
 
 def get_tenant_by_agent_token(token: str) -> Optional[Dict[str, Any]]:
@@ -2307,9 +2347,43 @@ def get_tenant_by_agent_token(token: str) -> Optional[Dict[str, Any]]:
         ).fetchone()
     if not row:
         return None
-    d = dict(row)
-    d["is_active"] = bool(d.get("is_active", 1))
-    return d
+    return _format_tenant_row(dict(row))
+
+
+def update_tenant_db_and_license(
+    tenant_id: str,
+    *,
+    db_mode: Optional[str] = None,
+    db_url: Optional[str] = None,
+    db_schema: Optional[str] = None,
+    db_status: Optional[str] = None,
+    db_error: Optional[str] = None,
+    db_provisioned_at: Optional[float] = None,
+    license_token: Optional[str] = None,
+    license_expires_at: Optional[float] = None,
+    license_issued_at: Optional[float] = None,
+) -> Optional[Dict[str, Any]]:
+    updates: List[str] = []
+    params: List[Any] = []
+    for col, val in (
+        ("db_mode", db_mode),
+        ("db_url", db_url),
+        ("db_schema", db_schema),
+        ("db_status", db_status),
+        ("db_error", db_error),
+        ("db_provisioned_at", db_provisioned_at),
+        ("license_token", license_token),
+        ("license_expires_at", license_expires_at),
+        ("license_issued_at", license_issued_at),
+    ):
+        if val is not None:
+            updates.append(f"{col} = ?")
+            params.append(val)
+    if updates:
+        params.append(tenant_id)
+        with get_conn() as conn:
+            conn.execute(f"UPDATE tenants SET {', '.join(updates)} WHERE id = ?", tuple(params))
+    return get_tenant(tenant_id)
 
 
 def list_tenants() -> List[Dict[str, Any]]:
@@ -2347,10 +2421,9 @@ def list_tenants() -> List[Dict[str, Any]]:
 
     out: List[Dict[str, Any]] = []
     for r in t_rows:
-        d = dict(r)
+        d = _format_tenant_row(dict(r))
         tid = d["id"]
         sub = latest_sub.get(tid)
-        d["is_active"] = bool(d.get("is_active", 1))
         d["hosts_count"] = host_counts.get(tid, 0)
         d["users_count"] = user_counts.get(tid, 0)
         if sub:
