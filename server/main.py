@@ -271,6 +271,21 @@ def _require_superadmin(request: Request) -> None:
         raise HTTPException(status_code=403, detail="Acesso restrito ao administrador do software.")
 
 
+def _assert_host_access(request: Request, host_id: str) -> Dict[str, Any]:
+    host = db.get_host(host_id)
+    if not host:
+        raise HTTPException(status_code=404, detail="Host não encontrado.")
+    if auth.is_auth_disabled() or not auth.is_auth_enforced():
+        return host
+    role = getattr(request.state, "role", "superadmin")
+    if role != "superadmin":
+        user_tenant = getattr(request.state, "tenant_id", "default")
+        host_tenant = (host.get("tenant_id") or "default").strip() or "default"
+        if host_tenant != user_tenant:
+            raise HTTPException(status_code=404, detail="Host não encontrado.")
+    return host
+
+
 # -----------------------------
 # Autenticação do console
 # -----------------------------
@@ -965,8 +980,10 @@ def api_config():
 
 
 @app.get("/api/overview")
-def api_overview():
-    return db.get_overview_stats()
+def api_overview(request: Request):
+    role = getattr(request.state, "role", "superadmin")
+    tenant_filter = None if role == "superadmin" else getattr(request.state, "tenant_id", "default")
+    return db.get_overview_stats(tenant_id=tenant_filter)
 
 
 @app.get("/api/hosts")
@@ -1023,20 +1040,19 @@ def api_list_hosts(request: Request, refresh: bool = False):
 
 
 @app.get("/api/hosts/{host_id}")
-def api_get_host(host_id: str):
-    host = db.get_host(host_id)
-    if not host:
-        raise HTTPException(status_code=404, detail="Host não encontrado.")
-    return host
+def api_get_host(host_id: str, request: Request):
+    return _assert_host_access(request, host_id)
 
 
 @app.post("/api/hosts/deduplicate")
-def api_deduplicate_hosts():
+def api_deduplicate_hosts(request: Request):
+    _require_superadmin(request)
     return db.deduplicate_hosts()
 
 
 @app.patch("/api/hosts/{host_id}")
-def api_update_host(host_id: str, payload: HostUpdatePayload):
+def api_update_host(host_id: str, payload: HostUpdatePayload, request: Request):
+    _assert_host_access(request, host_id)
     ok = db.update_host_meta(host_id, payload.alias, payload.group_name, payload.tags)
     if not ok:
         raise HTTPException(status_code=404, detail="Host não encontrado.")
@@ -1044,7 +1060,8 @@ def api_update_host(host_id: str, payload: HostUpdatePayload):
 
 
 @app.delete("/api/hosts/{host_id}")
-def api_delete_host(host_id: str):
+def api_delete_host(host_id: str, request: Request):
+    _assert_host_access(request, host_id)
     ok = db.delete_host(host_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Host não encontrado.")
@@ -1052,9 +1069,8 @@ def api_delete_host(host_id: str):
 
 
 @app.get("/api/hosts/{host_id}/metrics")
-def api_host_metrics(host_id: str, limit: int = Query(default=60, ge=5, le=500)):
-    if not db.get_host(host_id):
-        raise HTTPException(status_code=404, detail="Host não encontrado.")
+def api_host_metrics(host_id: str, request: Request, limit: int = Query(default=60, ge=5, le=500)):
+    _assert_host_access(request, host_id)
     return {"host_id": host_id, "metrics": db.get_host_metrics(host_id, limit=limit)}
 
 
@@ -1105,7 +1121,8 @@ class SoftwareMetaPayload(BaseModel):
 
 
 @app.put("/api/hosts/{host_id}/asset")
-def api_update_host_asset(host_id: str, payload: AssetUpdatePayload):
+def api_update_host_asset(host_id: str, payload: AssetUpdatePayload, request: Request):
+    _assert_host_access(request, host_id)
     updated = db.update_host_asset(host_id, payload.model_dump(exclude_unset=True))
     if not updated:
         raise HTTPException(status_code=404, detail="Host não encontrado.")
@@ -1113,26 +1130,27 @@ def api_update_host_asset(host_id: str, payload: AssetUpdatePayload):
 
 
 @app.get("/api/hosts/{host_id}/history")
-def api_host_history(host_id: str, limit: int = Query(default=100, ge=1, le=500)):
-    if not db.get_host(host_id):
-        raise HTTPException(status_code=404, detail="Host não encontrado.")
+def api_host_history(host_id: str, request: Request, limit: int = Query(default=100, ge=1, le=500)):
+    _assert_host_access(request, host_id)
     return {"history": db.get_host_history(host_id, limit=limit)}
 
 
 @app.get("/api/hosts/{host_id}/occurrences")
-def api_host_occurrences(host_id: str, limit: int = Query(default=100, ge=1, le=500)):
-    if not db.get_host(host_id):
-        raise HTTPException(status_code=404, detail="Host não encontrado.")
+def api_host_occurrences(host_id: str, request: Request, limit: int = Query(default=100, ge=1, le=500)):
+    _assert_host_access(request, host_id)
     return {"occurrences": db.list_occurrences(host_id=host_id, limit=limit)}
 
 
 @app.get("/api/occurrences")
-def api_list_occurrences(limit: int = Query(default=200, ge=1, le=500)):
+def api_list_occurrences(request: Request, limit: int = Query(default=200, ge=1, le=500)):
+    _require_superadmin(request)
     return {"occurrences": db.list_occurrences(limit=limit)}
 
 
 @app.post("/api/occurrences")
-def api_create_occurrences(payload: OccurrencePayload):
+def api_create_occurrences(payload: OccurrencePayload, request: Request):
+    for hid in payload.host_ids:
+        _assert_host_access(request, hid)
     count = db.create_occurrences(
         host_ids=payload.host_ids,
         tipo=payload.tipo,
@@ -1146,14 +1164,14 @@ def api_create_occurrences(payload: OccurrencePayload):
 
 
 @app.get("/api/hosts/{host_id}/softwares")
-def api_host_softwares(host_id: str):
-    if not db.get_host(host_id):
-        raise HTTPException(status_code=404, detail="Host não encontrado.")
+def api_host_softwares(host_id: str, request: Request):
+    _assert_host_access(request, host_id)
     return {"softwares": db.get_host_software_enriched(host_id)}
 
 
 @app.patch("/api/hosts/{host_id}/softwares/{software_name:path}")
-def api_update_software_meta(host_id: str, software_name: str, payload: SoftwareMetaPayload):
+def api_update_software_meta(host_id: str, software_name: str, payload: SoftwareMetaPayload, request: Request):
+    _assert_host_access(request, host_id)
     ok = db.update_software_meta(host_id, software_name, payload.model_dump(exclude_unset=True))
     if not ok:
         raise HTTPException(status_code=404, detail="Software não encontrado para este host.")
@@ -1161,7 +1179,8 @@ def api_update_software_meta(host_id: str, software_name: str, payload: Software
 
 
 @app.get("/api/hosts/{host_id}/performance")
-def api_host_performance(host_id: str, days: int = Query(default=90, ge=1, le=365)):
+def api_host_performance(host_id: str, request: Request, days: int = Query(default=90, ge=1, le=365)):
+    _assert_host_access(request, host_id)
     perf = db.get_host_performance(host_id, days=days)
     if not perf:
         raise HTTPException(status_code=404, detail="Host não encontrado.")
@@ -1246,15 +1265,13 @@ def _try_dell_techdirect_api(serial: str) -> Optional[Dict[str, str]]:
 
 
 @app.post("/api/hosts/{host_id}/warranty-lookup")
-def api_host_warranty_lookup(host_id: str):
+def api_host_warranty_lookup(host_id: str, request: Request):
     """
     Tenta consultar automaticamente a garantia no fabricante usando manufacturer + serial_number.
     - Se encontrar (ex.: Dell TechDirect API configurada ou resposta pública), já salva no ativo e retorna found=True.
     - Se o portal bloquear (anti-bot/CAPTCHA ou sem API key), retorna found=False + URL oficial para fallback manual.
     """
-    host = db.get_host(host_id)
-    if not host:
-        raise HTTPException(status_code=404, detail="Host não encontrado.")
+    host = _assert_host_access(request, host_id)
     manufacturer = str(host.get("manufacturer") or "").strip()
     serial = str(host.get("serial_number") or "").strip()
     portal_url = _warranty_portal_url(manufacturer, serial)
@@ -1310,12 +1327,16 @@ def api_host_warranty_lookup(host_id: str):
 
 
 @app.get("/api/tasks")
-def api_list_tasks(host_id: Optional[str] = None, limit: int = Query(default=100, ge=1, le=500)):
+def api_list_tasks(request: Request, host_id: Optional[str] = None, limit: int = Query(default=100, ge=1, le=500)):
+    if host_id:
+        _assert_host_access(request, host_id)
+    else:
+        _require_superadmin(request)
     return {"tasks": db.list_tasks(host_id=host_id, limit=limit)}
 
 
 @app.post("/api/tasks")
-def api_create_tasks(payload: CreateTaskPayload):
+def api_create_tasks(payload: CreateTaskPayload, request: Request):
     if not ENABLE_REMOTE_TASKS:
         raise HTTPException(
             status_code=403,
@@ -1323,8 +1344,7 @@ def api_create_tasks(payload: CreateTaskPayload):
         )
     created = []
     for host_id in payload.host_ids:
-        if not db.get_host(host_id):
-            continue
+        _assert_host_access(request, host_id)
         task_id = f"task_{uuid.uuid4().hex[:12]}"
         t = db.create_task(
             task_id=task_id,
@@ -1346,7 +1366,16 @@ def api_templates():
 
 
 @app.get("/api/discovery")
-def api_discovery_state():
+def api_discovery_state(request: Request):
+    role = getattr(request.state, "role", "superadmin")
+    if role != "superadmin":
+        return {
+            "scan_running": False,
+            "default_subnet": "",
+            "local_ip": "",
+            "latest_scan": None,
+            "results": [],
+        }
     return {
         "scan_running": _scan_running,
         "default_subnet": discovery.detect_default_subnet(),
@@ -1378,14 +1407,16 @@ def _run_discovery_worker(subnet: str, scan_ports: bool) -> None:
 
 @app.post("/api/discovery/clear")
 @app.delete("/api/discovery")
-def api_clear_discovery():
+def api_clear_discovery(request: Request):
     """Remove todos os dispositivos descobertos (e hosts disc-* sem edição manual) para refazer a varredura."""
+    _require_superadmin(request)
     return db.clear_discovery_results(also_remove_disc_hosts=True)
 
 
 @app.post("/api/discovery/sync-to-hosts")
-def api_sync_discovery_to_hosts():
+def api_sync_discovery_to_hosts(request: Request):
     """Importa todos os dispositivos descobertos para a lista de Computadores/Ativos."""
+    _require_superadmin(request)
     count = db.sync_discovered_to_hosts()
     return {"ok": True, "synced": count}
 
@@ -1422,6 +1453,7 @@ def api_discovery_remote_install(payload: RemoteInstallPayload, request: Request
     Gera ou envia comandos de instalação do agente SonarGrid pela rede para hosts selecionados sem agente.
     As credenciais (usuário/senha) nunca são salvas em disco nem em logs.
     """
+    _require_superadmin(request)
     token = db.get_agent_token()
     local_ip = discovery.detect_local_ip()
     port = request.url.port or 8000
@@ -1612,17 +1644,24 @@ def api_get_settings(request: Request):
             server_url = f"https://{prod_host}" if prod_host else "https://sonargrid-agent.vercel.app"
         else:
             server_url = str(request.base_url).rstrip("/")
+    role = getattr(request.state, "role", "superadmin")
+    if role == "superadmin":
+        agent_token = db.get_agent_token()
+    else:
+        t = db.get_tenant(getattr(request.state, "tenant_id", "default"))
+        agent_token = (t or {}).get("agent_token", "")
     return {
-        "agent_token": db.get_agent_token(),
+        "agent_token": agent_token,
         "server_url": server_url,
-        "local_ip": local_ip,
-        "default_subnet": discovery.detect_default_subnet(),
+        "local_ip": local_ip if role == "superadmin" else "",
+        "default_subnet": discovery.detect_default_subnet() if role == "superadmin" else "",
         "offline_threshold_seconds": db.HOST_OFFLINE_THRESHOLD_SECONDS,
     }
 
 
 @app.post("/api/settings/rotate-token")
-def api_rotate_token():
+def api_rotate_token(request: Request):
+    _require_superadmin(request)
     new_token = db.rotate_agent_token()
     _AGENT_TOKEN_CACHE["value"] = None
     return {"ok": True, "agent_token": new_token}

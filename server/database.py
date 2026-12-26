@@ -1870,8 +1870,8 @@ def clear_discovery_results(also_remove_disc_hosts: bool = True) -> Dict[str, An
     }
 
 
-def get_overview_stats() -> Dict[str, Any]:
-    hosts = list_hosts()
+def get_overview_stats(tenant_id: Optional[str] = None) -> Dict[str, Any]:
+    hosts = list_hosts(tenant_id=tenant_id)
     total = len(hosts)
     online = sum(1 for h in hosts if h["status"] == "online")
     offline = total - online
@@ -1885,10 +1885,16 @@ def get_overview_stats() -> Dict[str, Any]:
         os_breakdown[key] = os_breakdown.get(key, 0) + 1
 
     with get_conn() as conn:
-        pending_tasks = conn.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('pending','running')").fetchone()[0]
-        failed_tasks = conn.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('failed','timeout')").fetchone()[0]
-        total_tasks = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
-        discovered_count = conn.execute("SELECT COUNT(*) FROM discovery_results").fetchone()[0]
+        if tenant_id:
+            pending_tasks = 0
+            failed_tasks = 0
+            total_tasks = 0
+            discovered_count = 0
+        else:
+            pending_tasks = conn.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('pending','running')").fetchone()[0]
+            failed_tasks = conn.execute("SELECT COUNT(*) FROM tasks WHERE status IN ('failed','timeout')").fetchone()[0]
+            total_tasks = conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0]
+            discovered_count = conn.execute("SELECT COUNT(*) FROM discovery_results").fetchone()[0]
 
     alerts = []
     for h in hosts:

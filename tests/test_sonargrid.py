@@ -331,6 +331,130 @@ class SonarGridTestSuite(unittest.TestCase):
         self.assertEqual(len(hosts), 1)
         self.assertEqual(hosts[0]["agent_version"], "3.4.3-android")
 
+    def test_tenant_isolation_and_owner_admin_guards(self) -> None:
+        master_token = db.get_agent_token()
+        # Configura senha do dono (superadmin)
+        code, hdrs, _ = asgi_request(
+            "POST",
+            "/api/auth/setup",
+            {"username": "owner", "password": "OwnerPassword123!", "agent_token": master_token},
+        )
+        self.assertEqual(code, 200)
+        owner_cookie = hdrs["set-cookie"].split(";", 1)[0]
+
+        # Dono cria dois tenants com schema isolado, licença e usuários próprios
+        code, _, res_a = asgi_request(
+            "POST",
+            "/api/admin/tenants",
+            {
+                "name": "Cliente Alpha",
+                "slug": "alpha",
+                "plan_id": "trial",
+                "status": "active",
+                "period_days": 30,
+                "db_mode": "dedicated_schema",
+                "admin_username": "alpha_admin",
+                "admin_password": "AlphaPassword123!",
+            },
+            headers={"Cookie": owner_cookie},
+        )
+        self.assertEqual(code, 200)
+        tok_a = res_a["tenant"]["agent_token"]
+        lic_a = res_a["tenant"]["license_token"]
+        self.assertTrue(lic_a.startswith("SG-LIC-"))
+
+        code, _, res_b = asgi_request(
+            "POST",
+            "/api/admin/tenants",
+            {
+                "name": "Cliente Beta",
+                "slug": "beta",
+                "plan_id": "trial",
+                "status": "active",
+                "period_days": 30,
+                "db_mode": "dedicated_schema",
+                "admin_username": "beta_admin",
+                "admin_password": "BetaPassword123!",
+            },
+            headers={"Cookie": owner_cookie},
+        )
+        self.assertEqual(code, 200)
+        tok_b = res_b["tenant"]["agent_token"]
+
+        # Verifica licença pública
+        code, _, ver = asgi_request("GET", f"/api/license/verify?token={lic_a}")
+        self.assertEqual(code, 200)
+        self.assertTrue(ver["valid"])
+        self.assertEqual(ver["slug"], "alpha")
+
+        # Agente do tenant A e agente do tenant B enviam heartbeats
+        code, _, _ = asgi_request(
+            "POST",
+            "/api/agent/heartbeat",
+            {"host_id": "host-alpha-1", "hostname": "PC-ALPHA", "ip_address": "10.0.1.10"},
+            headers={"X-Agent-Token": tok_a},
+        )
+        self.assertEqual(code, 200)
+        code, _, _ = asgi_request(
+            "POST",
+            "/api/agent/heartbeat",
+            {"host_id": "host-beta-1", "hostname": "PC-BETA", "ip_address": "10.0.2.10"},
+            headers={"X-Agent-Token": tok_b},
+        )
+        self.assertEqual(code, 200)
+
+        # Login do cliente Alpha
+        code, hdrs_a, login_a = asgi_request(
+            "POST",
+            "/api/auth/login",
+            {"username": "alpha_admin", "password": "AlphaPassword123!"},
+        )
+        self.assertEqual(code, 200)
+        self.assertFalse(login_a["is_superadmin"])
+        cookie_a = hdrs_a["set-cookie"].split(";", 1)[0]
+
+        # Alpha vê apenas o próprio host em /api/hosts e /api/overview
+        code, _, hosts_a = asgi_request("GET", "/api/hosts", headers={"Cookie": cookie_a})
+        self.assertEqual(code, 200)
+        self.assertEqual([h["id"] for h in hosts_a["hosts"]], ["host-alpha-1"])
+
+        code, _, ov_a = asgi_request("GET", "/api/overview", headers={"Cookie": cookie_a})
+        self.assertEqual(code, 200)
+        self.assertEqual(ov_a["hosts_total"], 1)
+
+        # Alpha NÃO acessa host de Beta (404)
+        for method, path in (
+            ("GET", "/api/hosts/host-beta-1"),
+            ("PATCH", "/api/hosts/host-beta-1"),
+            ("DELETE", "/api/hosts/host-beta-1"),
+            ("GET", "/api/hosts/host-beta-1/softwares"),
+        ):
+            code, _, _ = asgi_request(method, path, {} if method == "PATCH" else None, headers={"Cookie": cookie_a})
+            self.assertEqual(code, 404, f"{method} {path} should be 404 for tenant A")
+
+        # Alpha NÃO acessa rotas de admin/billing/rotação/discovery (403)
+        for method, path, body in (
+            ("GET", "/api/admin/overview", None),
+            ("GET", "/api/admin/tenants", None),
+            ("POST", "/api/billing/change-plan", {"plan_id": "trial"}),
+            ("POST", "/api/settings/rotate-token", {}),
+            ("DELETE", "/api/discovery", None),
+            ("POST", "/api/hosts/deduplicate", {}),
+        ):
+            code, _, _ = asgi_request(method, path, body, headers={"Cookie": cookie_a})
+            self.assertEqual(code, 403, f"{method} {path} should be 403 for tenant A")
+
+        # Alpha recebe apenas o PRÓPRIO agent_token em /api/settings
+        code, _, set_a = asgi_request("GET", "/api/settings", headers={"Cookie": cookie_a})
+        self.assertEqual(code, 200)
+        self.assertEqual(set_a["agent_token"], tok_a)
+        self.assertNotEqual(set_a["agent_token"], master_token)
+
+        # Dono vê ambos os hosts
+        code, _, owner_hosts = asgi_request("GET", "/api/hosts", headers={"Cookie": owner_cookie})
+        self.assertEqual(code, 200)
+        self.assertEqual(sorted(h["id"] for h in owner_hosts["hosts"]), ["host-alpha-1", "host-beta-1"])
+
 
 if __name__ == "__main__":
     unittest.main()
