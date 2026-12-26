@@ -36,13 +36,25 @@ jobs:
         env:
           KEYSTORE_B64: ${{ secrets.SONARGRID_ANDROID_KEYSTORE_B64 }}
         run: |
-          mkdir -p "$HOME/.android"
-          if [ -n "$KEYSTORE_B64" ]; then
-            printf '%s' "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
-            echo "Persistent signing keystore restored."
-          else
-            echo "WARNING: SONARGRID_ANDROID_KEYSTORE_B64 not set; Gradle will generate an ephemeral debug keystore."
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "ERROR: SONARGRID_ANDROID_KEYSTORE_B64 secret is missing!"
+            exit 1
           fi
+          KS_PATH="$GITHUB_WORKSPACE/agent-android/sonargrid.keystore"
+          mkdir -p "$HOME/.android"
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 -d > "$KS_PATH"
+          cp "$KS_PATH" "$HOME/.android/debug.keystore"
+          echo "Keystore bytes: $(wc -c < "$KS_PATH")"
+          ALIAS=$(keytool -list -keystore "$KS_PATH" -storepass android 2>/dev/null | awk -F',' '/PrivateKeyEntry/{print $1; exit}' | tr -d '[:space:]')
+          if [ -z "$ALIAS" ]; then
+            echo "ERROR: Failed to read PrivateKeyEntry from keystore with storepass 'android'!"
+            keytool -list -keystore "$KS_PATH" -storepass android || true
+            exit 1
+          fi
+          echo "Validated keystore alias: $ALIAS"
+          keytool -list -v -keystore "$KS_PATH" -storepass android -alias "$ALIAS" | grep -E "SHA256:" | head -n 1 || true
+          echo "SONARGRID_KEYSTORE_PATH=$KS_PATH" >> "$GITHUB_ENV"
+          echo "SONARGRID_KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"
 
       - name: Build Android APK (Signed with persistent keystore)
         working-directory: agent-android
@@ -53,6 +65,28 @@ jobs:
         run: |
           gradle assembleDebug --no-daemon --stacktrace
           cp app/build/outputs/apk/debug/app-debug.apk SonarGridAgent.apk
+          python3 -c '
+          import struct, hashlib
+          data = open("SonarGridAgent.apk", "rb").read()
+          eocd = data.rfind(b"PK\x05\x06")
+          cd_off = struct.unpack_from("<I", data, eocd + 16)[0]
+          bs = struct.unpack_from("<Q", data, cd_off - 24)[0]
+          pos, end = cd_off - bs, cd_off - 24
+          while pos < end:
+              plen = struct.unpack_from("<Q", data, pos)[0]
+              pid = struct.unpack_from("<I", data, pos + 8)[0]
+              val = data[pos + 12:pos + 8 + plen]
+              if pid == 0x7109871a:
+                  sd_len = struct.unpack_from("<I", val, 8)[0]
+                  sd = val[12:12 + sd_len]
+                  dig_len = struct.unpack_from("<I", sd, 0)[0]
+                  off = 4 + dig_len
+                  cert_len = struct.unpack_from("<I", sd, off + 4)[0]
+                  cert = sd[off + 8:off + 8 + cert_len]
+                  print("APK_V2_CERT_SHA256=" + hashlib.sha256(cert).hexdigest())
+                  break
+              pos += 8 + plen
+          '
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4

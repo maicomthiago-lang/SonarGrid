@@ -38,7 +38,23 @@ android {
         buildConfigField("String", "DEFAULT_GROUP_NAME", "\"$defaultGroupName\"")
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val ksPath = System.getenv("SONARGRID_KEYSTORE_PATH")?.trim().orEmpty()
+            val ksFile = if (ksPath.isNotEmpty()) file(ksPath) else file("${rootDir}/sonargrid.keystore")
+            if (ksFile.exists()) {
+                storeFile = ksFile
+                storePassword = System.getenv("SONARGRID_KEYSTORE_PASS")?.ifBlank { null } ?: "android"
+                keyAlias = System.getenv("SONARGRID_KEY_ALIAS")?.ifBlank { null } ?: "androiddebugkey"
+                keyPassword = System.getenv("SONARGRID_KEY_PASS")?.ifBlank { null } ?: "android"
+            }
+        }
+    }
+
     buildTypes {
+        debug {
+            signingConfig = signingConfigs.getByName("debug")
+        }
         release {
             isMinifyEnabled = false
             proguardFiles(
