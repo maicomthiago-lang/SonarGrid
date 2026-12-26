@@ -8,6 +8,13 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
+import androidx.work.Constraints
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
 import androidx.work.Worker
 import androidx.work.WorkerParameters
 import org.json.JSONObject
@@ -17,6 +24,7 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 
 class HeartbeatWorker(
     appContext: Context,
@@ -32,6 +40,45 @@ class HeartbeatWorker(
     companion object {
         private const val UPDATE_CHANNEL_ID = "sonargrid_updates"
         private const val UPDATE_NOTIF_ID = 3201
+
+        fun parseSemver(v: String): IntArray {
+            val cleaned = v.trim().trimStart('v', 'V').substringBefore('-')
+            val parts = Regex("\\d+").findAll(cleaned).map { it.value.toIntOrNull() ?: 0 }.toList()
+            return intArrayOf(
+                parts.getOrElse(0) { 0 },
+                parts.getOrElse(1) { 0 },
+                parts.getOrElse(2) { 0 }
+            )
+        }
+
+        fun isNewerVersion(candidate: String, current: String): Boolean {
+            if (candidate.isBlank()) return false
+            val cand = parseSemver(candidate)
+            val cur = parseSemver(current)
+            for (i in 0..2) {
+                if (cand[i] > cur[i]) return true
+                if (cand[i] < cur[i]) return false
+            }
+            return false
+        }
+
+        fun enqueueImmediateAndPeriodic(context: Context) {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build()
+
+            val immediateReq = OneTimeWorkRequestBuilder<HeartbeatWorker>()
+                .setConstraints(constraints)
+                .build()
+
+            val periodicReq = PeriodicWorkRequestBuilder<HeartbeatWorker>(15, TimeUnit.MINUTES)
+                .setConstraints(constraints)
+                .build()
+
+            val wm = WorkManager.getInstance(context)
+            wm.enqueueUniqueWork("sonargrid_heartbeat_once", ExistingWorkPolicy.REPLACE, immediateReq)
+            wm.enqueueUniquePeriodicWork("sonargrid_heartbeat", ExistingPeriodicWorkPolicy.UPDATE, periodicReq)
+        }
 
         fun sendHeartbeatNow(context: Context, config: AgentConfig): Pair<Boolean, String> {
             val serverUrl = config.serverUrl
@@ -76,14 +123,22 @@ class HeartbeatWorker(
                         if (upd != null && upd.optBoolean("available", false)) {
                             val latestVer = upd.optString("latest_version", "")
                             val apkUrl = upd.optString("apk_url", "")
-                            if (latestVer.isNotBlank() && apkUrl.isNotBlank()) {
+                            if (isNewerVersion(latestVer, InventoryCollector.AGENT_VERSION) && apkUrl.isNotBlank()) {
+                                config.pendingUpdateVersion = latestVer
+                                config.pendingUpdateUrl = apkUrl
                                 showUpdateNotification(context, latestVer, apkUrl)
-                                updateNote = " · Atualização v$latestVer disponível!"
+                                updateNote = " · Nova versão v$latestVer disponível! Toque em Atualizar Agente."
+                            } else {
+                                config.pendingUpdateVersion = ""
+                                config.pendingUpdateUrl = ""
                             }
+                        } else if (!isNewerVersion(config.pendingUpdateVersion, InventoryCollector.AGENT_VERSION)) {
+                            config.pendingUpdateVersion = ""
+                            config.pendingUpdateUrl = ""
                         }
                     } catch (_: Exception) {
                     }
-                    val msg = "Enviado com sucesso às $now$updateNote"
+                    val msg = "Enviado com sucesso às $now (v${InventoryCollector.AGENT_VERSION})$updateNote"
                     config.lastStatus = msg
                     Pair(true, msg)
                 } else {
@@ -105,7 +160,7 @@ class HeartbeatWorker(
                     val channel = NotificationChannel(
                         UPDATE_CHANNEL_ID,
                         "Atualizações SonarGrid",
-                        NotificationManager.IMPORTANCE_DEFAULT
+                        NotificationManager.IMPORTANCE_HIGH
                     )
                     nm.createNotificationChannel(channel)
                 }
@@ -121,7 +176,8 @@ class HeartbeatWorker(
                 val notif = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
                     .setSmallIcon(android.R.drawable.stat_sys_download_done)
                     .setContentTitle("SonarGrid Agent v$version disponível")
-                    .setContentText("Toque para baixar e instalar a atualização.")
+                    .setContentText("Toque aqui para baixar e instalar a atualização.")
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setContentIntent(pending)
                     .setAutoCancel(true)
                     .build()

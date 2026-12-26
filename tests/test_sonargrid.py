@@ -292,6 +292,45 @@ class SonarGridTestSuite(unittest.TestCase):
         with self.assertRaises(ValueError):
             sg_agent._expand_private_targets("8.8.8.0/24")
 
+    def test_reinstalled_agent_updates_existing_row_version_in_place(self) -> None:
+        token = db.get_agent_token()
+        # Heartbeat inicial na v3.3.2-android
+        code1, _, _ = asgi_request(
+            "POST",
+            "/api/agent/heartbeat",
+            {
+                "host_id": "2306epn60g-old111111111",
+                "hostname": "Xiaomi-2306EPN60G",
+                "ip_address": "10.129.56.252",
+                "mac_address": "02:00:00:00:00:00",
+                "os_name": "Android",
+                "agent_version": "3.3.2-android",
+            },
+            headers={"X-Agent-Token": token},
+        )
+        self.assertEqual(code1, 200)
+
+        # Reinstalação do APK gera novo host_id, mas deve atualizar o mesmo registro para 3.4.3-android
+        code2, _, res2 = asgi_request(
+            "POST",
+            "/api/agent/heartbeat",
+            {
+                "host_id": "2306epn60g-new222222222",
+                "hostname": "Xiaomi-2306EPN60G",
+                "ip_address": "10.129.56.253",
+                "mac_address": "02:00:00:00:00:00",
+                "os_name": "Android",
+                "agent_version": "3.4.3-android",
+            },
+            headers={"X-Agent-Token": token},
+        )
+        self.assertEqual(code2, 200)
+        self.assertEqual(res2["host_id"], "2306epn60g-old111111111")
+
+        hosts = db.list_hosts()
+        self.assertEqual(len(hosts), 1)
+        self.assertEqual(hosts[0]["agent_version"], "3.4.3-android")
+
 
 if __name__ == "__main__":
     unittest.main()

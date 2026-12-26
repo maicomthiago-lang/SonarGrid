@@ -1,19 +1,29 @@
 package com.sonargrid.agent
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Build
+import android.provider.Settings
 import java.security.MessageDigest
 import java.util.UUID
 
-class AgentConfig(context: Context) {
-    private val prefs = context.getSharedPreferences("sonargrid_agent", Context.MODE_PRIVATE)
+class AgentConfig(private val appContext: Context) {
+    private val prefs = appContext.getSharedPreferences("sonargrid_agent", Context.MODE_PRIVATE)
+
+    private fun normalizeUrl(raw: String): String {
+        val u = raw.trim().trimEnd('/')
+        if (Regex("^https?://sonargrid-agent-[a-z0-9-]+-[a-z0-9-]+\\.vercel\\.app$", RegexOption.IGNORE_CASE).matches(u)) {
+            return "https://sonargrid-agent.vercel.app"
+        }
+        return u
+    }
 
     var serverUrl: String
         get() {
-            val saved = prefs.getString("server_url", "")?.trim()?.trimEnd('/') ?: ""
-            return saved.ifBlank { BuildConfig.DEFAULT_SERVER_URL }
+            val saved = prefs.getString("server_url", "")?.trim() ?: ""
+            return normalizeUrl(saved.ifBlank { BuildConfig.DEFAULT_SERVER_URL })
         }
-        set(value) = prefs.edit().putString("server_url", value.trim().trimEnd('/')).apply()
+        set(value) = prefs.edit().putString("server_url", normalizeUrl(value)).apply()
 
     var agentToken: String
         get() {
@@ -33,11 +43,26 @@ class AgentConfig(context: Context) {
         get() = prefs.getString("last_status", "Aguardando configuração") ?: "Aguardando configuração"
         set(value) = prefs.edit().putString("last_status", value).apply()
 
+    var pendingUpdateVersion: String
+        get() = prefs.getString("pending_update_version", "") ?: ""
+        set(value) = prefs.edit().putString("pending_update_version", value.trim()).apply()
+
+    var pendingUpdateUrl: String
+        get() = prefs.getString("pending_update_url", "") ?: ""
+        set(value) = prefs.edit().putString("pending_update_url", value.trim()).apply()
+
+    @SuppressLint("HardwareIds")
     fun getOrCreateHostId(): String {
         val existing = prefs.getString("host_id", null)
         if (!existing.isNullOrBlank()) return existing
 
-        val raw = "${Build.MANUFACTURER}:${Build.MODEL}:${UUID.randomUUID()}"
+        val androidId = try {
+            Settings.Secure.getString(appContext.contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+        } catch (_: Exception) {
+            ""
+        }
+        val seed = if (androidId.length >= 8) androidId else UUID.randomUUID().toString()
+        val raw = "${Build.MANUFACTURER}:${Build.MODEL}:$seed"
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(raw.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }

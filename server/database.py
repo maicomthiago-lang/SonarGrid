@@ -976,8 +976,45 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
         ).fetchone()
         disc_match = None
         if not existing:
+            os_in = (payload.get("os_name") or "").strip().lower()
+            hn_norm = _normalize_hostname(hostname_in)
+            real_mac = mac_in if mac_in and mac_in not in ("00:00:00:00:00:00", "02:00:00:00:00:00") else ""
+            prev_agent = None
+            if real_mac:
+                prev_agent = conn.execute(
+                    """
+                    SELECT id, alias, group_name, tags_json, inventory_json, software_count,
+                           manufacturer, model, serial_number, domain, logged_user,
+                           external_ip, local_nome, classe, hostname, os_name
+                    FROM hosts
+                    WHERE id NOT LIKE 'disc-%' AND LOWER(mac_address) = ?
+                    ORDER BY last_seen DESC LIMIT 1
+                    """,
+                    (real_mac,),
+                ).fetchone()
+            if not prev_agent and hn_norm:
+                cand_rows = conn.execute(
+                    """
+                    SELECT id, alias, group_name, tags_json, inventory_json, software_count,
+                           manufacturer, model, serial_number, domain, logged_user,
+                           external_ip, local_nome, classe, hostname, os_name
+                    FROM hosts
+                    WHERE id NOT LIKE 'disc-%'
+                    ORDER BY last_seen DESC
+                    """
+                ).fetchall()
+                for cr in cand_rows:
+                    if _normalize_hostname(cr["hostname"] or "") == hn_norm and (cr["os_name"] or "").strip().lower() == os_in:
+                        prev_agent = cr
+                        break
+            if prev_agent:
+                correlated_from = prev_agent["id"]
+                host_id = prev_agent["id"]
+                existing = prev_agent
+
+        if not existing:
             # Correlação automática com dispositivo já descoberto (prioridade: MAC, depois IP)
-            if mac_in:
+            if mac_in and mac_in not in ("00:00:00:00:00:00", "02:00:00:00:00:00"):
                 disc_match = conn.execute(
                     "SELECT * FROM hosts WHERE id LIKE 'disc-%' AND LOWER(mac_address) = ? LIMIT 1",
                     (mac_in,),

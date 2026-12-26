@@ -42,7 +42,7 @@ APK_GITHUB_RELEASE_URL = os.environ.get(
 # v1: Foco em inventário e descoberta de rede (execução remota desabilitada por padrão no SaaS)
 ENABLE_REMOTE_TASKS = os.environ.get("SONARGRID_ENABLE_REMOTE_TASKS", "false").strip().lower() in ("1", "true", "yes")
 
-APP_VERSION = "3.4.2"
+APP_VERSION = "3.4.3"
 
 app = FastAPI(title="SonarGrid API", version=APP_VERSION)
 
@@ -879,10 +879,12 @@ def api_overview():
 
 
 @app.get("/api/hosts")
-def api_list_hosts():
+def api_list_hosts(refresh: bool = False):
     hosts = db.list_hosts()
+    latest_ver = ""
     try:
-        rel = _fetch_latest_release()
+        force_rel = bool(refresh and (time.time() - float(_RELEASE_CACHE.get("fetched_at") or 0.0)) > 15.0)
+        rel = _fetch_latest_release(force=force_rel)
         latest_ver = str(rel.get("version") or "").strip()
         latest_t = _parse_semver(latest_ver) if latest_ver else (0, 0, 0)
         now = time.time()
@@ -924,7 +926,7 @@ def api_list_hosts():
                     h["update_sent_at"] = None
     except Exception:
         pass
-    return {"hosts": hosts}
+    return {"hosts": hosts, "latest_version": latest_ver}
 
 
 @app.get("/api/hosts/{host_id}")

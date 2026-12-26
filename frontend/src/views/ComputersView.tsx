@@ -78,7 +78,7 @@ export function ComputersView({
       .catch(() => {
         // silencioso se offline
       });
-  }, []);
+  }, [hosts]);
 
   const outdatedCount = useMemo(() => {
     if (!latestVersion) return 0;

@@ -86,7 +86,7 @@ export function App() {
       const [cfg, ov, hs, st, ts, bil] = await Promise.all([
         api<AppConfig>("/api/config"),
         api<OverviewStats>("/api/overview"),
-        api<{ hosts: Host[] }>("/api/hosts"),
+        api<{ hosts: Host[] }>("/api/hosts?refresh=true"),
         api<SettingsData>("/api/settings"),
         api<{ tasks: TaskItem[] }>("/api/tasks"),
         api<BillingStatus>("/api/billing/status").catch(() => null),

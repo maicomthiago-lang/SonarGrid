@@ -163,6 +163,22 @@
                 android:textSize="13sp" />
         </LinearLayout>
 
+        <!-- OTA Update Banner Button (shown automatically when server reports newer version) -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btn_update_now"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:paddingTop="12dp"
+            android:paddingBottom="12dp"
+            android:text="Atualizar Agente Agora"
+            android:textAllCaps="false"
+            android:textColor="#FFFFFF"
+            android:textStyle="bold"
+            android:visibility="gone"
+            app:backgroundTint="#EA580C"
+            app:cornerRadius="10dp" />
+
         <!-- Primary & Secondary Actions -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btn_send_now"
