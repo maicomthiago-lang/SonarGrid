@@ -42,6 +42,8 @@ jobs:
           SONARGRID_AGENT_TOKEN: ${{ secrets.SONARGRID_AGENT_TOKEN }}
           SONARGRID_WIN_GROUP_NAME: "Geral"
           SONARGRID_SCAN_LOCAL: "true"
+          WINDOWS_CERT_PFX_B64: ${{ secrets.WINDOWS_CERT_PFX_B64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
           .\installer\windows\build_msi.ps1
 

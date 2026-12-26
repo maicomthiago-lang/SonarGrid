@@ -142,30 +142,23 @@ try {
     }
 }
 
-# Registra icone de bandeja (System Tray) para iniciar no logon e imediatamente na sessao interativa atual
+# Registra icone de bandeja (System Tray) via Agendador de Tarefas oficial do Windows (sem escrita em HKLM\Run)
+try { Remove-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -Name "SonarGridAgentTray" -ErrorAction SilentlyContinue } catch {}
 $TrayPath = Join-Path $CleanInstallDir "sonargrid_tray.ps1"
 if (Test-Path $TrayPath) {
     try {
-        $RunKey = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run"
-        if (-not (Test-Path $RunKey)) {
-            New-Item -Path $RunKey -Force | Out-Null
-        }
-        $TrayCmd = "powershell.exe -NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$TrayPath`""
-        New-ItemProperty -Path $RunKey -Name "SonarGridAgentTray" -Value $TrayCmd -PropertyType String -Force | Out-Null
-        Write-InstallLog "Icone da bandeja registrado em HKLM Run (SonarGridAgentTray)."
-    } catch {
-        Write-InstallLog "AVISO: Nao foi possivel registrar icone da bandeja em HKLM Run ($($_.Exception.Message))."
-    }
-    try {
-        $TrayAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$TrayPath`""
+        $TrayAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -File `"$TrayPath`""
         $TrayTrigger = New-ScheduledTaskTrigger -AtLogOn
         $TrayPrincipal = New-ScheduledTaskPrincipal -GroupId "S-1-5-32-545" -RunLevel Limited
         $TraySettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew
         Register-ScheduledTask -TaskName "SonarGridAgentTray" -Action $TrayAction -Trigger $TrayTrigger -Principal $TrayPrincipal -Settings $TraySettings -Force | Out-Null
+        Write-InstallLog "Icone da bandeja registrado via Agendador de Tarefas (SonarGridAgentTray)."
         if (Get-Process -Name "explorer" -ErrorAction SilentlyContinue) {
             Start-ScheduledTask -TaskName "SonarGridAgentTray" -ErrorAction SilentlyContinue
         }
-    } catch {}
+    } catch {
+        Write-InstallLog "AVISO: Nao foi possivel registrar tarefa SonarGridAgentTray ($($_.Exception.Message))."
+    }
 }
 
 # Inicia imediatamente se URL e token foram fornecidos

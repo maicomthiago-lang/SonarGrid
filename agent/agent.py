@@ -1560,27 +1560,14 @@ def http_json(
 
 
 def execute_task(task: Dict[str, Any]) -> Dict[str, Any]:
-    command = task.get("command") or ""
-    shell_pref = (task.get("shell") or "auto").lower()
-    timeout_sec = int(task.get("timeout_seconds") or 120)
-    system = platform.system().lower()
-    if shell_pref == "auto":
-        shell_pref = "powershell" if system == "windows" else "bash"
-    if shell_pref == "powershell":
-        cmd_list = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command]
-    elif shell_pref == "cmd":
-        cmd_list = ["cmd", "/c", command]
-    elif shell_pref == "sh":
-        cmd_list = ["/bin/sh", "-c", command]
-    else:
-        cmd_list = [shutil.which("bash") or "/bin/sh", "-c", command]
-    try:
-        proc = subprocess.run(cmd_list, capture_output=True, text=True, timeout=timeout_sec)
-        return {"status": "success" if proc.returncode == 0 else "failed", "exit_code": proc.returncode, "stdout": proc.stdout or "", "stderr": proc.stderr or ""}
-    except subprocess.TimeoutExpired as exc:
-        return {"status": "timeout", "exit_code": -1, "stdout": exc.stdout if isinstance(exc.stdout, str) else "", "stderr": f"Timeout ({timeout_sec}s)."}
-    except Exception as exc:
-        return {"status": "failed", "exit_code": -1, "stdout": "", "stderr": str(exc)}
+    """Execução remota de shell desativada no binário de inventário (política de segurança SaaS)."""
+    _ = task
+    return {
+        "status": "failed",
+        "exit_code": 1,
+        "stdout": "",
+        "stderr": "Execução remota de comandos desativada por política de segurança (agente exclusivo de inventário).",
+    }
 
 
 _AGENT_LOG_FILE: Optional[Any] = None
@@ -1789,12 +1776,18 @@ def main() -> None:
         if args.once:
             break
         sleep_until = time.time() + max(5, interval)
+        updating_now = False
         while time.time() < sleep_until:
-            _check_apply_update_flag(state_dir)
+            if _check_apply_update_flag(state_dir):
+                updating_now = True
+                break
             remaining = sleep_until - time.time()
             if remaining <= 0:
                 break
             time.sleep(min(3.0, remaining))
+        if updating_now:
+            _safe_print("[OTA] Encerrando processo atual para permitir atualização limpa pelo Windows Installer.")
+            break
 
 
 _UPDATE_ATTEMPTS: Dict[str, float] = {}
