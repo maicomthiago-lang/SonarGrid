@@ -49,7 +49,16 @@ try {
     throw
 }
 
-Write-InstallLog "[2/3] Baixando e instalando pacote oficial SonarGridAgent.msi ..."
+Write-InstallLog "[2/3] Preparando e instalando pacote oficial SonarGridAgent.msi ..."
+try {
+    Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+        ($_.Name -match "^(python|pythonw|py|powershell|pwsh)(\.exe)?$") -and
+        ($_.CommandLine -match "SonarGridAgent|sonargrid_tray\.ps1") -and
+        ($_.ProcessId -ne $PID)
+    } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $AgentPath) { Remove-Item -Force $AgentPath -ErrorAction SilentlyContinue }
+} catch {}
+
 $MsiInstalled = $false
 try {
     $MsiPath = Join-Path $env:TEMP "SonarGridAgent.msi"

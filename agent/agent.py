@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-AGENT_VERSION = "3.4.3"
+AGENT_VERSION = "3.4.5"
 
 try:
     import psutil  # type: ignore
@@ -1685,6 +1685,7 @@ def main() -> None:
     )
 
     while True:
+        hb_resp: Dict[str, Any] = {}
         try:
             hb_resp = _run_heartbeat_cycle(
                 collector=collector,
@@ -1773,6 +1774,9 @@ def main() -> None:
         except Exception as e:
             _safe_print(f"[SonarGrid] Falha na comunicação: {e}", is_error=True)
 
+        if isinstance(hb_resp, dict) and hb_resp.get("_updating_now"):
+            _safe_print("[OTA] Encerrando processo atual para concluir atualização automática pelo Windows Installer.")
+            break
         if args.once:
             break
         sleep_until = time.time() + max(5, interval)
@@ -1791,7 +1795,7 @@ def main() -> None:
 
 
 _UPDATE_ATTEMPTS: Dict[str, float] = {}
-_UPDATE_COOLDOWN_SECONDS = 600.0
+_UPDATE_COOLDOWN_SECONDS = 300.0
 
 
 def _parse_semver_tuple(ver: str) -> tuple:
@@ -1834,34 +1838,26 @@ def _download_and_verify_msi(url: str, dest: Path, expected_sha256: str = "") ->
 
 
 def _launch_msi_silent(msi_path: Path, state_dir: Path, latest_ver: str) -> None:
-    import base64
     log_path = state_dir / "update.log"
-    ps_msi = str(msi_path).replace("'", "''")
-    ps_log = str(log_path).replace("'", "''")
-    ps_script = (
-        "Start-Sleep -Seconds 2; "
-        f"$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList '/i','\"{ps_msi}\"','/qn','/norestart','/l*v','\"{ps_log}\"' -Wait -PassThru; "
-        f"Add-Content -Path '{ps_log}' -Value \"`n[OTA] msiexec ExitCode=$($p.ExitCode)\" -ErrorAction SilentlyContinue"
-    )
-    encoded = base64.b64encode(ps_script.encode("utf-16-le")).decode("ascii")
+    sys_root = os.environ.get("SystemRoot") or r"C:\Windows"
+    cmd_bin = os.path.join(sys_root, "System32", "cmd.exe")
+    msiexec_bin = os.path.join(sys_root, "System32", "msiexec.exe")
+    if not os.path.exists(cmd_bin):
+        cmd_bin = "cmd.exe"
+    if not os.path.exists(msiexec_bin):
+        msiexec_bin = "msiexec.exe"
+    # Aguarda 3 segundos para este processo encerrar totalmente antes do msiexec abrir os arquivos
+    cmdline = f'ping 127.0.0.1 -n 4 >nul & "{msiexec_bin}" /i "{msi_path}" /qn /norestart /L*V "{log_path}"'
     creation_flags = (
-        getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
-        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
         | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
     )
     subprocess.Popen(
-        [
-            "powershell.exe",
-            "-NoProfile",
-            "-NonInteractive",
-            "-WindowStyle", "Hidden",
-            "-ExecutionPolicy", "Bypass",
-            "-EncodedCommand", encoded,
-        ],
+        [cmd_bin, "/c", cmdline],
         creationflags=creation_flags,
         close_fds=True,
     )
-    _safe_print(f"[OTA] Instalador {latest_ver} disparado silenciosamente em segundo plano (PowerShell EncodedCommand).")
+    _safe_print(f"[OTA] Windows Installer (msiexec.exe) agendado em 3s para instalar v{latest_ver}.")
 
 
 def _write_agent_status(state_dir: Path, host_id: str, server_url: str) -> None:
@@ -1938,86 +1934,44 @@ def _check_apply_update_flag(state_dir: Path) -> bool:
         return False
 
 
-def _maybe_apply_windows_update(update_info: Any, state_dir: Path) -> None:
+def _maybe_apply_windows_update(update_info: Any, state_dir: Path) -> bool:
     if platform.system().lower() != "windows":
-        return
+        return False
     if not isinstance(update_info, dict):
-        return
+        return False
     if not update_info.get("available"):
-        return
+        return False
     if not (update_info.get("auto_update") or update_info.get("force")):
-        return
+        return False
 
     latest_ver = str(update_info.get("latest_version") or "").strip()
     msi_url = str(update_info.get("msi_url") or "").strip()
     expected_sha = str(update_info.get("msi_sha256") or "").strip()
     if not latest_ver or not msi_url:
-        return
+        return False
     if _parse_semver_tuple(latest_ver) <= _parse_semver_tuple(AGENT_VERSION):
-        return
-
-    # Se já baixado e pronto para o usuário clicar na bandeja, não baixa novamente
-    ready_path = state_dir / "update_ready.json"
-    msi_path = state_dir / f"SonarGridAgent-{latest_ver}.msi"
-    if ready_path.exists() and msi_path.exists():
-        try:
-            cur_ready = json.loads(ready_path.read_text(encoding="utf-8"))
-            if str(cur_ready.get("version") or "") == latest_ver:
-                return
-        except Exception:
-            pass
+        return False
 
     now = time.time()
     last_try = _UPDATE_ATTEMPTS.get(latest_ver, 0.0)
     if (now - last_try) < _UPDATE_COOLDOWN_SECONDS:
-        return
+        return False
     _UPDATE_ATTEMPTS[latest_ver] = now
 
+    msi_path = state_dir / f"SonarGridAgent-{latest_ver}.msi"
+    ready_path = state_dir / "update_ready.json"
     try:
         _safe_print(f"[OTA] Nova versão detectada ({AGENT_VERSION} -> {latest_ver}). Baixando {msi_url}...")
         ok = _download_and_verify_msi(msi_url, msi_path, expected_sha)
         if not ok:
-            return
-        if update_info.get("force") and not _has_interactive_windows_user():
-            _safe_print(f"[OTA] Nenhuma sessão interativa ativa; aplicando v{latest_ver} automaticamente.")
-            _launch_msi_silent(msi_path, state_dir, latest_ver)
-            return
-        ready_path.write_text(
-            json.dumps(
-                {
-                    "version": latest_ver,
-                    "msi_path": str(msi_path),
-                    "sha256": expected_sha,
-                    "downloaded_at": time.time(),
-                },
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
-        )
-        _safe_print(f"[OTA] Atualização v{latest_ver} baixada e verificada. Aguardando clique na bandeja do Windows.")
-    except Exception as exc:
-        _safe_print(f"[OTA] Falha ao baixar atualização {latest_ver}: {exc}", is_error=True)
-
-
-def _has_interactive_windows_user() -> bool:
-    if HAS_PSUTIL and psutil is not None:
-        try:
-            for p in psutil.process_iter(["name"]):
-                if (p.info.get("name") or "").lower() == "explorer.exe":
-                    return True
             return False
-        except Exception:
-            pass
-    try:
-        out = subprocess.check_output(
-            ["tasklist", "/FI", "IMAGENAME eq explorer.exe", "/NH"],
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=5,
-        )
-        return "explorer.exe" in out.lower()
-    except Exception:
+        ready_path.unlink(missing_ok=True)
+        _safe_print(f"[OTA] MSI v{latest_ver} verificado com sucesso. Aplicando atualização automática...")
+        _launch_msi_silent(msi_path, state_dir, latest_ver)
         return True
+    except Exception as exc:
+        _safe_print(f"[OTA] Falha ao baixar/aplicar atualização {latest_ver}: {exc}", is_error=True)
+        return False
 
 
 def _run_heartbeat_cycle(
@@ -2033,9 +1987,11 @@ def _run_heartbeat_cycle(
     payload = collector.collect(host_id=host_id, group_name=group_name, force_inventory=force_inventory)
     resp = http_json("POST", f"{server_url}/api/agent/heartbeat", token, body=payload, timeout=30)
     _write_agent_status(state_dir, host_id, server_url)
-    if isinstance(resp, dict) and resp.get("update"):
-        _maybe_apply_windows_update(resp.get("update"), state_dir)
-    return resp if isinstance(resp, dict) else {}
+    out = resp if isinstance(resp, dict) else {}
+    if out.get("update"):
+        if _maybe_apply_windows_update(out.get("update"), state_dir):
+            out["_updating_now"] = True
+    return out
 
 
 if __name__ == "__main__":

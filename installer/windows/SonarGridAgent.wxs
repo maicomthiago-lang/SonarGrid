@@ -4,7 +4,7 @@
     Id="*"
     Name="SonarGrid Agent"
     Language="1046"
-    Version="3.4.4.0"
+    Version="3.4.5.0"
     Manufacturer="SonarGrid"
     UpgradeCode="8F5D4A12-3B6E-4C9A-9D21-7E4F1B8C2A55">
 
@@ -15,8 +15,15 @@
       Description="Agente de inventario e descoberta de rede SonarGrid"
       Comments="Pre-configurado para envio automatico; tambem suporta override via SERVER_URL, AGENT_TOKEN, GROUP_NAME e SCAN_LOCAL." />
 
-    <MajorUpgrade DowngradeErrorMessage="Uma versao mais recente do SonarGrid Agent ja esta instalada." />
+    <MajorUpgrade
+      Schedule="afterInstallInitialize"
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="Uma versao mais recente do SonarGrid Agent ja esta instalada." />
     <MediaTemplate EmbedCab="yes" />
+
+    <!-- Impede falha 1603 ("Setup Wizard ended prematurely") do WixUI_Minimal no Restart Manager ao instalar por cima -->
+    <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
+    <Property Id="MSIDISABLERMRESTART" Value="1" />
 
     <!-- Identidade visual SonarGrid (icone em Programas e Recursos + wizard do instalador) -->
     <Icon Id="SonarGridIcon.ico" SourceFile="$(var.AssetsDir)\sonargrid.ico" />
@@ -70,7 +77,20 @@
       <ComponentRef Id="TrayIcon" />
     </Feature>
 
-    <!-- Custom Actions: gravam config.json e registram/removem a Tarefa Agendada SYSTEM -->
+    <!-- Para todos os processos antigos ANTES de copiar/remover arquivos para instalar por cima sem erro de arquivo em uso -->
+    <CustomAction
+      Id="SetStopRunningAgentCmd"
+      Property="StopRunningAgent"
+      Value="&quot;[System64Folder]cmd.exe&quot; /c &quot;schtasks /End /TN SonarGridAgent &gt;nul 2&gt;&amp;1 &amp; schtasks /End /TN SonarGridAgentTray &gt;nul 2&gt;&amp;1 &amp; taskkill /F /IM sonargrid-agent.exe /T &gt;nul 2&gt;&amp;1 &amp; exit /b 0&quot;" />
+    <CustomAction
+      Id="StopRunningAgent"
+      BinaryKey="WixCA"
+      DllEntry="WixQuietExec64"
+      Execute="deferred"
+      Return="ignore"
+      Impersonate="no" />
+
+    <!-- Custom Actions: gravam config.json, limpam agentes legados e registram/iniciam a Tarefa Agendada SYSTEM -->
     <CustomAction
       Id="SetConfigureAgentCmd"
       Property="ConfigureAgent"
@@ -96,10 +116,12 @@
       Impersonate="no" />
 
     <InstallExecuteSequence>
-      <Custom Action="SetUninstallAgentCmd" Before="UninstallAgent">REMOVE="ALL"</Custom>
-      <Custom Action="UninstallAgent" Before="RemoveFiles">REMOVE="ALL"</Custom>
-      <Custom Action="SetConfigureAgentCmd" Before="ConfigureAgent">NOT Installed OR REINSTALL</Custom>
-      <Custom Action="ConfigureAgent" After="InstallFiles">NOT Installed OR REINSTALL</Custom>
+      <Custom Action="SetUninstallAgentCmd" Before="UninstallAgent">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="UninstallAgent" Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="SetStopRunningAgentCmd" Before="StopRunningAgent">NOT (REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE)</Custom>
+      <Custom Action="StopRunningAgent" Before="RemoveExistingProducts">NOT (REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE)</Custom>
+      <Custom Action="SetConfigureAgentCmd" Before="ConfigureAgent">NOT (REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE)</Custom>
+      <Custom Action="ConfigureAgent" After="InstallFiles">NOT (REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE)</Custom>
     </InstallExecuteSequence>
 
     <UIRef Id="WixUI_Minimal" />

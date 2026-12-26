@@ -1264,7 +1264,13 @@ def _format_host(row: sqlite3.Row, now: Optional[float] = None, include_inventor
     age = max(0.0, now - (d.get("last_seen") or 0))
     d["seconds_since_seen"] = round(age, 1)
     d["has_agent"] = _is_real_agent_host(d)
-    d["status"] = "online" if age <= HOST_OFFLINE_THRESHOLD_SECONDS else "offline"
+    is_mobile = (
+        "android" in str(d.get("os_name") or "").lower()
+        or "android" in str(d.get("agent_version") or "").lower()
+        or str(d.get("classe") or "").upper() == "MOBILE"
+    )
+    threshold = max(HOST_OFFLINE_THRESHOLD_SECONDS, 1500) if (d["has_agent"] and is_mobile) else HOST_OFFLINE_THRESHOLD_SECONDS
+    d["status"] = "online" if age <= threshold else "offline"
     return d
 
 
