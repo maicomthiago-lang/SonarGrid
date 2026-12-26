@@ -6,6 +6,7 @@ export type ViewId =
   | "discovery"
   | "tasks"
   | "agent"
+  | "admin"
   | "billing";
 
 export type AssetTabId =
@@ -364,4 +365,49 @@ export interface BillingEvent {
   gateway: string;
   event_type: string;
   status: string;
+}
+
+export interface AdminOverview {
+  total_tenants: number;
+  active_tenants: number;
+  trial_tenants: number;
+  past_due_tenants: number;
+  canceled_tenants: number;
+  total_hosts: number;
+  total_users: number;
+  mrr_cents: number;
+}
+
+export interface TenantItem {
+  id: string;
+  name: string;
+  slug: string;
+  document?: string;
+  email?: string;
+  notes?: string;
+  agent_token: string;
+  is_active: boolean;
+  created_at: number;
+  hosts_count: number;
+  users_count: number;
+  plan_id: string;
+  plan_name: string;
+  price_cents: number;
+  billing_cycle: string;
+  subscription_status: string;
+  current_period_end: number;
+  days_remaining: number;
+  max_assets: number;
+  in_grace_period: boolean;
+}
+
+export interface TenantUser {
+  id: string;
+  username: string;
+  tenant_id: string;
+  role: string;
+  email?: string;
+  is_active: boolean;
+  created_at: number;
+  last_login_at?: number | null;
 }

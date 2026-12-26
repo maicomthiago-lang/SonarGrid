@@ -14,6 +14,7 @@ import type {
   TaskItem,
   ViewId,
 } from "./types";
+import { AdminView } from "./views/AdminView";
 import { AgentView } from "./views/AgentView";
 import { AssetView } from "./views/AssetView";
 import { BillingView } from "./views/BillingView";
@@ -33,6 +34,7 @@ const VIEW_META: Record<ViewId, [string, string]> = {
   discovery: ["Descoberta de Rede", "Varredura ativa na LAN por pulsos ICMP/ARP/TCP e instalação remota."],
   tasks: ["Tarefas & Deploy", "Histórico de comandos e automações remotas."],
   agent: ["Agente (MSI / APK)", "Baixe o instalador Windows (.msi), Android (.apk) ou copie os comandos."],
+  admin: ["Administração (Dono do Software)", "Gestão de todos os tenants, onboarding de clientes, logins, tokens e assinaturas."],
   billing: ["Assinatura & Faturamento", "Controle de planos, limites do SaaS, período de carência e webhooks de pagamento (Asaas/Stripe)."],
 };
 
@@ -101,10 +103,12 @@ export function App() {
       await refreshDiscovery();
     } catch (e) {
       if (e instanceof ApiError && e.status === 402) {
-        setView("billing");
         api<BillingStatus>("/api/billing/status")
           .then((bil) => setBillingStatus(bil))
           .catch(() => {});
+        if (authStatus?.is_superadmin) {
+          setView("admin");
+        }
       } else if (!(e instanceof ApiError && e.status === 401)) {
         showToast(`Erro ao atualizar dados: ${(e as Error).message}`);
       }
@@ -167,6 +171,7 @@ export function App() {
     setView("asset");
   };
 
+  const isSuperadmin = authStatus ? Boolean(authStatus.is_superadmin) : false;
   const [title, subtitle] = VIEW_META[view];
   const activeHostObj = activeHostId ? hosts.find((h) => h.id === activeHostId) : null;
 
@@ -176,6 +181,8 @@ export function App() {
         currentView={view}
         onSelect={setView}
         showTasks={Boolean(config?.enable_remote_tasks)}
+        isSuperadmin={isSuperadmin}
+        tenantName={authStatus?.tenant_name}
         lastRefresh={lastRefresh}
         authEnforced={Boolean(authStatus?.enforced)}
         setupRequired={Boolean(authStatus?.setup_required)}
@@ -187,7 +194,7 @@ export function App() {
       />
 
       <main className="min-w-0 flex-1 p-4 pb-12 lg:p-6">
-        {authStatus?.setup_required && (
+        {isSuperadmin && authStatus?.setup_required && (
           <div className="no-print mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/35 bg-sky-500/10 px-4 py-2.5 text-xs text-sky-100">
             <div className="flex items-center gap-2">
               <ShieldAlert size={15} className="shrink-0 text-sky-400" />
@@ -214,12 +221,18 @@ export function App() {
             }`}
           >
             <div>
-              <strong>{!billingStatus.allowed ? "Acesso bloqueado:" : "Aviso de pagamento:"}</strong>{" "}
-              {billingStatus.message}
+              <strong>{!billingStatus.allowed ? "Acesso suspenso:" : "Aviso de pagamento:"}</strong>{" "}
+              {isSuperadmin
+                ? billingStatus.message
+                : !billingStatus.allowed
+                  ? "O acesso deste ambiente está temporariamente suspenso. Entre em contato com o administrador do software."
+                  : "Há uma pendência administrativa neste ambiente. Entre em contato com o suporte."}
             </div>
-            <button type="button" className="sg-btn-primary sg-btn-sm" onClick={() => setView("billing")}>
-              {!billingStatus.allowed ? "Renovar Agora" : "Regularizar"}
-            </button>
+            {isSuperadmin && (
+              <button type="button" className="sg-btn-primary sg-btn-sm" onClick={() => setView("admin")}>
+                Abrir Administração
+              </button>
+            )}
           </div>
         )}
 
@@ -271,7 +284,14 @@ export function App() {
         {view === "agent" && (
           <AgentView settings={settings} onSettingsChange={setSettings} onToast={showToast} />
         )}
-        {view === "billing" && (
+        {view === "admin" && isSuperadmin && (
+          <AdminView
+            billingStatus={billingStatus}
+            onBillingStatusChange={setBillingStatus}
+            onToast={showToast}
+          />
+        )}
+        {view === "billing" && isSuperadmin && (
           <BillingView status={billingStatus} onStatusChange={setBillingStatus} onToast={showToast} />
         )}
       </main>

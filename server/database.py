@@ -402,6 +402,22 @@ def init_db() -> None:
                 created_at REAL NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS tenant_users (
+                id TEXT PRIMARY KEY,
+                username TEXT UNIQUE NOT NULL,
+                password_hash TEXT NOT NULL,
+                tenant_id TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'tenant_admin',
+                email TEXT DEFAULT '',
+                is_active INTEGER NOT NULL DEFAULT 1,
+                created_at REAL NOT NULL,
+                last_login_at REAL,
+                FOREIGN KEY (tenant_id) REFERENCES tenants(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_tenant_users_tenant
+                ON tenant_users(tenant_id);
+
             CREATE TABLE IF NOT EXISTS scan_requests (
                 id TEXT PRIMARY KEY,
                 host_id TEXT NOT NULL,
@@ -471,6 +487,16 @@ def init_db() -> None:
                 pg_def = re.sub(r"\bREAL\b", "DOUBLE PRECISION", col_def) if USE_POSTGRES else col_def
                 add_clause = "ADD COLUMN IF NOT EXISTS" if USE_POSTGRES else "ADD COLUMN"
                 conn.execute(f"ALTER TABLE hosts {add_clause} {col_name} {pg_def}")
+
+        existing_tenant_cols = _get_table_columns(conn, "tenants")
+        tenant_migrations = [
+            ("is_active", "INTEGER NOT NULL DEFAULT 1"),
+            ("notes", "TEXT DEFAULT ''"),
+        ]
+        for col_name, col_def in tenant_migrations:
+            if col_name not in existing_tenant_cols:
+                add_clause = "ADD COLUMN IF NOT EXISTS" if USE_POSTGRES else "ADD COLUMN"
+                conn.execute(f"ALTER TABLE tenants {add_clause} {col_name} {col_def}")
 
         existing_disc_cols = _get_table_columns(conn, "discovery_results")
         disc_migrations = [
@@ -1290,11 +1316,17 @@ def _get_host_list_columns(conn: Any) -> str:
     return col_sql
 
 
-def list_hosts() -> List[Dict[str, Any]]:
+def list_hosts(tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
     now = time.time()
     with get_conn() as conn:
         col_sql = _get_host_list_columns(conn)
-        rows = conn.execute(f"SELECT {col_sql} FROM hosts ORDER BY hostname ASC").fetchall()
+        if tenant_id:
+            rows = conn.execute(
+                f"SELECT {col_sql} FROM hosts WHERE COALESCE(tenant_id, 'default') = ? ORDER BY hostname ASC",
+                (tenant_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(f"SELECT {col_sql} FROM hosts ORDER BY hostname ASC").fetchall()
         return [_format_host(r, now, include_inventory=False) for r in rows]
 
 
@@ -2242,4 +2274,306 @@ def get_host_performance(host_id: str, days: int = 90) -> Optional[Dict[str, Any
         "weekday": weekday,
         "history": [dict(r) for r in rows[-60:]],
     }
+
+
+# -----------------------------
+# Gestão Multi-Tenant (Painel do Dono / Superadmin)
+# -----------------------------
+
+
+def _slugify_tenant(raw: str) -> str:
+    s = re.sub(r"[^a-z0-9]+", "-", (raw or "").strip().lower()).strip("-")
+    return s[:48] or f"tenant-{secrets.token_hex(3)}"
+
+
+def get_tenant(tenant_id: str) -> Optional[Dict[str, Any]]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM tenants WHERE id = ?", (tenant_id,)).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    d["is_active"] = bool(d.get("is_active", 1))
+    return d
+
+
+def get_tenant_by_agent_token(token: str) -> Optional[Dict[str, Any]]:
+    tok = (token or "").strip()
+    if not tok:
+        return None
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT * FROM tenants WHERE agent_token = ? AND COALESCE(is_active, 1) = 1 LIMIT 1",
+            (tok,),
+        ).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    d["is_active"] = bool(d.get("is_active", 1))
+    return d
+
+
+def list_tenants() -> List[Dict[str, Any]]:
+    now = time.time()
+    with get_conn() as conn:
+        t_rows = conn.execute("SELECT * FROM tenants ORDER BY created_at ASC").fetchall()
+        sub_rows = conn.execute(
+            """
+            SELECT s.*, p.name AS plan_name, p.price_cents, p.billing_cycle, p.limits_json
+            FROM subscriptions s
+            JOIN plans p ON p.id = s.plan_id
+            ORDER BY s.updated_at DESC
+            """
+        ).fetchall()
+        host_counts_rows = conn.execute(
+            "SELECT COALESCE(tenant_id, 'default') AS tid, COUNT(*) AS cnt FROM hosts GROUP BY COALESCE(tenant_id, 'default')"
+        ).fetchall()
+        user_counts_rows = conn.execute(
+            "SELECT tenant_id AS tid, COUNT(*) AS cnt FROM tenant_users GROUP BY tenant_id"
+        ).fetchall()
+
+    latest_sub: Dict[str, Dict[str, Any]] = {}
+    for sr in sub_rows:
+        tid = sr["tenant_id"]
+        if tid not in latest_sub:
+            sd = dict(sr)
+            try:
+                sd["limits"] = json.loads(sd.pop("limits_json", "{}") or "{}")
+            except Exception:
+                sd["limits"] = {}
+            latest_sub[tid] = sd
+
+    host_counts = {r["tid"]: int(r["cnt"]) for r in host_counts_rows}
+    user_counts = {r["tid"]: int(r["cnt"]) for r in user_counts_rows}
+
+    out: List[Dict[str, Any]] = []
+    for r in t_rows:
+        d = dict(r)
+        tid = d["id"]
+        sub = latest_sub.get(tid)
+        d["is_active"] = bool(d.get("is_active", 1))
+        d["hosts_count"] = host_counts.get(tid, 0)
+        d["users_count"] = user_counts.get(tid, 0)
+        if sub:
+            period_end = float(sub.get("current_period_end") or 0)
+            grace_days = int(sub.get("grace_period_days") or 5)
+            d["subscription"] = sub
+            d["plan_id"] = sub.get("plan_id") or ""
+            d["plan_name"] = sub.get("plan_name") or ""
+            d["price_cents"] = int(sub.get("price_cents") or 0)
+            d["billing_cycle"] = sub.get("billing_cycle") or "monthly"
+            d["subscription_status"] = sub.get("status") or "canceled"
+            d["current_period_end"] = period_end
+            d["days_remaining"] = max(0, int((period_end - now + 86399) // 86400)) if period_end > now else 0
+            d["max_assets"] = int((sub.get("limits") or {}).get("max_assets", -1))
+            d["in_grace_period"] = bool(
+                sub.get("status") == "past_due" and now <= period_end + grace_days * 86400
+            )
+        else:
+            d["subscription"] = None
+            d["plan_id"] = ""
+            d["plan_name"] = "Sem plano"
+            d["price_cents"] = 0
+            d["billing_cycle"] = ""
+            d["subscription_status"] = "none"
+            d["current_period_end"] = 0
+            d["days_remaining"] = 0
+            d["max_assets"] = 0
+            d["in_grace_period"] = False
+        out.append(d)
+    return out
+
+
+def create_tenant(
+    name: str,
+    slug: str = "",
+    document: str = "",
+    email: str = "",
+    agent_token: str = "",
+    notes: str = "",
+    is_active: bool = True,
+) -> Dict[str, Any]:
+    clean_name = (name or "").strip()
+    if not clean_name:
+        raise ValueError("Nome do tenant é obrigatório.")
+    clean_slug = _slugify_tenant(slug or clean_name)
+    tid = f"ten_{clean_slug}"
+    tok = (agent_token or "").strip() or f"sg_{secrets.token_hex(12)}"
+    now = time.time()
+
+    with get_conn() as conn:
+        if conn.execute("SELECT 1 FROM tenants WHERE id = ? OR slug = ?", (tid, clean_slug)).fetchone():
+            suffix = secrets.token_hex(2)
+            clean_slug = f"{clean_slug[:42]}-{suffix}"
+            tid = f"ten_{clean_slug}"
+        if conn.execute("SELECT 1 FROM tenants WHERE agent_token = ?", (tok,)).fetchone():
+            raise ValueError("Já existe outro tenant usando esse token de agente.")
+        conn.execute(
+            """
+            INSERT INTO tenants (id, name, slug, document, email, agent_token, is_active, notes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                tid,
+                clean_name,
+                clean_slug,
+                (document or "").strip(),
+                (email or "").strip(),
+                tok,
+                1 if is_active else 0,
+                (notes or "").strip(),
+                now,
+            ),
+        )
+    return get_tenant(tid) or {"id": tid, "name": clean_name, "slug": clean_slug, "agent_token": tok}
+
+
+def update_tenant(
+    tenant_id: str,
+    name: Optional[str] = None,
+    document: Optional[str] = None,
+    email: Optional[str] = None,
+    notes: Optional[str] = None,
+    is_active: Optional[bool] = None,
+    rotate_token: bool = False,
+) -> Optional[Dict[str, Any]]:
+    with get_conn() as conn:
+        row = conn.execute("SELECT * FROM tenants WHERE id = ?", (tenant_id,)).fetchone()
+        if not row:
+            return None
+        updates: List[str] = []
+        params: List[Any] = []
+        if name is not None and name.strip():
+            updates.append("name = ?")
+            params.append(name.strip())
+        if document is not None:
+            updates.append("document = ?")
+            params.append(document.strip())
+        if email is not None:
+            updates.append("email = ?")
+            params.append(email.strip())
+        if notes is not None:
+            updates.append("notes = ?")
+            params.append(notes.strip())
+        if is_active is not None:
+            updates.append("is_active = ?")
+            params.append(1 if is_active else 0)
+        if rotate_token:
+            new_tok = f"sg_{secrets.token_hex(12)}"
+            updates.append("agent_token = ?")
+            params.append(new_tok)
+        if updates:
+            params.append(tenant_id)
+            conn.execute(f"UPDATE tenants SET {', '.join(updates)} WHERE id = ?", tuple(params))
+    return get_tenant(tenant_id)
+
+
+def delete_tenant(tenant_id: str) -> bool:
+    if tenant_id == "default":
+        raise ValueError("Não é possível excluir o tenant principal (default).")
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM tenants WHERE id = ?", (tenant_id,))
+        conn.execute("UPDATE hosts SET tenant_id = 'default' WHERE tenant_id = ?", (tenant_id,))
+    return bool(cur.rowcount)
+
+
+def set_host_tenant(host_id: str, tenant_id: str) -> None:
+    if not host_id or not tenant_id:
+        return
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE hosts SET tenant_id = ? WHERE id = ?",
+            (tenant_id, host_id),
+        )
+
+
+def get_tenant_user_by_username(username: str) -> Optional[Dict[str, Any]]:
+    uname = (username or "").strip().lower()
+    if not uname:
+        return None
+    with get_conn() as conn:
+        row = conn.execute(
+            """
+            SELECT u.*, t.name AS tenant_name, t.is_active AS tenant_active
+            FROM tenant_users u
+            JOIN tenants t ON t.id = u.tenant_id
+            WHERE LOWER(u.username) = ?
+            LIMIT 1
+            """,
+            (uname,),
+        ).fetchone()
+    if not row:
+        return None
+    d = dict(row)
+    d["is_active"] = bool(d.get("is_active", 1))
+    d["tenant_active"] = bool(d.get("tenant_active", 1))
+    return d
+
+
+def list_tenant_users(tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    with get_conn() as conn:
+        if tenant_id:
+            rows = conn.execute(
+                "SELECT id, username, tenant_id, role, email, is_active, created_at, last_login_at FROM tenant_users WHERE tenant_id = ? ORDER BY created_at ASC",
+                (tenant_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT id, username, tenant_id, role, email, is_active, created_at, last_login_at FROM tenant_users ORDER BY created_at ASC"
+            ).fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["is_active"] = bool(d.get("is_active", 1))
+        out.append(d)
+    return out
+
+
+def create_tenant_user(
+    username: str,
+    password_hash: str,
+    tenant_id: str,
+    role: str = "tenant_admin",
+    email: str = "",
+) -> Dict[str, Any]:
+    clean_user = (username or "").strip()
+    if len(clean_user) < 3:
+        raise ValueError("Usuário deve ter pelo menos 3 caracteres.")
+    if role not in ("tenant_admin", "superadmin"):
+        role = "tenant_admin"
+    uid = f"usr_{secrets.token_hex(6)}"
+    now = time.time()
+    with get_conn() as conn:
+        if not conn.execute("SELECT 1 FROM tenants WHERE id = ?", (tenant_id,)).fetchone():
+            raise ValueError("Tenant não encontrado.")
+        if conn.execute("SELECT 1 FROM tenant_users WHERE LOWER(username) = ?", (clean_user.lower(),)).fetchone():
+            raise ValueError(f"O usuário '{clean_user}' já existe.")
+        conn.execute(
+            """
+            INSERT INTO tenant_users (id, username, password_hash, tenant_id, role, email, is_active, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, 1, ?)
+            """,
+            (uid, clean_user, password_hash, tenant_id, role, (email or "").strip(), now),
+        )
+    return {
+        "id": uid,
+        "username": clean_user,
+        "tenant_id": tenant_id,
+        "role": role,
+        "email": (email or "").strip(),
+        "is_active": True,
+        "created_at": now,
+        "last_login_at": None,
+    }
+
+
+def delete_tenant_user(user_id: str) -> bool:
+    with get_conn() as conn:
+        cur = conn.execute("DELETE FROM tenant_users WHERE id = ?", (user_id,))
+    return bool(cur.rowcount)
+
+
+def touch_tenant_user_login(user_id: str) -> None:
+    with get_conn() as conn:
+        conn.execute("UPDATE tenant_users SET last_login_at = ? WHERE id = ?", (time.time(), user_id))
+
 

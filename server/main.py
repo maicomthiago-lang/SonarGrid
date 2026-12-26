@@ -89,8 +89,16 @@ async def subscription_gate_middleware(request: Request, call_next):
         request.method != "OPTIONS"
         and path.startswith("/api/")
         and not path.startswith(BILLING_EXEMPT_PREFIXES)
+        and not path.startswith("/api/admin/")
     ):
-        tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
+        sess = auth.validate_session_info(request.cookies.get(auth.SESSION_COOKIE))
+        if sess and sess.get("role") == "superadmin":
+            return await call_next(request)
+        tenant_id = (
+            (sess.get("tenant_id") if sess else None)
+            or request.headers.get("x-tenant-id", "default").strip()
+            or "default"
+        )
         access = billing.evaluate_subscription_access(tenant_id, use_cache=True)
         if not access["allowed"]:
             return JSONResponse(
@@ -114,8 +122,8 @@ async def console_auth_middleware(request: Request, call_next):
         and not path.startswith(AUTH_PUBLIC_PREFIXES)
         and auth.is_auth_enforced()
     ):
-        user = auth.validate_session_token(request.cookies.get(auth.SESSION_COOKIE))
-        if not user:
+        sess = auth.validate_session_info(request.cookies.get(auth.SESSION_COOKIE))
+        if not sess:
             return JSONResponse(
                 status_code=401,
                 content={
@@ -124,7 +132,12 @@ async def console_auth_middleware(request: Request, call_next):
                     "setup_required": auth.setup_required(),
                 },
             )
-        request.state.user = user
+        request.state.user = sess["username"]
+        request.state.role = sess["role"]
+        request.state.tenant_id = sess["tenant_id"]
+    else:
+        request.state.role = "superadmin"
+        request.state.tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
     return await call_next(request)
 
 
@@ -227,17 +240,32 @@ def _cached_agent_token() -> str:
     return _AGENT_TOKEN_CACHE["value"] or ""
 
 
-def verify_agent_token(x_agent_token: Optional[str] = Header(default=None)) -> None:
+def verify_agent_token(request: Request, x_agent_token: Optional[str] = Header(default=None)) -> None:
     expected = _cached_agent_token()
-    if not expected:
-        return
     provided = (x_agent_token or "").strip()
+    if provided:
+        t = db.get_tenant_by_agent_token(provided)
+        if t:
+            request.state.agent_tenant_id = t["id"]
+            return
+    if not expected:
+        request.state.agent_tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
+        return
     if not provided or not hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8")):
         # Token pode ter sido rotacionado em outra instância: revalida sem cache uma vez
         _AGENT_TOKEN_CACHE["value"] = None
         fresh = _cached_agent_token()
         if not provided or not fresh or not hmac.compare_digest(provided.encode("utf-8"), fresh.encode("utf-8")):
             raise HTTPException(status_code=401, detail="Token do agente inválido ou ausente.")
+    request.state.agent_tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
+
+
+def _require_superadmin(request: Request) -> None:
+    if auth.is_auth_disabled() or not auth.is_auth_enforced():
+        return
+    role = getattr(request.state, "role", None)
+    if role != "superadmin":
+        raise HTTPException(status_code=403, detail="Acesso restrito ao administrador do software.")
 
 
 # -----------------------------
@@ -268,11 +296,17 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def _set_session_cookie(request: Request, response: JSONResponse, username: str) -> None:
+def _set_session_cookie(
+    request: Request,
+    response: JSONResponse,
+    username: str,
+    role: str = "superadmin",
+    tenant_id: str = "default",
+) -> None:
     proto = request.headers.get("x-forwarded-proto", request.url.scheme)
     response.set_cookie(
         auth.SESSION_COOKIE,
-        auth.create_session_token(username),
+        auth.create_session_token(username, role=role, tenant_id=tenant_id),
         max_age=auth.SESSION_TTL_SECONDS,
         httponly=True,
         secure=(proto == "https"),
@@ -284,15 +318,33 @@ def _set_session_cookie(request: Request, response: JSONResponse, username: str)
 @app.get("/api/auth/status")
 def api_auth_status(request: Request):
     if auth.is_auth_disabled():
-        return {"authenticated": True, "enforced": False, "setup_required": False, "username": "admin", "auth_disabled": True}
+        return {
+            "authenticated": True,
+            "enforced": False,
+            "setup_required": False,
+            "username": "admin",
+            "role": "superadmin",
+            "is_superadmin": True,
+            "tenant_id": "default",
+            "tenant_name": "SonarGrid (Principal)",
+            "auth_disabled": True,
+        }
     enforced = auth.is_auth_enforced()
-    user = auth.validate_session_token(request.cookies.get(auth.SESSION_COOKIE))
+    sess = auth.validate_session_info(request.cookies.get(auth.SESSION_COOKIE))
+    role = sess["role"] if sess else ("superadmin" if not enforced else "")
+    tenant_id = sess["tenant_id"] if sess else "default"
+    t = db.get_tenant(tenant_id) if tenant_id else None
+    tenant_name = t["name"] if t else tenant_id
     return {
-        "authenticated": bool(user) if enforced else True,
-        "has_session": bool(user),
+        "authenticated": bool(sess) if enforced else True,
+        "has_session": bool(sess),
         "enforced": enforced,
         "setup_required": auth.setup_required(),
-        "username": user or auth.admin_username(),
+        "username": sess["username"] if sess else auth.admin_username(),
+        "role": role,
+        "is_superadmin": (role == "superadmin") if enforced else True,
+        "tenant_id": tenant_id,
+        "tenant_name": tenant_name,
         "auth_disabled": False,
     }
 
@@ -311,8 +363,8 @@ def api_auth_setup(payload: SetupPayload, request: Request):
         raise HTTPException(status_code=403, detail="Token do agente incorreto. Use o token configurado nos instaladores.")
     auth.set_admin_password(payload.password, payload.username)
     auth.clear_failures(ip)
-    resp = JSONResponse({"ok": True, "username": payload.username.strip()})
-    _set_session_cookie(request, resp, payload.username.strip())
+    resp = JSONResponse({"ok": True, "username": payload.username.strip(), "role": "superadmin", "is_superadmin": True})
+    _set_session_cookie(request, resp, payload.username.strip(), role="superadmin", tenant_id="default")
     return resp
 
 
@@ -324,13 +376,21 @@ def api_auth_login(payload: LoginPayload, request: Request):
     limited, retry = auth.rate_limited(ip)
     if limited:
         raise HTTPException(status_code=429, detail=f"Muitas tentativas de login. Aguarde {retry}s.")
-    if not auth.check_credentials(payload.username, payload.password):
+    info = auth.check_credentials_info(payload.username, payload.password)
+    if not info:
         auth.register_failure(ip)
         raise HTTPException(status_code=401, detail="Usuário ou senha inválidos.")
     auth.clear_failures(ip)
-    username = auth.admin_username()
-    resp = JSONResponse({"ok": True, "username": username})
-    _set_session_cookie(request, resp, username)
+    resp = JSONResponse(
+        {
+            "ok": True,
+            "username": info["username"],
+            "role": info["role"],
+            "tenant_id": info["tenant_id"],
+            "is_superadmin": info["role"] == "superadmin",
+        }
+    )
+    _set_session_cookie(request, resp, info["username"], role=info["role"], tenant_id=info["tenant_id"])
     return resp
 
 
@@ -744,7 +804,7 @@ def api_list_scan_requests(limit: int = Query(default=15, ge=1, le=50)):
 @app.post("/api/agent/heartbeat", dependencies=[Depends(verify_agent_token)])
 def agent_heartbeat(payload: HeartbeatPayload, request: Request):
     data = payload.model_dump()
-    tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
+    tenant_id = getattr(request.state, "agent_tenant_id", None) or request.headers.get("x-tenant-id", "default").strip() or "default"
     allowed, reason = billing.check_asset_limit(tenant_id, data["host_id"])
     if not allowed:
         raise HTTPException(status_code=402, detail=reason)
@@ -756,6 +816,8 @@ def agent_heartbeat(payload: HeartbeatPayload, request: Request):
         data["external_ip"] = client_ip
     try:
         res = db.upsert_host_heartbeat(data)
+        if tenant_id and tenant_id != "default":
+            db.set_host_tenant(res.get("host_id") or data["host_id"], tenant_id)
     except Exception as exc:
         raise HTTPException(
             status_code=500,
@@ -905,8 +967,10 @@ def api_overview():
 
 
 @app.get("/api/hosts")
-def api_list_hosts(refresh: bool = False):
-    hosts = db.list_hosts()
+def api_list_hosts(request: Request, refresh: bool = False):
+    role = getattr(request.state, "role", "superadmin")
+    tenant_filter = None if role == "superadmin" else getattr(request.state, "tenant_id", "default")
+    hosts = db.list_hosts(tenant_id=tenant_filter)
     latest_ver = ""
     try:
         force_rel = bool(refresh and (time.time() - float(_RELEASE_CACHE.get("fetched_at") or 0.0)) > 15.0)
@@ -1584,18 +1648,25 @@ def api_billing_plans():
 
 @app.get("/api/billing/status")
 def api_billing_status(request: Request):
-    tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
+    role = getattr(request.state, "role", "superadmin")
+    tenant_id = (
+        (request.headers.get("x-tenant-id", "default").strip() or "default")
+        if role == "superadmin"
+        else getattr(request.state, "tenant_id", "default")
+    )
     return billing.evaluate_subscription_access(tenant_id)
 
 
 @app.get("/api/billing/events")
 def api_billing_events(request: Request, limit: int = Query(default=50, ge=1, le=200)):
+    _require_superadmin(request)
     tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
     return {"events": billing.list_payment_events(tenant_id=tenant_id, limit=limit)}
 
 
 @app.post("/api/billing/change-plan")
 def api_billing_change_plan(payload: ChangePlanPayload, request: Request):
+    _require_superadmin(request)
     tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
     try:
         access = billing.change_plan(
@@ -1611,6 +1682,7 @@ def api_billing_change_plan(payload: ChangePlanPayload, request: Request):
 
 @app.post("/api/billing/cancel")
 def api_billing_cancel(request: Request):
+    _require_superadmin(request)
     tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
     try:
         access = billing.set_subscription_status(tenant_id=tenant_id, status="canceled")
@@ -1621,6 +1693,7 @@ def api_billing_cancel(request: Request):
 
 @app.post("/api/billing/simulate-status")
 def api_billing_simulate_status(payload: SimulateStatusPayload, request: Request):
+    _require_superadmin(request)
     if not billing.ALLOW_BILLING_SIMULATION:
         raise HTTPException(status_code=403, detail="Simulação de assinatura desabilitada em produção.")
     tenant_id = request.headers.get("x-tenant-id", "default").strip() or "default"
@@ -1660,6 +1733,221 @@ async def api_payments_webhook(
         return res
     except PermissionError as e:
         raise HTTPException(status_code=401, detail=str(e))
+
+
+# -----------------------------
+# Painel de Administração do Dono (Superadmin) — Gestão de Tenants
+# -----------------------------
+
+
+class AdminCreateTenantPayload(BaseModel):
+    name: str = Field(..., min_length=2, max_length=120)
+    slug: str = Field(default="", max_length=64)
+    document: str = Field(default="", max_length=40)
+    email: str = Field(default="", max_length=160)
+    notes: str = Field(default="", max_length=500)
+    agent_token: str = Field(default="", max_length=128)
+    plan_id: str = Field(default="trial")
+    status: str = Field(default="trialing", pattern="^(trialing|active|past_due|canceled)$")
+    period_days: int = Field(default=30, ge=1, le=3650)
+    admin_username: str = Field(default="", max_length=64)
+    admin_password: str = Field(default="", max_length=256)
+
+
+class AdminUpdateTenantPayload(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=2, max_length=120)
+    document: Optional[str] = Field(default=None, max_length=40)
+    email: Optional[str] = Field(default=None, max_length=160)
+    notes: Optional[str] = Field(default=None, max_length=500)
+    is_active: Optional[bool] = None
+    rotate_token: bool = False
+
+
+class AdminTenantSubscriptionPayload(BaseModel):
+    plan_id: Optional[str] = None
+    status: Optional[str] = Field(default=None, pattern="^(trialing|active|past_due|canceled)$")
+    period_offset_days: Optional[int] = Field(default=None, ge=-3650, le=3650)
+    gateway: str = "manual"
+
+
+class AdminCreateUserPayload(BaseModel):
+    username: str = Field(..., min_length=3, max_length=64)
+    password: str = Field(..., min_length=auth.MIN_PASSWORD_LEN, max_length=256)
+    email: str = Field(default="", max_length=160)
+    role: str = Field(default="tenant_admin", pattern="^(tenant_admin|superadmin)$")
+
+
+@app.get("/api/admin/overview")
+def api_admin_overview(request: Request):
+    _require_superadmin(request)
+    tenants = db.list_tenants()
+    users = db.list_tenant_users()
+    total_tenants = len(tenants)
+    active_subs = sum(1 for t in tenants if t.get("subscription_status") == "active")
+    trial_subs = sum(1 for t in tenants if t.get("subscription_status") == "trialing")
+    past_due_subs = sum(1 for t in tenants if t.get("subscription_status") == "past_due")
+    canceled_subs = sum(1 for t in tenants if t.get("subscription_status") in ("canceled", "none"))
+    total_hosts = sum(int(t.get("hosts_count") or 0) for t in tenants)
+    mrr_cents = 0
+    for t in tenants:
+        if t.get("subscription_status") == "active":
+            price = int(t.get("price_cents") or 0)
+            cycle = t.get("billing_cycle") or "monthly"
+            mrr_cents += int(price / 12) if cycle == "yearly" else price
+    return {
+        "total_tenants": total_tenants,
+        "active_tenants": active_subs,
+        "trial_tenants": trial_subs,
+        "past_due_tenants": past_due_subs,
+        "canceled_tenants": canceled_subs,
+        "total_hosts": total_hosts,
+        "total_users": len(users),
+        "mrr_cents": mrr_cents,
+    }
+
+
+@app.get("/api/admin/tenants")
+def api_admin_list_tenants(request: Request):
+    _require_superadmin(request)
+    return {"tenants": db.list_tenants()}
+
+
+@app.post("/api/admin/tenants")
+def api_admin_create_tenant(payload: AdminCreateTenantPayload, request: Request):
+    _require_superadmin(request)
+    try:
+        tenant = db.create_tenant(
+            name=payload.name,
+            slug=payload.slug,
+            document=payload.document,
+            email=payload.email,
+            agent_token=payload.agent_token,
+            notes=payload.notes,
+        )
+        tid = tenant["id"]
+        if payload.plan_id:
+            try:
+                billing.change_plan(tenant_id=tid, plan_id=payload.plan_id, gateway="manual")
+                if payload.status:
+                    billing.set_subscription_status(
+                        tenant_id=tid,
+                        status=payload.status,
+                        period_offset_days=payload.period_days,
+                    )
+            except ValueError:
+                pass
+        created_user = None
+        if payload.admin_username.strip():
+            if len(payload.admin_password) < auth.MIN_PASSWORD_LEN:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"A senha do usuário do tenant deve ter pelo menos {auth.MIN_PASSWORD_LEN} caracteres.",
+                )
+            created_user = db.create_tenant_user(
+                username=payload.admin_username.strip(),
+                password_hash=auth.hash_password(payload.admin_password),
+                tenant_id=tid,
+                role="tenant_admin",
+                email=payload.email.strip(),
+            )
+        return {"ok": True, "tenant": db.get_tenant(tid), "user": created_user}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.patch("/api/admin/tenants/{tenant_id}")
+def api_admin_update_tenant(tenant_id: str, payload: AdminUpdateTenantPayload, request: Request):
+    _require_superadmin(request)
+    updated = db.update_tenant(
+        tenant_id=tenant_id,
+        name=payload.name,
+        document=payload.document,
+        email=payload.email,
+        notes=payload.notes,
+        is_active=payload.is_active,
+        rotate_token=payload.rotate_token,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Tenant não encontrado.")
+    return {"ok": True, "tenant": updated}
+
+
+@app.delete("/api/admin/tenants/{tenant_id}")
+def api_admin_delete_tenant(tenant_id: str, request: Request):
+    _require_superadmin(request)
+    try:
+        ok = db.delete_tenant(tenant_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not ok:
+        raise HTTPException(status_code=404, detail="Tenant não encontrado.")
+    billing.invalidate_subscription_cache(tenant_id)
+    return {"ok": True}
+
+
+@app.post("/api/admin/tenants/{tenant_id}/subscription")
+def api_admin_update_tenant_subscription(
+    tenant_id: str,
+    payload: AdminTenantSubscriptionPayload,
+    request: Request,
+):
+    _require_superadmin(request)
+    if not db.get_tenant(tenant_id):
+        raise HTTPException(status_code=404, detail="Tenant não encontrado.")
+    try:
+        if payload.plan_id:
+            access = billing.change_plan(
+                tenant_id=tenant_id,
+                plan_id=payload.plan_id,
+                gateway=payload.gateway,
+            )
+            if payload.status or payload.period_offset_days is not None:
+                access = billing.set_subscription_status(
+                    tenant_id=tenant_id,
+                    status=payload.status or access.get("status", "active"),
+                    period_offset_days=payload.period_offset_days,
+                )
+            return {"ok": True, **access}
+        if payload.status:
+            access = billing.set_subscription_status(
+                tenant_id=tenant_id,
+                status=payload.status,
+                period_offset_days=payload.period_offset_days,
+            )
+            return {"ok": True, **access}
+        return {"ok": True, **billing.evaluate_subscription_access(tenant_id)}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.get("/api/admin/tenants/{tenant_id}/users")
+def api_admin_list_tenant_users(tenant_id: str, request: Request):
+    _require_superadmin(request)
+    return {"users": db.list_tenant_users(tenant_id=tenant_id)}
+
+
+@app.post("/api/admin/tenants/{tenant_id}/users")
+def api_admin_create_tenant_user(tenant_id: str, payload: AdminCreateUserPayload, request: Request):
+    _require_superadmin(request)
+    try:
+        user = db.create_tenant_user(
+            username=payload.username,
+            password_hash=auth.hash_password(payload.password),
+            tenant_id=tenant_id,
+            role=payload.role,
+            email=payload.email,
+        )
+        return {"ok": True, "user": user}
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@app.delete("/api/admin/users/{user_id}")
+def api_admin_delete_tenant_user(user_id: str, request: Request):
+    _require_superadmin(request)
+    if not db.delete_tenant_user(user_id):
+        raise HTTPException(status_code=404, detail="Usuário não encontrado.")
+    return {"ok": True}
 
 
 @app.get("/api/health")

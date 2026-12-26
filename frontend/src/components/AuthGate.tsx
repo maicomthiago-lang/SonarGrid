@@ -9,6 +9,10 @@ export interface AuthStatus {
   enforced: boolean;
   setup_required: boolean;
   username: string;
+  role?: string;
+  is_superadmin?: boolean;
+  tenant_id?: string;
+  tenant_name?: string;
   auth_disabled: boolean;
 }
 

@@ -136,14 +136,15 @@ def _password_version() -> str:
     return hashlib.sha256(src.encode("utf-8")).hexdigest()[:12]
 
 
-def create_session_token(username: str) -> str:
+def create_session_token(username: str, role: str = "superadmin", tenant_id: str = "default") -> str:
     exp = int(time.time()) + SESSION_TTL_SECONDS
-    payload = f"{username}|{exp}|{_password_version()}"
+    pwd_ver = _password_version() if role == "superadmin" else "tu"
+    payload = f"{username}|{exp}|{pwd_ver}|{role}|{tenant_id}"
     sig = hmac.new(_session_secret(), payload.encode("utf-8"), hashlib.sha256).digest()
     return f"{_b64e(payload.encode('utf-8'))}.{_b64e(sig)}"
 
 
-def validate_session_token(token: Optional[str]) -> Optional[str]:
+def validate_session_info(token: Optional[str]) -> Optional[Dict[str, str]]:
     if not token or "." not in token:
         return None
     try:
@@ -152,26 +153,67 @@ def validate_session_token(token: Optional[str]) -> Optional[str]:
         expected = hmac.new(_session_secret(), payload, hashlib.sha256).digest()
         if not hmac.compare_digest(expected, _b64d(sig_b64)):
             return None
-        username, exp_s, pwd_ver = payload.decode("utf-8").split("|", 2)
+        parts = payload.decode("utf-8").split("|")
+        if len(parts) < 3:
+            return None
+        username, exp_s, pwd_ver = parts[0], parts[1], parts[2]
+        role = parts[3] if len(parts) >= 4 else "superadmin"
+        tenant_id = parts[4] if len(parts) >= 5 else "default"
         if int(exp_s) < int(time.time()):
             return None
-        if not hmac.compare_digest(pwd_ver, _password_version()):
-            return None
-        return username
+        if role == "superadmin":
+            if not hmac.compare_digest(pwd_ver, _password_version()):
+                return None
+        else:
+            tu = db.get_tenant_user_by_username(username)
+            if not tu or not tu.get("is_active") or not tu.get("tenant_active"):
+                return None
+            tenant_id = tu["tenant_id"]
+            role = tu["role"]
+        return {"username": username, "role": role, "tenant_id": tenant_id}
     except Exception:
         return None
 
 
+def validate_session_token(token: Optional[str]) -> Optional[str]:
+    info = validate_session_info(token)
+    return info["username"] if info else None
+
+
+def check_credentials_info(username: str, password: str) -> Optional[Dict[str, str]]:
+    uname = (username or "").strip()
+    if hmac.compare_digest(uname.lower(), admin_username().lower()):
+        env_pwd = _env_password()
+        if env_pwd:
+            if hmac.compare_digest((password or "").encode("utf-8"), env_pwd.encode("utf-8")):
+                return {"username": admin_username(), "role": "superadmin", "tenant_id": "default"}
+            return None
+        stored, _ = _cached_admin_cfg()
+        if bool(stored) and verify_password(password or "", stored):
+            return {"username": admin_username(), "role": "superadmin", "tenant_id": "default"}
+        return None
+
+    tu = db.get_tenant_user_by_username(uname)
+    if tu and tu.get("is_active") and tu.get("tenant_active"):
+        if verify_password(password or "", tu.get("password_hash") or ""):
+            try:
+                db.touch_tenant_user_login(tu["id"])
+            except Exception:
+                pass
+            return {
+                "username": tu["username"],
+                "role": tu.get("role") or "tenant_admin",
+                "tenant_id": tu["tenant_id"],
+            }
+        return None
+
+    # Tempo de resposta constante para usuário inexistente
+    verify_password(password or "", hash_password("dummy-password", iterations=PBKDF2_ITERATIONS))
+    return None
+
+
 def check_credentials(username: str, password: str) -> bool:
-    if not hmac.compare_digest((username or "").strip().lower(), admin_username().lower()):
-        # Executa o hash mesmo assim para tempo de resposta constante
-        verify_password(password or "", hash_password("dummy-password", iterations=PBKDF2_ITERATIONS))
-        return False
-    env_pwd = _env_password()
-    if env_pwd:
-        return hmac.compare_digest((password or "").encode("utf-8"), env_pwd.encode("utf-8"))
-    stored, _ = _cached_admin_cfg()
-    return bool(stored) and verify_password(password or "", stored)
+    return check_credentials_info(username, password) is not None
 
 
 def set_admin_password(password: str, username: str = "admin") -> None:

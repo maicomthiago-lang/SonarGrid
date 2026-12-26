@@ -1,6 +1,6 @@
 import {
   BarChart3,
-  CreditCard,
+  Building2,
   Download,
   Globe,
   KeyRound,
@@ -17,6 +17,8 @@ interface SidebarProps {
   currentView: ViewId;
   onSelect: (view: ViewId) => void;
   showTasks: boolean;
+  isSuperadmin?: boolean;
+  tenantName?: string;
   lastRefresh: string;
   authEnforced?: boolean;
   setupRequired?: boolean;
@@ -29,6 +31,8 @@ export function Sidebar({
   currentView,
   onSelect,
   showTasks,
+  isSuperadmin = false,
+  tenantName,
   lastRefresh,
   authEnforced,
   setupRequired,
@@ -43,7 +47,7 @@ export function Sidebar({
     { id: "discovery", label: "Descoberta de Rede", icon: Globe },
     { id: "tasks", label: "Tarefas & Deploy", icon: Terminal, hidden: !showTasks },
     { id: "agent", label: "Agente (MSI / APK)", icon: Download },
-    { id: "billing", label: "Assinatura", icon: CreditCard },
+    { id: "admin", label: "Administração", icon: Building2, hidden: !isSuperadmin },
   ];
 
   return (
@@ -56,7 +60,9 @@ export function Sidebar({
           <div className="text-[17px] font-bold leading-tight tracking-tight text-[#edf4fc]">
             Sonar<span className="text-emerald-500">Grid</span>
           </div>
-          <div className="text-[11px] text-slate-400">Varredura &amp; Inventário</div>
+          <div className="truncate text-[11px] text-slate-400">
+            {isSuperadmin ? "Varredura & Inventário" : tenantName || "Portal do Cliente"}
+          </div>
         </div>
       </div>
 
