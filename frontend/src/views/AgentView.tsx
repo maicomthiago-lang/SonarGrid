@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { ArrowUpCircle, Copy, Download, RefreshCw, Sparkles } from "lucide-react";
+import { ArrowUpCircle, Copy, Download, QrCode, RefreshCw, Smartphone, Sparkles } from "lucide-react";
+import QRCode from "qrcode";
 import { api } from "../api";
 import type { SettingsData } from "../types";
 
@@ -40,6 +41,31 @@ export function AgentView({
 
   const cleanUrl = normalizeServerUrl(serverUrl || settings?.server_url || window.location.origin);
   const token = settings?.agent_token || "";
+  const [qrDataUrl, setQrDataUrl] = useState("");
+
+  const androidDeepLink = token
+    ? `sonargrid://setup?server=${encodeURIComponent(cleanUrl)}&token=${encodeURIComponent(token)}&group=${encodeURIComponent(group || "Geral")}`
+    : "";
+
+  const batDownloadUrl = `/api/agent/installer/windows.bat?group=${encodeURIComponent(group || "Geral")}&scan_local=${scanLocal ? "true" : "false"}&server_url=${encodeURIComponent(cleanUrl)}`;
+
+  useEffect(() => {
+    let active = true;
+    if (!androidDeepLink) {
+      setQrDataUrl("");
+      return;
+    }
+    QRCode.toDataURL(androidDeepLink, { width: 180, margin: 1, color: { dark: "#0f172a", light: "#ffffff" } })
+      .then((url) => {
+        if (active) setQrDataUrl(url);
+      })
+      .catch(() => {
+        if (active) setQrDataUrl("");
+      });
+    return () => {
+      active = false;
+    };
+  }, [androidDeepLink]);
 
   const msiCmd = `msiexec /i SonarGridAgent.msi /qn SERVER_URL="${cleanUrl}" AGENT_TOKEN="${token}" GROUP_NAME="${group}" SCAN_LOCAL="${scanLocal ? "true" : "false"}"`;
   const psCmd = `irm "${cleanUrl}/download/install_windows.ps1" -OutFile "$env:TEMP\\install_sg.ps1"; powershell -ExecutionPolicy Bypass -File "$env:TEMP\\install_sg.ps1" -ServerUrl "${cleanUrl}" -Token "${token}" -Group "${group}"${scanLocal ? " -ScanLocal" : ""}`;
@@ -230,7 +256,16 @@ export function AgentView({
         <div className="sg-panel-header flex-wrap gap-2">
           <h2 className="text-sm font-semibold text-white">Configuração do Instalador</h2>
           <div className="flex flex-wrap gap-2">
-            <a href="/download/SonarGridAgent.msi" className="sg-btn-primary sg-btn-sm">
+            {token && (
+              <a
+                href={batDownloadUrl}
+                className="sg-btn-primary sg-btn-sm"
+                title="Baixa um instalador Windows (.bat) já pré-configurado com a URL e o token exclusivo desta organização"
+              >
+                <Download size={14} /> Instalador Rápido (.bat)
+              </a>
+            )}
+            <a href="/download/SonarGridAgent.msi" className="sg-btn sg-btn-sm">
               <Download size={14} /> Baixar Windows{ota?.version ? ` v${ota.version}` : ""} (.msi)
             </a>
             <a href="/download/SonarGridAgent.apk" className="sg-btn sg-btn-sm">
@@ -285,6 +320,51 @@ export function AgentView({
           </label>
         </div>
       </div>
+
+      {token && androidDeepLink && (
+        <div className="sg-panel">
+          <div className="sg-panel-header flex-wrap gap-2">
+            <div className="flex items-center gap-2">
+              <QrCode size={16} className="text-emerald-400" />
+              <h2 className="text-sm font-semibold text-white">Configuração Automática no Android (QR Code)</h2>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                className="sg-btn sg-btn-sm"
+                onClick={() => copy(androidDeepLink, "Link de configuração copiado!")}
+              >
+                <Copy size={13} /> Copiar Link
+              </button>
+              <a href={androidDeepLink} className="sg-btn-primary sg-btn-sm">
+                <Smartphone size={13} /> Abrir no App
+              </a>
+            </div>
+          </div>
+          <div className="flex flex-col items-center gap-4 p-4 sm:flex-row sm:items-start">
+            {qrDataUrl && (
+              <div className="shrink-0 rounded-xl bg-white p-2 shadow">
+                <img src={qrDataUrl} alt="QR Code de configuração SonarGrid Android" className="h-36 w-36" />
+              </div>
+            )}
+            <div className="space-y-2 text-xs text-slate-300">
+              <p>
+                Após instalar o <strong>SonarGrid Android (.apk v3.4.12+)</strong>, aponte a câmera do celular para o
+                QR Code (ou toque em <strong>Abrir no App</strong> pelo próprio celular). O aplicativo preenche
+                automaticamente a <strong>URL do Servidor</strong>, o <strong>Token exclusivo desta organização</strong> e o{" "}
+                <strong>Grupo</strong>, e já inicia o envio.
+              </p>
+              <p className="text-[11px] text-slate-400">
+                Nas próximas atualizações do <code>.msi</code> ou <code>.apk</code>, o token continua preservado
+                automaticamente sem precisar reconfigurar.
+              </p>
+              <pre className="max-w-full overflow-x-auto rounded-lg border border-slate-800 bg-sg-input p-2.5 font-mono text-[11px] text-emerald-300">
+                {androidDeepLink}
+              </pre>
+            </div>
+          </div>
+        </div>
+      )}
 
       {[
         { title: "Windows — Instalação silenciosa (.msi)", cmd: msiCmd },

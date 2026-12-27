@@ -43,7 +43,7 @@ APK_GITHUB_RELEASE_URL = os.environ.get(
 # v1: Foco em inventário e descoberta de rede (execução remota desabilitada por padrão no SaaS)
 ENABLE_REMOTE_TASKS = os.environ.get("SONARGRID_ENABLE_REMOTE_TASKS", "false").strip().lower() in ("1", "true", "yes")
 
-APP_VERSION = "3.4.11"
+APP_VERSION = "3.4.12"
 
 app = FastAPI(title="SonarGrid API", version=APP_VERSION)
 
@@ -981,6 +981,77 @@ def download_install_windows():
     if not path.exists():
         raise HTTPException(status_code=404, detail="install_windows.ps1 não encontrado.")
     return FileResponse(str(path), media_type="text/plain", filename="install_windows.ps1")
+
+
+def _safe_bat_value(raw: str, max_len: int = 128) -> str:
+    return "".join(ch for ch in (raw or "") if ch.isalnum() or ch in "-_.:/ ").strip()[:max_len]
+
+
+@app.get("/api/agent/installer/windows.bat")
+def api_download_preconfigured_windows_bat(
+    request: Request,
+    group: str = "Geral",
+    scan_local: bool = False,
+    server_url: str = "",
+):
+    role = getattr(request.state, "role", "superadmin")
+    tenant_id = getattr(request.state, "tenant_id", "default") or "default"
+    if role == "superadmin":
+        agent_token = db.get_agent_token()
+        t_obj = db.get_tenant("default")
+    else:
+        t_obj = db.get_tenant(tenant_id)
+        agent_token = (t_obj or {}).get("agent_token", "")
+    if not agent_token:
+        raise HTTPException(status_code=400, detail="Token do agente não encontrado para esta organização.")
+
+    raw_host = (request.url.hostname or "").lower()
+    prod_host = (os.getenv("VERCEL_PROJECT_PRODUCTION_URL") or "").strip().lower()
+    public_override = (os.getenv("SONARGRID_PUBLIC_URL") or "").strip().rstrip("/")
+    default_url = (
+        public_override
+        or (f"https://{prod_host}" if raw_host.startswith("sonargrid-agent-") and raw_host.endswith(".vercel.app") and prod_host else "")
+        or ("https://sonargrid-agent.vercel.app" if raw_host.startswith("sonargrid-agent-") and raw_host.endswith(".vercel.app") else str(request.base_url).rstrip("/"))
+    )
+    clean_url = _safe_bat_value((server_url or default_url).rstrip("/"), 200)
+    if not clean_url.startswith(("http://", "https://")):
+        clean_url = default_url
+    clean_token = _safe_bat_value(agent_token, 128)
+    clean_group = _safe_bat_value(group or "Geral", 64) or "Geral"
+    scan_flag = " -ScanLocal" if scan_local else ""
+    slug = _safe_bat_value((t_obj or {}).get("slug") or tenant_id, 32).replace(" ", "_") or "cliente"
+
+    bat = (
+        "@echo off\r\n"
+        "setlocal\r\n"
+        "title Instalador SonarGrid Agent\r\n"
+        f"echo Instalando SonarGrid Agent para: {clean_group}\r\n"
+        "net session >nul 2>&1\r\n"
+        "if %errorLevel% neq 0 (\r\n"
+        "  echo Solicitando permissao de Administrador...\r\n"
+        "  powershell -NoProfile -Command \"Start-Process -FilePath '%~f0' -Verb RunAs\"\r\n"
+        "  exit /b 0\r\n"
+        ")\r\n"
+        f"powershell -NoProfile -ExecutionPolicy Bypass -Command \""
+        f"[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; "
+        f"$p = Join-Path $env:TEMP 'install_sg.ps1'; "
+        f"Invoke-WebRequest -Uri '{clean_url}/download/install_windows.ps1' -OutFile $p -UseBasicParsing; "
+        f"& $p -ServerUrl '{clean_url}' -Token '{clean_token}' -Group '{clean_group}'{scan_flag}\"\r\n"
+        "if %errorLevel% neq 0 (\r\n"
+        "  echo.\r\n"
+        "  echo Ocorreu um erro durante a instalacao. Verifique sua conexao e tente novamente.\r\n"
+        "  pause\r\n"
+        "  exit /b %errorLevel%\r\n"
+        ")\r\n"
+        "echo.\r\n"
+        "echo SonarGrid Agent instalado e vinculado com sucesso!\r\n"
+        "timeout /t 5 >nul\r\n"
+    )
+    return PlainTextResponse(
+        content=bat,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": f'attachment; filename="Instalar-SonarGrid-{slug}.bat"'},
+    )
 
 
 @app.get("/api/config")

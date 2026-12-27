@@ -90,11 +90,49 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        // Aplica configuracao automatica caso aberto via QR Code / link sonargrid://setup?...
+        val deepLinkApplied = applySetupIntent(intent)
+
         // Envia heartbeat automaticamente ao abrir o app (reporta nova versao logo apos instalar)
+        if (!deepLinkApplied && config.serverUrl.isNotBlank() && config.agentToken.isNotBlank()) {
+            schedulePeriodicSync()
+            triggerSyncUi()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        applySetupIntent(intent)
+    }
+
+    private fun applySetupIntent(intent: Intent?): Boolean {
+        val data = intent?.data ?: return false
+        if (data.scheme != "sonargrid" || data.host != "setup") return false
+
+        val server = data.getQueryParameter("server")?.trim().orEmpty()
+        val token = data.getQueryParameter("token")?.trim().orEmpty()
+        val group = data.getQueryParameter("group")?.trim().orEmpty()
+        if (server.isBlank() && token.isBlank()) return false
+
+        if (server.isNotBlank()) {
+            config.serverUrl = server
+            inpServer.setText(config.serverUrl)
+        }
+        if (token.isNotBlank()) {
+            config.agentToken = token
+            inpToken.setText(config.agentToken)
+        }
+        if (group.isNotBlank()) {
+            config.groupName = group
+            inpGroup.setText(config.groupName)
+        }
+        txtStatus.text = "Configuração aplicada automaticamente via link/QR Code!"
         if (config.serverUrl.isNotBlank() && config.agentToken.isNotBlank()) {
             schedulePeriodicSync()
             triggerSyncUi()
         }
+        return true
     }
 
     private fun triggerSyncUi() {
