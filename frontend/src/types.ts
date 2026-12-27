@@ -229,6 +229,7 @@ export interface DiscoveryResult {
 
 export interface DiscoveryState {
   scan_running: boolean;
+  is_cloud?: boolean;
   default_subnet: string;
   local_ip: string;
   latest_scan?: {

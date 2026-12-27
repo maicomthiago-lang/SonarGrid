@@ -353,15 +353,17 @@ export function DiscoveryView({
           >
             <Radar size={14} /> {queueingScan ? "Agendando..." : "Net Scan via Agente"}
           </button>
-          <button
-            type="button"
-            className="sg-btn sg-btn-sm"
-            disabled={discovery?.scan_running}
-            onClick={startScan}
-            title="Varredura local direta pelo servidor (quando hospedado na mesma LAN)"
-          >
-            {discovery?.scan_running ? "Varrendo..." : "Scan Local (Servidor)"}
-          </button>
+          {!discovery?.is_cloud && (
+            <button
+              type="button"
+              className="sg-btn sg-btn-sm"
+              disabled={discovery?.scan_running}
+              onClick={startScan}
+              title="Varredura local direta pelo servidor (quando hospedado na mesma LAN)"
+            >
+              {discovery?.scan_running ? "Varrendo..." : "Scan Local (Servidor)"}
+            </button>
+          )}
         </div>
         {scanRequests.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 border-t border-slate-800/80 px-4 py-2 text-[11px] text-slate-400">

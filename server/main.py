@@ -1384,15 +1384,37 @@ def api_templates():
     return {"templates": TASK_TEMPLATES}
 
 
+def _suggest_subnet_from_hosts(tenant_id: Optional[str]) -> str:
+    try:
+        hosts = db.list_hosts(tenant_id=tenant_id)
+        for h in sorted(hosts, key=lambda x: (0 if x.get("status") == "online" else 1, 0 if x.get("has_agent") else 1)):
+            ip = str(h.get("ip_address") or "").strip()
+            parts = ip.split(".")
+            if len(parts) == 4 and all(p.isdigit() for p in parts):
+                a, b = int(parts[0]), int(parts[1])
+                if (a == 10) or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168):
+                    return f"{parts[0]}.{parts[1]}.{parts[2]}.0/24"
+    except Exception:
+        pass
+    return "192.168.1.0/24"
+
+
 @app.get("/api/discovery")
 def api_discovery_state(request: Request):
     role = getattr(request.state, "role", "superadmin")
+    is_cloud = bool(os.environ.get("VERCEL"))
     tenant_filter = None if role == "superadmin" else getattr(request.state, "tenant_id", "default")
     results = db.list_discovery_results(tenant_id=tenant_filter)
+    raw_subnet = "" if (is_cloud or role != "superadmin") else discovery.detect_default_subnet()
+    if not raw_subnet or raw_subnet.startswith("169.254."):
+        suggested_subnet = _suggest_subnet_from_hosts(tenant_filter)
+    else:
+        suggested_subnet = raw_subnet
     return {
-        "scan_running": _scan_running if role == "superadmin" else False,
-        "default_subnet": discovery.detect_default_subnet() if role == "superadmin" else "",
-        "local_ip": discovery.detect_local_ip() if role == "superadmin" else "",
+        "scan_running": False if is_cloud else (_scan_running if role == "superadmin" else False),
+        "is_cloud": is_cloud,
+        "default_subnet": suggested_subnet,
+        "local_ip": "" if (is_cloud or role != "superadmin") else discovery.detect_local_ip(),
         "latest_scan": db.get_latest_discovery_scan() if role == "superadmin" else None,
         "results": results,
     }
@@ -1613,6 +1635,11 @@ def api_discovery_remote_install(payload: RemoteInstallPayload, request: Request
 
 @app.post("/api/discovery/scan")
 def api_start_discovery_scan(payload: ScanRequestPayload):
+    if os.environ.get("VERCEL"):
+        raise HTTPException(
+            status_code=400,
+            detail="No modo nuvem, use o botão 'Net Scan via Agente' para varrer a rede local do cliente.",
+        )
     global _scan_running
     subnet = (payload.subnet or "").strip() or discovery.detect_default_subnet()
 
