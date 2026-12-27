@@ -7,6 +7,7 @@ import {
   Database,
   KeyRound,
   Plus,
+  Radar,
   RefreshCw,
   Search,
   ShieldCheck,
@@ -93,6 +94,25 @@ export function AdminView({
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [adminAgents, setAdminAgents] = useState<
+    {
+      id: string;
+      hostname: string;
+      alias: string;
+      ip_address: string;
+      os_name: string;
+      agent_version: string;
+      status: string;
+      tenant_id: string;
+      tenant_name: string;
+    }[]
+  >([]);
+  const [agentTargetTenant, setAgentTargetTenant] = useState<Record<string, string>>({});
+  const [movingHostId, setMovingHostId] = useState<string | null>(null);
+  const [delegatedAgentId, setDelegatedAgentId] = useState("");
+  const [delegatedTenantId, setDelegatedTenantId] = useState("");
+  const [delegatedSubnet, setDelegatedSubnet] = useState("192.168.1.0/24");
+  const [delegatingScan, setDelegatingScan] = useState(false);
 
   // Modal: Novo Tenant
   const [showCreate, setShowCreate] = useState(false);
@@ -143,14 +163,44 @@ export function AdminView({
   const loadAll = useCallback(async () => {
     setLoading(true);
     try {
-      const [ov, ts, pl] = await Promise.all([
+      const [ov, ts, pl, ag] = await Promise.all([
         api<AdminOverview>("/api/admin/overview"),
         api<{ tenants: TenantItem[] }>("/api/admin/tenants"),
         api<{ plans: BillingPlan[] }>("/api/billing/plans"),
+        api<{
+          agents: {
+            id: string;
+            hostname: string;
+            alias: string;
+            ip_address: string;
+            os_name: string;
+            agent_version: string;
+            status: string;
+            tenant_id: string;
+            tenant_name: string;
+          }[];
+        }>("/api/admin/agents"),
       ]);
       setOverview(ov);
       setTenants(ts.tenants || []);
       setPlans(pl.plans || []);
+      const agList = ag.agents || [];
+      setAdminAgents(agList);
+      setAgentTargetTenant((prev) => {
+        const next = { ...prev };
+        for (const a of agList) {
+          if (!next[a.id]) next[a.id] = a.tenant_id;
+        }
+        return next;
+      });
+      if (!delegatedAgentId && agList.length > 0) {
+        const firstOnline = agList.find((a) => a.status === "online") || agList[0];
+        setDelegatedAgentId(firstOnline.id);
+      }
+      if (!delegatedTenantId && (ts.tenants || []).length > 0) {
+        const nonDefault = (ts.tenants || []).find((t) => t.id !== "default") || ts.tenants[0];
+        setDelegatedTenantId(nonDefault.id);
+      }
       if ((pl.plans || []).length > 0 && !pl.plans.some((p) => p.id === formPlan)) {
         setFormPlan(pl.plans[0].id);
       }
@@ -159,7 +209,54 @@ export function AdminView({
     } finally {
       setLoading(false);
     }
-  }, [onToast, formPlan]);
+  }, [onToast, formPlan, delegatedAgentId, delegatedTenantId]);
+
+  const handleAssignHostTenant = async (hostId: string) => {
+    const newTid = agentTargetTenant[hostId];
+    if (!newTid) return;
+    setMovingHostId(hostId);
+    try {
+      const res = await api<{ tenant_name: string }>(`/api/admin/hosts/${encodeURIComponent(hostId)}/assign-tenant`, {
+        method: "POST",
+        body: JSON.stringify({ tenant_id: newTid }),
+      });
+      onToast(`Agente movido para "${res.tenant_name}"!`);
+      await loadAll();
+    } catch (e) {
+      onToast(`Erro ao mover agente: ${(e as Error).message}`);
+    } finally {
+      setMovingHostId(null);
+    }
+  };
+
+  const handleDelegatedScan = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!delegatedAgentId || !delegatedTenantId || !delegatedSubnet.trim()) {
+      onToast("Selecione o agente executor, o tenant destino e a sub-rede.");
+      return;
+    }
+    setDelegatingScan(true);
+    try {
+      const res = await api<{ target_tenant_name: string; agent_name: string }>(
+        `/api/admin/tenants/${encodeURIComponent(delegatedTenantId)}/scan`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            host_id: delegatedAgentId,
+            subnet: delegatedSubnet.trim(),
+            scan_ports: true,
+            snmp_enabled: true,
+            snmp_community: "public",
+          }),
+        }
+      );
+      onToast(`Scan agendado via ${res.agent_name} → resultados serão enviados para "${res.target_tenant_name}"!`);
+    } catch (e) {
+      onToast(`Erro ao agendar scan: ${(e as Error).message}`);
+    } finally {
+      setDelegatingScan(false);
+    }
+  };
 
   useEffect(() => {
     loadAll();
@@ -692,6 +789,146 @@ export function AdminView({
                     <tr>
                       <td colSpan={6} className="px-4 py-8 text-center text-slate-500">
                         Nenhum tenant encontrado.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div className="sg-panel">
+            <div className="sg-panel-header flex-wrap gap-2">
+              <div className="flex items-center gap-2">
+                <Radar size={16} className="text-emerald-400" />
+                <h2 className="text-sm font-semibold text-white">Agentes &amp; Scan Avulso para Tenant</h2>
+              </div>
+              <span className="text-xs text-slate-400">
+                Mova agentes entre organizações ou dispare um Net Scan enviando os dispositivos descobertos para um cliente.
+              </span>
+            </div>
+
+            <form
+              onSubmit={handleDelegatedScan}
+              className="grid gap-3 border-b border-slate-800/80 p-4 md:grid-cols-[1fr_1fr_180px_auto] md:items-end"
+            >
+              <div>
+                <label className="mb-1 block text-xs text-slate-400">Agente Executor (na LAN)</label>
+                <select
+                  className="sg-input text-xs"
+                  value={delegatedAgentId}
+                  onChange={(e) => setDelegatedAgentId(e.target.value)}
+                >
+                  <option value="">Selecione um agente...</option>
+                  {adminAgents.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.alias || a.hostname} ({a.ip_address || "sem IP"}) · {a.status} · [{a.tenant_name}]
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-400">Tenant Destino (recebe os hosts)</label>
+                <select
+                  className="sg-input text-xs"
+                  value={delegatedTenantId}
+                  onChange={(e) => setDelegatedTenantId(e.target.value)}
+                >
+                  <option value="">Selecione o tenant...</option>
+                  {tenants.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name} ({t.id})
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs text-slate-400">Sub-rede (CIDR)</label>
+                <input
+                  className="sg-input font-mono text-xs"
+                  value={delegatedSubnet}
+                  onChange={(e) => setDelegatedSubnet(e.target.value)}
+                  placeholder="192.168.1.0/24"
+                />
+              </div>
+              <button
+                type="submit"
+                className="sg-btn-primary sg-btn-sm h-[38px]"
+                disabled={delegatingScan || !delegatedAgentId || !delegatedTenantId}
+              >
+                <Radar size={14} /> {delegatingScan ? "Agendando..." : "Disparar Net Scan"}
+              </button>
+            </form>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead className="border-b border-slate-800 text-[11px] uppercase tracking-wider text-slate-400">
+                  <tr>
+                    <th className="px-4 py-2.5">Agente</th>
+                    <th className="px-4 py-2.5">IP / Versão</th>
+                    <th className="px-4 py-2.5">Status</th>
+                    <th className="px-4 py-2.5">Tenant Atual</th>
+                    <th className="px-4 py-2.5 text-right">Transferir Tenant</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70">
+                  {adminAgents.map((a) => {
+                    const selectedTid = agentTargetTenant[a.id] ?? a.tenant_id;
+                    const changed = selectedTid !== a.tenant_id;
+                    return (
+                      <tr key={a.id} className="hover:bg-slate-800/30">
+                        <td className="px-4 py-2.5">
+                          <div className="font-medium text-white">{a.alias || a.hostname}</div>
+                          <div className="font-mono text-[10px] text-slate-500">{a.id}</div>
+                        </td>
+                        <td className="px-4 py-2.5 font-mono text-slate-300">
+                          <div>{a.ip_address || "-"}</div>
+                          <div className="text-[10px] text-slate-500">{a.agent_version || "-"}</div>
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <span
+                            className={`sg-badge ${
+                              a.status === "online"
+                                ? "bg-emerald-500/15 text-emerald-400"
+                                : "bg-slate-800 text-slate-400"
+                            }`}
+                          >
+                            {a.status === "online" ? "Online" : "Offline"}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 text-slate-300">{a.tenant_name}</td>
+                        <td className="px-4 py-2.5">
+                          <div className="flex items-center justify-end gap-2">
+                            <select
+                              className="sg-input w-44 py-1 text-xs"
+                              value={selectedTid}
+                              onChange={(e) =>
+                                setAgentTargetTenant((prev) => ({ ...prev, [a.id]: e.target.value }))
+                              }
+                            >
+                              {tenants.map((t) => (
+                                <option key={t.id} value={t.id}>
+                                  {t.name}
+                                </option>
+                              ))}
+                            </select>
+                            <button
+                              type="button"
+                              className="sg-btn sg-btn-sm px-2.5 py-1"
+                              disabled={!changed || movingHostId === a.id}
+                              onClick={() => handleAssignHostTenant(a.id)}
+                            >
+                              {movingHostId === a.id ? "..." : "Mover"}
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
+                    );
+                  })}
+                  {adminAgents.length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                        Nenhum agente instalado ainda.
                       </td>
                     </tr>
                   )}

@@ -872,6 +872,10 @@ def agent_heartbeat(payload: HeartbeatPayload, request: Request):
 def agent_report_discovery(payload: AgentDiscoveryPayload, request: Request):
     """Permite que o agente na rede local (LAN) envie dispositivos vizinhos ao SaaS, isolados por tenant."""
     tenant_id = getattr(request.state, "agent_tenant_id", None) or request.headers.get("x-tenant-id", "default").strip() or "default"
+    if payload.scan_request_id:
+        delegated_tid = db.get_scan_request_target_tenant(payload.scan_request_id)
+        if delegated_tid:
+            tenant_id = delegated_tid
     items = [d.model_dump() for d in payload.devices]
     if items:
         db.upsert_discovery_results(
@@ -2180,6 +2184,93 @@ def api_admin_delete_tenant_user(user_id: str, request: Request):
     if not db.delete_tenant_user(user_id):
         raise HTTPException(status_code=404, detail="Usuário não encontrado.")
     return {"ok": True}
+
+
+class AssignHostTenantPayload(BaseModel):
+    tenant_id: str = Field(..., min_length=1, max_length=64)
+
+
+class AdminDelegatedScanPayload(BaseModel):
+    host_id: str = Field(..., min_length=1, max_length=128)
+    subnet: str = Field(..., min_length=7, max_length=64)
+    scan_ports: bool = True
+    snmp_enabled: bool = True
+    snmp_community: str = Field(default="public", max_length=64)
+
+
+@app.get("/api/admin/agents")
+def api_admin_list_agents(request: Request):
+    _require_superadmin(request)
+    tenants_by_id = {t["id"]: t.get("name", t["id"]) for t in db.list_tenants()}
+    agents = []
+    for h in db.list_hosts(tenant_id=None):
+        if not h.get("has_agent"):
+            continue
+        tid = h.get("tenant_id") or "default"
+        agents.append(
+            {
+                "id": h["id"],
+                "hostname": h.get("hostname") or h["id"],
+                "alias": h.get("alias") or "",
+                "ip_address": h.get("ip_address") or "",
+                "os_name": h.get("os_name") or "",
+                "agent_version": h.get("agent_version") or "",
+                "status": h.get("status") or "offline",
+                "last_seen": h.get("last_seen"),
+                "tenant_id": tid,
+                "tenant_name": tenants_by_id.get(tid, tid),
+            }
+        )
+    return {"ok": True, "agents": agents}
+
+
+@app.post("/api/admin/hosts/{host_id}/assign-tenant")
+def api_admin_assign_host_tenant(host_id: str, payload: AssignHostTenantPayload, request: Request):
+    _require_superadmin(request)
+    host = db.get_host(host_id)
+    if not host:
+        raise HTTPException(status_code=404, detail="Host não encontrado.")
+    target = db.get_tenant(payload.tenant_id.strip())
+    if not target:
+        raise HTTPException(status_code=404, detail="Tenant de destino não encontrado.")
+    db.set_host_tenant(host_id, target["id"])
+    return {
+        "ok": True,
+        "host_id": host_id,
+        "tenant_id": target["id"],
+        "tenant_name": target.get("name", target["id"]),
+    }
+
+
+@app.post("/api/admin/tenants/{tenant_id}/scan")
+def api_admin_delegated_scan(tenant_id: str, payload: AdminDelegatedScanPayload, request: Request):
+    _require_superadmin(request)
+    target = db.get_tenant(tenant_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="Tenant de destino não encontrado.")
+    host = db.get_host(payload.host_id.strip())
+    if not host or not host.get("has_agent"):
+        raise HTTPException(status_code=404, detail="Agente executor não encontrado.")
+    try:
+        clean_subnet = _validate_private_subnet(payload.subnet)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    clean_comm = "".join(ch for ch in (payload.snmp_community or "public") if 32 <= ord(ch) <= 126).strip()[:64] or "public"
+    req = db.create_scan_request(
+        host_id=host["id"],
+        subnet=clean_subnet,
+        scan_ports=payload.scan_ports,
+        snmp_enabled=payload.snmp_enabled,
+        snmp_community=clean_comm,
+        requested_by="admin_delegated",
+        target_tenant_id=target["id"],
+    )
+    return {
+        "ok": True,
+        "request": req,
+        "target_tenant_name": target.get("name", target["id"]),
+        "agent_name": host.get("alias") or host.get("hostname") or host["id"],
+    }
 
 
 @app.get("/api/health")

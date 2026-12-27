@@ -429,6 +429,7 @@ def init_db() -> None:
                 alive_count INTEGER NOT NULL DEFAULT 0,
                 error_msg TEXT DEFAULT '',
                 requested_by TEXT DEFAULT 'dashboard',
+                target_tenant_id TEXT DEFAULT '',
                 created_at REAL NOT NULL,
                 started_at REAL,
                 finished_at REAL
@@ -522,6 +523,11 @@ def init_db() -> None:
             if col_name not in existing_disc_cols:
                 add_clause = "ADD COLUMN IF NOT EXISTS" if USE_POSTGRES else "ADD COLUMN"
                 conn.execute(f"ALTER TABLE discovery_results {add_clause} {col_name} {col_def}")
+
+        existing_sr_cols = _get_table_columns(conn, "scan_requests")
+        if "target_tenant_id" not in existing_sr_cols:
+            add_clause = "ADD COLUMN IF NOT EXISTS" if USE_POSTGRES else "ADD COLUMN"
+            conn.execute(f"ALTER TABLE scan_requests {add_clause} target_tenant_id TEXT DEFAULT ''")
 
         # Garante existência de um token de agente padrão
         now = time.time()
@@ -1779,19 +1785,31 @@ def create_scan_request(
     snmp_enabled: bool = True,
     snmp_community: str = "public",
     requested_by: str = "dashboard",
+    target_tenant_id: str = "",
 ) -> Dict[str, Any]:
     now = time.time()
     req_id = f"scan_{secrets.token_hex(6)}"
     clean_comm = (snmp_community or "public").strip()[:64]
+    clean_target_tid = (target_tenant_id or "").strip()
     with get_conn() as conn:
         conn.execute(
             """
             INSERT INTO scan_requests (
                 id, host_id, subnet, scan_ports, snmp_enabled, snmp_community,
-                status, requested_by, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                status, requested_by, target_tenant_id, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?)
             """,
-            (req_id, host_id, subnet, 1 if scan_ports else 0, 1 if snmp_enabled else 0, clean_comm, requested_by, now),
+            (
+                req_id,
+                host_id,
+                subnet,
+                1 if scan_ports else 0,
+                1 if snmp_enabled else 0,
+                clean_comm,
+                requested_by,
+                clean_target_tid,
+                now,
+            ),
         )
     return {
         "id": req_id,
@@ -1800,8 +1818,20 @@ def create_scan_request(
         "scan_ports": bool(scan_ports),
         "snmp_enabled": bool(snmp_enabled),
         "status": "pending",
+        "target_tenant_id": clean_target_tid,
         "created_at": now,
     }
+
+
+def get_scan_request_target_tenant(req_id: str) -> str:
+    if not req_id:
+        return ""
+    with get_conn() as conn:
+        row = conn.execute(
+            "SELECT target_tenant_id FROM scan_requests WHERE id = ? LIMIT 1",
+            (req_id,),
+        ).fetchone()
+    return str(row["target_tenant_id"] or "").strip() if row else ""
 
 
 def claim_pending_scan_request(host_id: str) -> Optional[Dict[str, Any]]:
@@ -1863,7 +1893,7 @@ def list_scan_requests(limit: int = 20, tenant_id: Optional[str] = None) -> List
                        r.created_at, r.started_at, r.finished_at
                 FROM scan_requests r
                 LEFT JOIN hosts h ON h.id = r.host_id
-                WHERE COALESCE(h.tenant_id, 'default') = ?
+                WHERE COALESCE(NULLIF(r.target_tenant_id, ''), COALESCE(h.tenant_id, 'default')) = ?
                 ORDER BY r.created_at DESC
                 LIMIT ?
                 """,
