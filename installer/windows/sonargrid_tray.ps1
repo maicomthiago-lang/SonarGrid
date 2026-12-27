@@ -164,7 +164,7 @@ function Trigger-ApplyUpdate {
         $itemUpdate.Text = "Tentar atualizar para v$targetVer novamente"
         $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Warning
         $notify.BalloonTipTitle = "SonarGrid Agent"
-        $notify.BalloonTipText = "Falha ao baixar v$targetVer: $($_.Exception.Message)"
+        $notify.BalloonTipText = "Falha ao baixar v${targetVer}: $($_.Exception.Message)"
         $notify.ShowBalloonTip(6000)
     }
 }
@@ -230,7 +230,7 @@ function Update-TrayState {
             $rel = Invoke-RestMethod -Uri "$($script:serverUrl)/api/agent/latest" -TimeoutSec 6 -UseBasicParsing
             if ($rel.version) {
                 $script:remoteVersion = ([string]$rel.version).Trim().TrimStart('v', 'V')
-                $script:remoteMsiUrl = [string]$rel.msi_url
+                $script:remoteMsiUrl = if ($rel.msi_versioned_url) { [string]$rel.msi_versioned_url } else { [string]$rel.msi_url }
             }
         } catch {}
     }
@@ -246,6 +246,13 @@ function Update-TrayState {
                 $itemUpdate.Enabled = $true
                 $tip = "SonarGrid - Atualizacao v$ver pronta!"
                 $notify.Text = $tip.Substring(0, [Math]::Min(63, $tip.Length))
+                if ($script:lastNotifiedVersion -ne $ver) {
+                    $script:lastNotifiedVersion = $ver
+                    $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+                    $notify.BalloonTipTitle = "Atualizacao SonarGrid v$ver pronta"
+                    $notify.BalloonTipText = "Clique aqui para aplicar a atualizacao v$ver agora."
+                    $notify.ShowBalloonTip(8000)
+                }
                 return
             }
         } catch {}

@@ -193,7 +193,7 @@ try { Remove-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion
 $TrayPath = Join-Path $CleanInstallDir "sonargrid_tray.ps1"
 if (Test-Path $TrayPath) {
     try {
-        $TrayAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -NonInteractive -WindowStyle Hidden -File `"$TrayPath`""
+        $TrayAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -NonInteractive -WindowStyle Hidden -File `"$TrayPath`""
         $TrayTrigger = New-ScheduledTaskTrigger -AtLogOn
         $TrayPrincipal = New-ScheduledTaskPrincipal -GroupId "S-1-5-32-545" -RunLevel Limited
         $TraySettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
@@ -226,7 +226,14 @@ if ($cleanServer -and $cleanServer -notmatch "seu-servidor\.sonargrid\.app" -and
 }
 
 if ((Test-Path $TrayPath) -and (Get-Process -Name "explorer" -ErrorAction SilentlyContinue)) {
-    try { Start-ScheduledTask -TaskName $TrayTaskName -ErrorAction SilentlyContinue } catch {}
+    try {
+        Start-ScheduledTask -TaskName $TrayTaskName -ErrorAction Stop
+    } catch {
+        try {
+            & schtasks.exe /Run /TN $TrayTaskName 2>&1 | Out-Null
+            $global:LASTEXITCODE = 0
+        } catch {}
+    }
 }
 
 exit 0
