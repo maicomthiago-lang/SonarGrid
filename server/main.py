@@ -1685,17 +1685,28 @@ def api_get_settings(request: Request):
         else:
             server_url = str(request.base_url).rstrip("/")
     role = getattr(request.state, "role", "superadmin")
+    tenant_id = getattr(request.state, "tenant_id", "default") or "default"
     if role == "superadmin":
         agent_token = db.get_agent_token()
+        t_default = db.get_tenant("default")
+        tenant_name = (t_default or {}).get("name") or "Organização Principal"
+        is_tenant_token = False
+        effective_tid = "default"
     else:
-        t = db.get_tenant(getattr(request.state, "tenant_id", "default"))
+        t = db.get_tenant(tenant_id)
         agent_token = (t or {}).get("agent_token", "")
+        tenant_name = (t or {}).get("name") or tenant_id
+        is_tenant_token = True
+        effective_tid = tenant_id
     return {
         "agent_token": agent_token,
         "server_url": server_url,
         "local_ip": local_ip if role == "superadmin" else "",
         "default_subnet": discovery.detect_default_subnet() if role == "superadmin" else "",
         "offline_threshold_seconds": db.HOST_OFFLINE_THRESHOLD_SECONDS,
+        "tenant_id": effective_tid,
+        "tenant_name": tenant_name,
+        "is_tenant_token": is_tenant_token,
     }
 
 
@@ -1704,7 +1715,7 @@ def api_rotate_token(request: Request):
     _require_superadmin(request)
     new_token = db.rotate_agent_token()
     _AGENT_TOKEN_CACHE["value"] = None
-    return {"ok": True, "agent_token": new_token}
+    return {"ok": True, "agent_token": new_token, "tenant_id": "default"}
 
 
 # -----------------------------

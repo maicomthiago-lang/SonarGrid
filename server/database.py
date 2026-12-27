@@ -749,6 +749,11 @@ def get_agent_token() -> str:
 def rotate_agent_token() -> str:
     new_token = f"lw_{secrets.token_hex(16)}"
     set_setting("agent_token", new_token)
+    with get_conn() as conn:
+        conn.execute(
+            "UPDATE tenants SET agent_token = ? WHERE id = 'default'",
+            (new_token,),
+        )
     return new_token
 
 

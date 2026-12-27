@@ -127,22 +127,29 @@ export function AgentView({
     }
   };
 
-  const copy = async (text: string) => {
+  const copy = async (text: string, msg = "Comando copiado!") => {
     try {
       await navigator.clipboard.writeText(text);
-      onToast("Comando copiado!");
+      onToast(msg);
     } catch {
       onToast("Selecione e copie manualmente.");
     }
   };
 
   const rotateToken = async () => {
-    if (!window.confirm("Gerar um novo token do agente? Os agentes atuais precisarão ser reconfigurados.")) return;
-    const res = await api<{ agent_token: string }>("/api/settings/rotate-token", { method: "POST" });
-    if (settings) {
-      onSettingsChange({ ...settings, agent_token: res.agent_token });
+    const scopeLabel = settings?.is_tenant_token
+      ? `do tenant "${settings.tenant_name || settings.tenant_id}"`
+      : "principal do agente";
+    if (!window.confirm(`Gerar um novo token ${scopeLabel}? Os agentes atuais precisarão ser reconfigurados.`)) return;
+    try {
+      const res = await api<{ agent_token: string }>("/api/settings/rotate-token", { method: "POST" });
+      if (settings) {
+        onSettingsChange({ ...settings, agent_token: res.agent_token });
+      }
+      onToast("Novo token gerado!");
+    } catch (e) {
+      onToast(e instanceof Error ? e.message : "Erro ao rotacionar token.");
     }
-    onToast("Novo token gerado!");
   };
 
   return (
@@ -244,10 +251,26 @@ export function AgentView({
             <label className="mb-1 block text-xs text-slate-400">Token do Agente</label>
             <div className="flex gap-2">
               <input className="sg-input font-mono" value={token} readOnly />
-              <button type="button" className="sg-btn shrink-0" onClick={rotateToken} title="Gerar novo token">
-                <RefreshCw size={15} />
+              <button
+                type="button"
+                className="sg-btn shrink-0"
+                onClick={() => copy(token, "Token copiado!")}
+                title="Copiar token"
+                disabled={!token}
+              >
+                <Copy size={15} />
               </button>
+              {!settings?.is_tenant_token && (
+                <button type="button" className="sg-btn shrink-0" onClick={rotateToken} title="Gerar novo token">
+                  <RefreshCw size={15} />
+                </button>
+              )}
             </div>
+            <p className="mt-1 text-[11px] text-slate-400">
+              {settings?.is_tenant_token
+                ? `Token exclusivo da organização: ${settings.tenant_name || settings.tenant_id || "cliente"}`
+                : `Token principal: ${settings?.tenant_name || "Organização Principal"}`}
+            </p>
           </div>
         </div>
         <div className="border-t border-slate-800/80 px-4 py-3">

@@ -314,6 +314,9 @@ export interface SettingsData {
   local_ip: string;
   default_subnet: string;
   offline_threshold_seconds: number;
+  tenant_id?: string;
+  tenant_name?: string;
+  is_tenant_token?: boolean;
 }
 
 export interface RemoteInstallResultItem {
