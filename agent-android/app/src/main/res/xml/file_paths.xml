@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path name="ota_apks" path="ota/" />
+    <external-cache-path name="ext_ota_apks" path="ota/" />
+</paths>

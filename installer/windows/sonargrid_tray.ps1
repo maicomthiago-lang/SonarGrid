@@ -2,8 +2,9 @@
 .SYNOPSIS
   Icone de bandeja (System Tray) do SonarGrid Agent no Windows.
   - Carrega sonargrid.ico em memoria (nunca trava o arquivo em disco durante upgrades MSI).
-  - Verifica se sonargrid-agent.exe esta realmente ativo e mostra a versao real do executavel.
-  - Consulta /api/agent/latest diretamente a cada 60s e permite atualizar em 1 clique mesmo se o agente estiver parado.
+  - Exibe alerta na bandeja assim que uma nova versao e detectada.
+  - Ao clicar no alerta ou em "Atualizar agora", dispara a atualizacao 100% silenciosa via agente SYSTEM (sem UAC e sem reiniciar).
+  - Ao concluir a atualizacao, dispara notificacao na bandeja confirmando "SonarGrid atualizado com sucesso!".
 #>
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
@@ -22,6 +23,8 @@ $DataDir = Join-Path $env:ProgramData "SonarGridAgent"
 $ConfigPath = Join-Path $DataDir "config.json"
 $UpdateReadyPath = Join-Path $DataDir "update_ready.json"
 $ApplyFlagPath = Join-Path $DataDir "apply_update.flag"
+$UpdatingFromPath = Join-Path $DataDir "updating_from.json"
+$UpdateCompletedPath = Join-Path $DataDir "update_completed.json"
 $StatusPath = Join-Path $DataDir "agent_status.json"
 $LogPath = Join-Path $DataDir "agent.log"
 
@@ -58,6 +61,9 @@ $itemUpdate.Font = New-Object System.Drawing.Font($itemUpdate.Font, [System.Draw
 
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
+$itemCheckNow = New-Object System.Windows.Forms.ToolStripMenuItem("Verificar atualizacao agora")
+[void]$menu.Items.Add($itemCheckNow)
+
 $itemOpen = New-Object System.Windows.Forms.ToolStripMenuItem("Abrir painel SonarGrid")
 [void]$menu.Items.Add($itemOpen)
 
@@ -75,6 +81,9 @@ $script:lastNotifiedVersion = ""
 $script:pendingVersion = ""
 $script:remoteVersion = ""
 $script:remoteMsiUrl = ""
+$script:remoteSha256 = ""
+$script:isInstalling = $false
+$script:installStartedAt = [DateTime]::MinValue
 $script:lastRemoteCheck = [DateTime]::MinValue
 $script:serverUrl = "https://sonargrid-agent.vercel.app"
 
@@ -121,65 +130,119 @@ function Get-InstalledAgentVersion {
     if (Test-Path $StatusPath) {
         try {
             $st = Get-Content -Path $StatusPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            if ($st.version) { return [string]$st.version }
+            if ($st.version) { return ([string]$st.version).Trim() }
         } catch {}
     }
     return ""
 }
 
-function Trigger-ApplyUpdate {
-    if (-not $script:pendingVersion) { return }
-    $targetVer = $script:pendingVersion
-    $agentProc = Get-Process -Name "sonargrid-agent" -ErrorAction SilentlyContinue
-
-    # Caminho 1: MSI ja baixado pelo agente SYSTEM ativo -> aplica sem UAC via flag
-    if ($agentProc -and (Test-Path $UpdateReadyPath)) {
-        try {
+function Check-UpdateCompletedNotification {
+    param([string]$CurVer)
+    if (-not (Test-Path $UpdateCompletedPath)) { return }
+    try {
+        $comp = Get-Content -Path $UpdateCompletedPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($comp -and ($comp.notified -eq $false)) {
+            $doneVer = if ($comp.version) { ([string]$comp.version).Trim() } else { $CurVer }
+            $comp | Add-Member -NotePropertyName "notified" -NotePropertyValue $true -Force
             $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-            [System.IO.File]::WriteAllText($ApplyFlagPath, $targetVer, $utf8NoBom)
-            $itemUpdate.Enabled = $false
-            $itemUpdate.Text = "Instalando v$targetVer..."
+            [System.IO.File]::WriteAllText($UpdateCompletedPath, ($comp | ConvertTo-Json -Depth 3), $utf8NoBom)
+
+            $script:isInstalling = $false
+            $script:pendingVersion = ""
             $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
-            $notify.BalloonTipTitle = "SonarGrid Agent"
-            $notify.BalloonTipText = "Aplicando atualizacao v$targetVer automaticamente..."
+            $notify.BalloonTipTitle = "SonarGrid atualizado com sucesso!"
+            $notify.BalloonTipText = "O SonarGrid Agent foi atualizado silenciosamente para a versao v${doneVer}."
+            $notify.ShowBalloonTip(8000)
+        }
+    } catch {}
+}
+
+function Trigger-ApplyUpdate {
+    if (-not $script:pendingVersion -or $script:isInstalling) { return }
+    $targetVer = $script:pendingVersion
+    $curVer = Get-InstalledAgentVersion
+    $downloadUrl = if ($script:remoteMsiUrl) { $script:remoteMsiUrl } else { "$($script:serverUrl)/download/SonarGridAgent.msi" }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+    try {
+        $fromPayload = @{
+            from_version = $curVer
+            target_version = $targetVer
+            ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+        } | ConvertTo-Json -Compress
+        [System.IO.File]::WriteAllText($UpdatingFromPath, $fromPayload, $utf8NoBom)
+    } catch {}
+
+    # Solicita ao servico/tarefa SYSTEM que baixe (se necessario) e aplique com msiexec /qn /norestart (100% silencioso, sem UAC)
+    $agentProc = Get-Process -Name "sonargrid-agent" -ErrorAction SilentlyContinue
+    if (-not $agentProc) {
+        try { & schtasks.exe /Run /TN "SonarGridAgent" 2>&1 | Out-Null } catch {}
+        Start-Sleep -Seconds 2
+        $agentProc = Get-Process -Name "sonargrid-agent" -ErrorAction SilentlyContinue
+    }
+
+    if ($agentProc) {
+        try {
+            $flagObj = @{
+                version = $targetVer
+                msi_url = $downloadUrl
+                sha256 = $script:remoteSha256
+            } | ConvertTo-Json -Compress
+            [System.IO.File]::WriteAllText($ApplyFlagPath, $flagObj, $utf8NoBom)
+            $script:isInstalling = $true
+            $script:installStartedAt = [DateTime]::UtcNow
+            $itemUpdate.Enabled = $false
+            $itemUpdate.Text = "Atualizando silenciosamente para v${targetVer}..."
+            $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+            $notify.BalloonTipTitle = "Atualizando SonarGrid Agent"
+            $notify.BalloonTipText = "Instalando a versao v${targetVer} silenciosamente em segundo plano..."
             $notify.ShowBalloonTip(5000)
             return
         } catch {}
     }
 
-    # Caminho 2: Baixa o MSI diretamente e executa msiexec /passive (funciona mesmo com agente parado!)
-    $downloadUrl = if ($script:remoteMsiUrl) { $script:remoteMsiUrl } else { "$($script:serverUrl)/download/SonarGridAgent.msi" }
-    $tmpMsi = Join-Path $env:TEMP "SonarGridAgent-$targetVer.msi"
+    # Fallback caso o processo SYSTEM nao possa ser iniciado: baixa o MSI e instala silenciosamente com elevacao
+    $tmpMsi = Join-Path $env:TEMP "SonarGridAgent-v${targetVer}.msi"
     try {
+        $script:isInstalling = $true
+        $script:installStartedAt = [DateTime]::UtcNow
         $itemUpdate.Enabled = $false
-        $itemUpdate.Text = "Baixando v$targetVer..."
+        $itemUpdate.Text = "Baixando v${targetVer}..."
         $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
-        $notify.BalloonTipTitle = "SonarGrid Agent"
-        $notify.BalloonTipText = "Baixando instalador v$targetVer..."
+        $notify.BalloonTipTitle = "Atualizando SonarGrid Agent"
+        $notify.BalloonTipText = "Baixando e aplicando v${targetVer} silenciosamente..."
         $notify.ShowBalloonTip(4000)
         Invoke-WebRequest -Uri $downloadUrl -OutFile $tmpMsi -UseBasicParsing -TimeoutSec 120
-        Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$tmpMsi`" /passive /norestart"
+        Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$tmpMsi`" /qn /norestart REBOOT=ReallySuppress" -Verb RunAs
     } catch {
+        $script:isInstalling = $false
         $itemUpdate.Enabled = $true
-        $itemUpdate.Text = "Tentar atualizar para v$targetVer novamente"
+        $itemUpdate.Text = "Atualizar para v${targetVer} agora"
         $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Warning
         $notify.BalloonTipTitle = "SonarGrid Agent"
-        $notify.BalloonTipText = "Falha ao baixar v${targetVer}: $($_.Exception.Message)"
+        $notify.BalloonTipText = "Falha ao atualizar para v${targetVer}: $($_.Exception.Message)"
         $notify.ShowBalloonTip(6000)
     }
 }
 
 $itemUpdate.add_Click({ Trigger-ApplyUpdate })
+$itemCheckNow.add_Click({
+    $script:lastRemoteCheck = [DateTime]::MinValue
+    $script:lastNotifiedVersion = ""
+    Update-TrayState -ManualCheck $true
+})
 $itemStatus.add_Click({
     if (-not (Get-Process -Name "sonargrid-agent" -ErrorAction SilentlyContinue)) {
         try { & schtasks.exe /Run /TN "SonarGridAgent" 2>&1 | Out-Null } catch {}
     }
 })
 $notify.add_BalloonTipClicked({
-    if ($script:pendingVersion) { Trigger-ApplyUpdate }
+    if ($script:pendingVersion -and (-not $script:isInstalling)) {
+        Trigger-ApplyUpdate
+    }
 })
 $notify.add_DoubleClick({
-    if ($script:pendingVersion) {
+    if ($script:pendingVersion -and (-not $script:isInstalling)) {
         Trigger-ApplyUpdate
     } elseif ($script:serverUrl) {
         Start-Process $script:serverUrl | Out-Null
@@ -203,9 +266,14 @@ $itemExit.add_Click({
 })
 
 function Update-TrayState {
+    param([bool]$ManualCheck = $false)
+
     $curVer = Get-InstalledAgentVersion
     $verLabel = if ($curVer) { "v$curVer" } else { "" }
     $agentProc = Get-Process -Name "sonargrid-agent" -ErrorAction SilentlyContinue
+
+    # Dispara alerta "SonarGrid atualizado com sucesso!" caso um upgrade silencioso tenha acabado de concluir
+    Check-UpdateCompletedNotification -CurVer $curVer
 
     if (Test-Path $StatusPath) {
         try {
@@ -222,69 +290,93 @@ function Update-TrayState {
         $itemStatus.Enabled = $true
     }
 
-    # Consulta /api/agent/latest diretamente a cada 60 segundos
+    # Se uma atualizacao silenciosa esta rodando ha menos de 3 minutos, mantem status
+    if ($script:isInstalling) {
+        if (([DateTime]::UtcNow - $script:installStartedAt).TotalSeconds -lt 180) {
+            if ($curVer -and (-not (Is-VersionNewer $script:pendingVersion $curVer))) {
+                $script:isInstalling = $false
+            } else {
+                return
+            }
+        } else {
+            $script:isInstalling = $false
+        }
+    }
+
+    # Consulta /api/agent/latest diretamente a cada 45 segundos (ou imediatamente no clique manual)
     $now = [DateTime]::UtcNow
-    if (($now - $script:lastRemoteCheck).TotalSeconds -ge 60) {
+    if ($ManualCheck -or (($now - $script:lastRemoteCheck).TotalSeconds -ge 45)) {
         $script:lastRemoteCheck = $now
         try {
-            $rel = Invoke-RestMethod -Uri "$($script:serverUrl)/api/agent/latest" -TimeoutSec 6 -UseBasicParsing
+            $qs = if ($ManualCheck) { "?refresh=true" } else { "" }
+            $rel = Invoke-RestMethod -Uri "$($script:serverUrl)/api/agent/latest$qs" -TimeoutSec 8 -UseBasicParsing
             if ($rel.version) {
                 $script:remoteVersion = ([string]$rel.version).Trim().TrimStart('v', 'V')
                 $script:remoteMsiUrl = if ($rel.msi_versioned_url) { [string]$rel.msi_versioned_url } else { [string]$rel.msi_url }
+                $script:remoteSha256 = if ($rel.msi_sha256) { ([string]$rel.msi_sha256).Trim().ToLower() } else { "" }
             }
         } catch {}
     }
 
-    # 1) Verifica se o agente SYSTEM ja baixou update_ready.json
+    # 1) Verifica se o agente SYSTEM ja pre-baixou o MSI em update_ready.json
     if (Test-Path $UpdateReadyPath) {
         try {
             $upd = Get-Content -Path $UpdateReadyPath -Raw -Encoding UTF8 | ConvertFrom-Json
-            $ver = ([string]$upd.version).Trim()
+            $ver = ([string]$upd.version).Trim().TrimStart('v', 'V')
             if ((Is-VersionNewer $ver $curVer) -and (Test-Path ([string]$upd.msi_path))) {
                 $script:pendingVersion = $ver
-                $itemUpdate.Text = "Atualizar para v$ver agora"
+                if ($upd.msi_url) { $script:remoteMsiUrl = [string]$upd.msi_url }
+                if ($upd.sha256) { $script:remoteSha256 = [string]$upd.sha256 }
+                $itemUpdate.Text = "Atualizar para v${ver} agora"
                 $itemUpdate.Enabled = $true
-                $tip = "SonarGrid - Atualizacao v$ver pronta!"
+                $tip = "SonarGrid - Atualizacao v${ver} disponivel!"
                 $notify.Text = $tip.Substring(0, [Math]::Min(63, $tip.Length))
                 if ($script:lastNotifiedVersion -ne $ver) {
                     $script:lastNotifiedVersion = $ver
                     $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
-                    $notify.BalloonTipTitle = "Atualizacao SonarGrid v$ver pronta"
-                    $notify.BalloonTipText = "Clique aqui para aplicar a atualizacao v$ver agora."
-                    $notify.ShowBalloonTip(8000)
+                    $notify.BalloonTipTitle = "Atualizacao SonarGrid v${ver} disponivel"
+                    $notify.BalloonTipText = "Clique aqui ou no menu da bandeja para atualizar silenciosamente."
+                    $notify.ShowBalloonTip(10000)
                 }
                 return
             }
         } catch {}
     }
 
-    # 2) Verifica se o servidor tem versao mais nova mesmo sem update_ready.json
+    # 2) Verifica se o servidor reportou versao mais nova mesmo antes do pre-download concluir
     if (Is-VersionNewer $script:remoteVersion $curVer) {
         $ver = $script:remoteVersion
         $script:pendingVersion = $ver
-        $itemUpdate.Text = "Atualizar para v$ver agora"
+        $itemUpdate.Text = "Atualizar para v${ver} agora"
         $itemUpdate.Enabled = $true
-        $tip = "SonarGrid - Nova v$ver disponivel"
+        $tip = "SonarGrid - Atualizacao v${ver} disponivel!"
         $notify.Text = $tip.Substring(0, [Math]::Min(63, $tip.Length))
         if ($script:lastNotifiedVersion -ne $ver) {
             $script:lastNotifiedVersion = $ver
             $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
-            $notify.BalloonTipTitle = "Nova versao SonarGrid v$ver"
-            $notify.BalloonTipText = "Clique aqui para atualizar o agente para v$ver."
-            $notify.ShowBalloonTip(8000)
+            $notify.BalloonTipTitle = "Atualizacao SonarGrid v${ver} disponivel"
+            $notify.BalloonTipText = "Clique aqui ou no menu da bandeja para atualizar silenciosamente."
+            $notify.ShowBalloonTip(10000)
         }
         return
     }
 
     $script:pendingVersion = ""
-    $itemUpdate.Text = if ($curVer) { "Agente atualizado (v$curVer)" } else { "Agente atualizado" }
+    $itemUpdate.Text = if ($curVer) { "Agente atualizado (v${curVer})" } else { "Agente atualizado" }
     $itemUpdate.Enabled = $false
     $tipOk = if ($agentProc) { "SonarGrid Agent $verLabel - Online" } else { "SonarGrid Agent $verLabel - Parado" }
     $notify.Text = $tipOk.Substring(0, [Math]::Min(63, $tipOk.Length))
+
+    if ($ManualCheck) {
+        $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+        $notify.BalloonTipTitle = "SonarGrid Agent"
+        $notify.BalloonTipText = "Voce ja esta na versao mais recente (${verLabel})."
+        $notify.ShowBalloonTip(4000)
+    }
 }
 
 $timer = New-Object System.Windows.Forms.Timer
-$timer.Interval = 10000
+$timer.Interval = 6000
 $timer.add_Tick({ Update-TrayState })
 $timer.Start()
 

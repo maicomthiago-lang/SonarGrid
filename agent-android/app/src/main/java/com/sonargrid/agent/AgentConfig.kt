@@ -51,6 +51,10 @@ class AgentConfig(private val appContext: Context) {
         get() = prefs.getString("pending_update_url", "") ?: ""
         set(value) = prefs.edit().putString("pending_update_url", value.trim()).apply()
 
+    var pendingUpdateSha256: String
+        get() = prefs.getString("pending_update_sha256", "") ?: ""
+        set(value) = prefs.edit().putString("pending_update_sha256", value.trim().lowercase()).apply()
+
     @SuppressLint("HardwareIds")
     fun getOrCreateHostId(): String {
         val existing = prefs.getString("host_id", null)

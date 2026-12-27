@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-AGENT_VERSION = "3.4.13"
+AGENT_VERSION = "3.4.14"
 
 try:
     import psutil  # type: ignore
@@ -1788,7 +1788,7 @@ def main() -> None:
             remaining = sleep_until - time.time()
             if remaining <= 0:
                 break
-            time.sleep(min(3.0, remaining))
+            time.sleep(min(2.0, remaining))
         if updating_now:
             _safe_print("[OTA] Encerrando processo atual para permitir atualização limpa pelo Windows Installer.")
             break
@@ -1837,7 +1837,25 @@ def _download_and_verify_msi(url: str, dest: Path, expected_sha256: str = "") ->
     return True
 
 
+def _record_updating_from(state_dir: Path, latest_ver: str) -> None:
+    try:
+        (state_dir / "updating_from.json").write_text(
+            json.dumps(
+                {
+                    "from_version": AGENT_VERSION,
+                    "target_version": latest_ver,
+                    "ts": time.time(),
+                },
+                ensure_ascii=False,
+            ),
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+
+
 def _launch_msi_silent(msi_path: Path, state_dir: Path, latest_ver: str) -> None:
+    _record_updating_from(state_dir, latest_ver)
     log_path = state_dir / "update.log"
     sys_root = os.environ.get("SystemRoot") or r"C:\Windows"
     cmd_bin = os.path.join(sys_root, "System32", "cmd.exe")
@@ -1846,8 +1864,11 @@ def _launch_msi_silent(msi_path: Path, state_dir: Path, latest_ver: str) -> None
         cmd_bin = "cmd.exe"
     if not os.path.exists(msiexec_bin):
         msiexec_bin = "msiexec.exe"
-    # Aguarda 3 segundos para este processo encerrar totalmente antes do msiexec abrir os arquivos
-    cmdline = f'ping 127.0.0.1 -n 4 >nul & "{msiexec_bin}" /i "{msi_path}" /qn /norestart /L*V "{log_path}"'
+    # Aguarda 3 segundos para este processo encerrar totalmente antes do msiexec substituir os binários
+    cmdline = (
+        f'ping 127.0.0.1 -n 4 >nul & '
+        f'"{msiexec_bin}" /i "{msi_path}" /qn /norestart REBOOT=ReallySuppress /L*V "{log_path}"'
+    )
     creation_flags = (
         getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
         | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
@@ -1857,7 +1878,7 @@ def _launch_msi_silent(msi_path: Path, state_dir: Path, latest_ver: str) -> None
         creationflags=creation_flags,
         close_fds=True,
     )
-    _safe_print(f"[OTA] Windows Installer (msiexec.exe) agendado em 3s para instalar v{latest_ver}.")
+    _safe_print(f"[OTA] Windows Installer (msiexec.exe) agendado em 3s para instalar silenciosamente v{latest_ver}.")
 
 
 def _write_agent_status(state_dir: Path, host_id: str, server_url: str) -> None:
@@ -1893,8 +1914,19 @@ def _cleanup_applied_update_files(state_dir: Path) -> None:
         pass
 
 
+def _verify_file_sha256(file_path: Path, expected_sha: str) -> bool:
+    if not expected_sha:
+        return True
+    import hashlib
+    h = hashlib.sha256()
+    with open(file_path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest().lower() == expected_sha.strip().lower()
+
+
 def _check_apply_update_flag(state_dir: Path) -> bool:
-    """Se o usuário clicou em Atualizar na bandeja do Windows, aplica o MSI verificado sem UAC."""
+    """Se o usuário clicou em Atualizar na bandeja do Windows, aplica o MSI silenciosamente como SYSTEM sem UAC."""
     if platform.system().lower() != "windows":
         return False
     flag_path = state_dir / "apply_update.flag"
@@ -1902,35 +1934,61 @@ def _check_apply_update_flag(state_dir: Path) -> bool:
     if not flag_path.exists():
         return False
     try:
-        if not ready_path.exists():
-            flag_path.unlink(missing_ok=True)
-            return False
-        info = json.loads(ready_path.read_text(encoding="utf-8"))
-        latest_ver = str(info.get("version") or "").strip()
-        msi_path = Path(str(info.get("msi_path") or ""))
-        expected_sha = str(info.get("sha256") or "").strip().lower()
-        if not msi_path.exists():
+        raw_flag = flag_path.read_text(encoding="utf-8").strip()
+        flag_data: Dict[str, Any] = {}
+        if raw_flag.startswith("{"):
+            try:
+                flag_data = json.loads(raw_flag)
+            except Exception:
+                flag_data = {}
+        elif raw_flag:
+            flag_data = {"version": raw_flag}
+
+        info: Dict[str, Any] = {}
+        if ready_path.exists():
+            try:
+                info = json.loads(ready_path.read_text(encoding="utf-8"))
+            except Exception:
+                info = {}
+
+        latest_ver = str(flag_data.get("version") or info.get("version") or "").strip().lstrip("vV")
+        expected_sha = str(flag_data.get("sha256") or info.get("sha256") or "").strip().lower()
+        msi_url = str(flag_data.get("msi_url") or info.get("msi_url") or "").strip()
+        msi_path_str = str(info.get("msi_path") or "").strip()
+        msi_path = Path(msi_path_str) if msi_path_str else (state_dir / f"SonarGridAgent-{latest_ver or 'latest'}.msi")
+
+        if latest_ver and _parse_semver_tuple(latest_ver) <= _parse_semver_tuple(AGENT_VERSION):
             flag_path.unlink(missing_ok=True)
             ready_path.unlink(missing_ok=True)
             return False
-        if expected_sha:
-            import hashlib
-            h = hashlib.sha256()
-            with open(msi_path, "rb") as fh:
-                for chunk in iter(lambda: fh.read(65536), b""):
-                    h.update(chunk)
-            if h.hexdigest().lower() != expected_sha:
-                _safe_print(f"[OTA] SHA-256 inválido ao aplicar {latest_ver}; abortando.", is_error=True)
+
+        # Se o MSI ainda não foi pré-baixado, o próprio agente SYSTEM baixa agora antes de executar msiexec /qn
+        if not msi_path.exists():
+            if not msi_url:
+                flag_path.unlink(missing_ok=True)
+                return False
+            _safe_print(f"[OTA] Baixando MSI v{latest_ver} solicitado pela bandeja: {msi_url}...")
+            if not _download_and_verify_msi(msi_url, msi_path, expected_sha):
+                flag_path.unlink(missing_ok=True)
+                return False
+        elif expected_sha and not _verify_file_sha256(msi_path, expected_sha):
+            _safe_print(f"[OTA] SHA-256 inválido em {msi_path}; rebaixando de {msi_url}...", is_error=True)
+            if not msi_url or not _download_and_verify_msi(msi_url, msi_path, expected_sha):
                 flag_path.unlink(missing_ok=True)
                 ready_path.unlink(missing_ok=True)
                 return False
+
         flag_path.unlink(missing_ok=True)
         ready_path.unlink(missing_ok=True)
-        _safe_print(f"[OTA] Usuário confirmou na bandeja. Instalando v{latest_ver}...")
+        _safe_print(f"[OTA] Usuário confirmou na bandeja. Instalando silenciosamente v{latest_ver}...")
         _launch_msi_silent(msi_path, state_dir, latest_ver)
         return True
     except Exception as exc:
         _safe_print(f"[OTA] Erro ao processar confirmação da bandeja: {exc}", is_error=True)
+        try:
+            flag_path.unlink(missing_ok=True)
+        except Exception:
+            pass
         return False
 
 
@@ -1941,37 +1999,66 @@ def _maybe_apply_windows_update(update_info: Any, state_dir: Path) -> bool:
         return False
     if not update_info.get("available"):
         return False
-    if not (update_info.get("auto_update") or update_info.get("force")):
-        return False
 
-    latest_ver = str(update_info.get("latest_version") or "").strip()
+    latest_ver = str(update_info.get("latest_version") or "").strip().lstrip("vV")
     msi_url = str(update_info.get("msi_url") or "").strip()
-    expected_sha = str(update_info.get("msi_sha256") or "").strip()
+    expected_sha = str(update_info.get("msi_sha256") or "").strip().lower()
+    force_now = bool(update_info.get("force"))
     if not latest_ver or not msi_url:
         return False
     if _parse_semver_tuple(latest_ver) <= _parse_semver_tuple(AGENT_VERSION):
         return False
 
-    now = time.time()
-    last_try = _UPDATE_ATTEMPTS.get(latest_ver, 0.0)
-    if (now - last_try) < _UPDATE_COOLDOWN_SECONDS:
-        return False
-    _UPDATE_ATTEMPTS[latest_ver] = now
-
     msi_path = state_dir / f"SonarGridAgent-{latest_ver}.msi"
     ready_path = state_dir / "update_ready.json"
-    try:
-        _safe_print(f"[OTA] Nova versão detectada ({AGENT_VERSION} -> {latest_ver}). Baixando {msi_url}...")
-        ok = _download_and_verify_msi(msi_url, msi_path, expected_sha)
-        if not ok:
+
+    # Se o MSI desta versão já está pronto e verificado em disco, apenas aplica se forçado pelo painel
+    already_staged = False
+    if ready_path.exists() and msi_path.exists():
+        try:
+            cur_ready = json.loads(ready_path.read_text(encoding="utf-8"))
+            if str(cur_ready.get("version") or "").strip() == latest_ver:
+                already_staged = True
+        except Exception:
+            already_staged = False
+
+    if not already_staged:
+        now = time.time()
+        last_try = _UPDATE_ATTEMPTS.get(latest_ver, 0.0)
+        if (now - last_try) < _UPDATE_COOLDOWN_SECONDS:
             return False
+        _UPDATE_ATTEMPTS[latest_ver] = now
+        try:
+            _safe_print(f"[OTA] Nova versão detectada ({AGENT_VERSION} -> {latest_ver}). Pré-baixando {msi_url}...")
+            ok = _download_and_verify_msi(msi_url, msi_path, expected_sha)
+            if not ok:
+                return False
+            ready_path.write_text(
+                json.dumps(
+                    {
+                        "version": latest_ver,
+                        "msi_path": str(msi_path),
+                        "sha256": expected_sha,
+                        "msi_url": msi_url,
+                        "ts": time.time(),
+                    },
+                    ensure_ascii=False,
+                ),
+                encoding="utf-8",
+            )
+            _safe_print(f"[OTA] MSI v{latest_ver} pronto para atualização na bandeja do Windows.")
+        except Exception as exc:
+            _safe_print(f"[OTA] Falha ao baixar atualização {latest_ver}: {exc}", is_error=True)
+            return False
+
+    # Se o administrador clicou em 'Atualizar todos (1 clique)' no painel (force=True), aplica silenciosamente já
+    if force_now:
         ready_path.unlink(missing_ok=True)
-        _safe_print(f"[OTA] MSI v{latest_ver} verificado com sucesso. Aplicando atualização automática...")
+        _safe_print(f"[OTA] Atualização remota forçada pelo console. Instalando silenciosamente v{latest_ver}...")
         _launch_msi_silent(msi_path, state_dir, latest_ver)
         return True
-    except Exception as exc:
-        _safe_print(f"[OTA] Falha ao baixar/aplicar atualização {latest_ver}: {exc}", is_error=True)
-        return False
+
+    return False
 
 
 def _run_heartbeat_cycle(
@@ -1984,6 +2071,8 @@ def _run_heartbeat_cycle(
     force_inventory: bool,
 ) -> Dict[str, Any]:
     _cleanup_applied_update_files(state_dir)
+    if _check_apply_update_flag(state_dir):
+        return {"_updating_now": True}
     payload = collector.collect(host_id=host_id, group_name=group_name, force_inventory=force_inventory)
     resp = http_json("POST", f"{server_url}/api/agent/heartbeat", token, body=payload, timeout=30)
     _write_agent_status(state_dir, host_id, server_url)

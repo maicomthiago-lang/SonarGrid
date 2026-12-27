@@ -63,15 +63,16 @@ jobs:
           SONARGRID_AGENT_TOKEN: ${{ secrets.SONARGRID_AGENT_TOKEN }}
           SONARGRID_GROUP_NAME: ${{ secrets.SONARGRID_GROUP_NAME || 'Mobile' }}
         run: |
-          gradle assembleDebug --no-daemon --stacktrace
-          cp app/build/outputs/apk/debug/app-debug.apk SonarGridAgent.apk
+          gradle assembleRelease --no-daemon --stacktrace
+          cp app/build/outputs/apk/release/app-release.apk SonarGridAgent.apk
           python3 -c '
-          import struct, hashlib
+          import struct, hashlib, sys
           data = open("SonarGridAgent.apk", "rb").read()
           eocd = data.rfind(b"PK\x05\x06")
           cd_off = struct.unpack_from("<I", data, eocd + 16)[0]
           bs = struct.unpack_from("<Q", data, cd_off - 24)[0]
           pos, end = cd_off - bs, cd_off - 24
+          cert_sha = ""
           while pos < end:
               plen = struct.unpack_from("<Q", data, pos)[0]
               pid = struct.unpack_from("<I", data, pos + 8)[0]
@@ -83,9 +84,14 @@ jobs:
                   off = 4 + dig_len
                   cert_len = struct.unpack_from("<I", sd, off + 4)[0]
                   cert = sd[off + 8:off + 8 + cert_len]
-                  print("APK_V2_CERT_SHA256=" + hashlib.sha256(cert).hexdigest())
+                  cert_sha = hashlib.sha256(cert).hexdigest()
+                  print("APK_V2_CERT_SHA256=" + cert_sha)
                   break
               pos += 8 + plen
+          expected = "ecae22c2f75c134af5bf0342fdedd31d828c54e5925b83567aa3755a2ec58b2e"
+          if cert_sha != expected:
+              print(f"FATAL: APK cert mismatch! got={cert_sha} expected={expected}", file=sys.stderr)
+              sys.exit(1)
           '
 
       - name: Upload APK artifact

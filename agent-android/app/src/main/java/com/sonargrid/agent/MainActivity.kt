@@ -3,7 +3,6 @@ package com.sonargrid.agent
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.view.View
@@ -34,6 +33,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnSchedule: Button
     private lateinit var btnNetScan: Button
 
+    @Volatile
+    private var isDownloadingUpdate = false
+    private var awaitingInstallPermission = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
@@ -59,10 +62,7 @@ class MainActivity : AppCompatActivity() {
         refreshUpdateButton()
 
         btnUpdateNow.setOnClickListener {
-            val url = config.pendingUpdateUrl
-            if (url.isNotBlank()) {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
-            }
+            startInAppUpdate()
         }
 
         btnSend.setOnClickListener {
@@ -90,13 +90,24 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // Aplica configuracao automatica caso aberto via QR Code / link sonargrid://setup?...
         val deepLinkApplied = applySetupIntent(intent)
+        val autoUpdateClicked = intent?.getBooleanExtra(HeartbeatWorker.EXTRA_AUTO_START_UPDATE, false) == true
 
-        // Envia heartbeat automaticamente ao abrir o app (reporta nova versao logo apos instalar)
-        if (!deepLinkApplied && config.serverUrl.isNotBlank() && config.agentToken.isNotBlank()) {
+        if (autoUpdateClicked) {
+            intent?.removeExtra(HeartbeatWorker.EXTRA_AUTO_START_UPDATE)
+            startInAppUpdate()
+        } else if (!deepLinkApplied && config.serverUrl.isNotBlank() && config.agentToken.isNotBlank()) {
             schedulePeriodicSync()
             triggerSyncUi()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshUpdateButton()
+        if (awaitingInstallPermission && ApkUpdater.canInstallPackages(this)) {
+            awaitingInstallPermission = false
+            startInAppUpdate()
         }
     }
 
@@ -104,6 +115,53 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         applySetupIntent(intent)
+        if (intent.getBooleanExtra(HeartbeatWorker.EXTRA_AUTO_START_UPDATE, false)) {
+            intent.removeExtra(HeartbeatWorker.EXTRA_AUTO_START_UPDATE)
+            startInAppUpdate()
+        }
+    }
+
+    private fun startInAppUpdate() {
+        if (isDownloadingUpdate) return
+        val ver = config.pendingUpdateVersion
+        val url = config.pendingUpdateUrl
+        val sha = config.pendingUpdateSha256
+        if (url.isBlank() || !HeartbeatWorker.isNewerVersion(ver, InventoryCollector.AGENT_VERSION)) {
+            refreshUpdateButton()
+            return
+        }
+
+        if (!ApkUpdater.canInstallPackages(this)) {
+            awaitingInstallPermission = true
+            txtStatus.text = "Ative 'Permitir desta fonte' na tela que abriu e volte para instalar a atualização v$ver sem desinstalar."
+            ApkUpdater.openUnknownSourcesSettings(this)
+            return
+        }
+
+        isDownloadingUpdate = true
+        btnUpdateNow.isEnabled = false
+        btnUpdateNow.text = "Baixando v$ver..."
+        txtStatus.text = "Iniciando download da atualização v$ver..."
+
+        thread {
+            val result = ApkUpdater.downloadAndLaunchInstall(
+                context = this,
+                apkUrl = url,
+                version = ver,
+                expectedSha256 = sha,
+                onProgress = { progressMsg ->
+                    runOnUiThread {
+                        txtStatus.text = progressMsg
+                    }
+                }
+            )
+            runOnUiThread {
+                isDownloadingUpdate = false
+                btnUpdateNow.isEnabled = true
+                txtStatus.text = result.second
+                refreshUpdateButton()
+            }
+        }
     }
 
     private fun applySetupIntent(intent: Intent?): Boolean {
@@ -149,27 +207,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshUpdateButton() {
+        if (isDownloadingUpdate) return
         val pendingVer = config.pendingUpdateVersion
         val pendingUrl = config.pendingUpdateUrl
         if (HeartbeatWorker.isNewerVersion(pendingVer, InventoryCollector.AGENT_VERSION) && pendingUrl.isNotBlank()) {
-            btnUpdateNow.text = "Baixar e Instalar Atualização (v$pendingVer)"
+            btnUpdateNow.text = "Atualizar Agora sem Desinstalar (v$pendingVer)"
             btnUpdateNow.visibility = View.VISIBLE
         } else {
             btnUpdateNow.visibility = View.GONE
-        }
-    }
-
-    private fun requestNotificationPermissionIfNeeded() {
-        if (Build.VERSION.SDK_INT >= 33) {
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
-                != PackageManager.PERMISSION_GRANTED
-            ) {
-                ActivityCompat.requestPermissions(
-                    this,
-                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
-                    1001
-                )
-            }
         }
     }
 
@@ -193,5 +238,21 @@ class MainActivity : AppCompatActivity() {
             ExistingPeriodicWorkPolicy.UPDATE,
             req
         )
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                ActivityCompat.requestPermissions(
+                    this,
+                    arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                    1001
+                )
+            }
+        }
     }
 }

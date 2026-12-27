@@ -13,6 +13,9 @@ $TaskName = "SonarGridAgent"
 $TrayTaskName = "SonarGridAgentTray"
 $DataDir = Join-Path $env:ProgramData "SonarGridAgent"
 $ConfigPath = Join-Path $DataDir "config.json"
+$StatusPath = Join-Path $DataDir "agent_status.json"
+$UpdatingFromPath = Join-Path $DataDir "updating_from.json"
+$UpdateCompletedPath = Join-Path $DataDir "update_completed.json"
 $LogPath = Join-Path $DataDir "install.log"
 
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
@@ -24,24 +27,27 @@ function Write-InstallLog {
 }
 
 function Stop-AllSonarGridProcesses {
+    try { & schtasks.exe /End /TN $TaskName 2>&1 | Out-Null } catch {}
+    try { & schtasks.exe /End /TN $TrayTaskName 2>&1 | Out-Null } catch {}
     try { Stop-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue } catch {}
     try { Stop-ScheduledTask -TaskName $TrayTaskName -ErrorAction SilentlyContinue } catch {}
     try { Get-Process -Name "sonargrid-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
 
-    # Encerra qualquer agente legado em Python (ex: v2.2.1 rodando C:\ProgramData\SonarGridAgent\agent.py) e bandejas antigas
+    # Encerra qualquer agente legado em Python e processos da bandeja (powershell/wscript)
     try {
         $procs = Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-            ($_.Name -match "^(python|pythonw|py|powershell|pwsh)(\.exe)?$") -and
-            ($_.CommandLine -match "SonarGridAgent|sonargrid_tray\.ps1|sonargrid-agent|SonarGrid Agent\\") -and
+            ($_.Name -match "^(python|pythonw|py|powershell|pwsh|wscript|cscript)(\.exe)?$") -and
+            ($_.CommandLine -match "SonarGridAgent|sonargrid_tray|sonargrid-agent|SonarGrid Agent\\") -and
             ($_.ProcessId -ne $PID)
         }
         foreach ($p in $procs) {
             if ($p.CommandLine -notmatch "configure_agent\.ps1") {
-                Write-InstallLog "Encerrando processo legado PID=$($p.ProcessId) ($($p.Name))."
+                Write-InstallLog "Encerrando processo PID=$($p.ProcessId) ($($p.Name))."
                 Stop-Process -Id $p.ProcessId -Force -ErrorAction SilentlyContinue
             }
         }
     } catch {}
+    $global:LASTEXITCODE = 0
 }
 
 if ($Action -eq "uninstall") {
@@ -49,7 +55,10 @@ if ($Action -eq "uninstall") {
     Stop-AllSonarGridProcesses
     try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue } catch {}
     try { Unregister-ScheduledTask -TaskName $TrayTaskName -Confirm:$false -ErrorAction SilentlyContinue } catch {}
+    try { & schtasks.exe /Delete /F /TN $TaskName 2>&1 | Out-Null } catch {}
+    try { & schtasks.exe /Delete /F /TN $TrayTaskName 2>&1 | Out-Null } catch {}
     try { Remove-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -Name "SonarGridAgentTray" -ErrorAction SilentlyContinue } catch {}
+    $global:LASTEXITCODE = 0
     Write-InstallLog "Desinstalacao concluida."
     exit 0
 }
@@ -59,6 +68,36 @@ try {
 } catch {}
 
 $CleanInstallDir = $InstallDir.Trim().TrimEnd('\', '.')
+$ExePath = Join-Path $CleanInstallDir "sonargrid-agent.exe"
+$TrayPs1Path = Join-Path $CleanInstallDir "sonargrid_tray.ps1"
+$TrayVbsPath = Join-Path $CleanInstallDir "sonargrid_tray.vbs"
+
+# Captura versao anterior (se era um upgrade) para disparar o alerta "SonarGrid atualizado com sucesso!" na bandeja
+$prevVersion = ""
+if (Test-Path $UpdatingFromPath) {
+    try {
+        $uf = Get-Content -Path $UpdatingFromPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($uf.from_version) { $prevVersion = ([string]$uf.from_version).Trim() }
+    } catch {}
+}
+if ((-not $prevVersion) -and (Test-Path $StatusPath)) {
+    try {
+        $stPrev = Get-Content -Path $StatusPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($stPrev.version) { $prevVersion = ([string]$stPrev.version).Trim() }
+    } catch {}
+}
+
+$newVersion = ""
+if (Test-Path $ExePath) {
+    try {
+        $fvi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($ExePath)
+        if ($fvi.ProductVersion -and $fvi.ProductVersion -match '^\d+\.\d+\.\d+') {
+            $vp = $fvi.ProductVersion.Split('.')
+            $newVersion = "$($vp[0]).$($vp[1]).$($vp[2])"
+        }
+    } catch {}
+}
+
 $scanBool = $false
 if ($ScanLocal -match "^(1|true|yes|sim)$") { $scanBool = $true }
 
@@ -69,7 +108,7 @@ if ($cleanServer -match "^https?://sonargrid-agent-[a-z0-9-]+-[a-z0-9-]+\.vercel
 $cleanToken = $Token.Trim()
 $cleanGroup = if ($Group) { $Group.Trim() } else { "Geral" }
 
-# Preserva valores existentes de config.json durante upgrades silenciosos (OTA)
+# Preserva valores existentes de config.json durante upgrades silenciosos (OTA ou instalacao por cima)
 if (Test-Path $ConfigPath) {
     try {
         $prev = Get-Content -Path $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -82,10 +121,13 @@ if (Test-Path $ConfigPath) {
         if (($cleanGroup -eq "Geral") -and $prev.group_name -and ([string]$prev.group_name -ne "Geral")) {
             $cleanGroup = ([string]$prev.group_name).Trim()
         }
+        if ($null -ne $prev.scan_local -and (-not $PSBoundParameters.ContainsKey("ScanLocal") -or $UpdatingFromPath -and (Test-Path $UpdatingFromPath))) {
+            $scanBool = [bool]$prev.scan_local
+        }
     } catch {}
 }
 
-# Encerra processos antigos e remove agent.py legado (v2.x) para nunca mais sobrescrever a versao nova
+# Encerra processos antigos e remove agent.py legado
 Stop-AllSonarGridProcesses
 $LegacyPy = Join-Path $DataDir "agent.py"
 if (Test-Path $LegacyPy) {
@@ -95,8 +137,24 @@ if (Test-Path $LegacyPy) {
     } catch {}
 }
 
+$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+# Se foi uma atualizacao de versao (ou disparada via OTA), grava update_completed.json para a bandeja avisar o usuario
+if ($newVersion -and ((Test-Path $UpdatingFromPath) -or ($prevVersion -and ($prevVersion -ne $newVersion)))) {
+    try {
+        $compPayload = [ordered]@{
+            from_version = $prevVersion
+            version = $newVersion
+            ts = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            notified = $false
+        } | ConvertTo-Json -Depth 3
+        [System.IO.File]::WriteAllText($UpdateCompletedPath, $compPayload, $utf8NoBom)
+        Write-InstallLog "Upgrade concluido ($prevVersion -> $newVersion); notificacao agendada para a bandeja."
+    } catch {}
+}
+
 # Limpa estado antigo de update pendente
-foreach ($staleFile in @("update_ready.json", "apply_update.flag")) {
+foreach ($staleFile in @("update_ready.json", "apply_update.flag", "updating_from.json")) {
     $sp = Join-Path $DataDir $staleFile
     if (Test-Path $sp) {
         try { Remove-Item -Force $sp -ErrorAction SilentlyContinue } catch {}
@@ -115,11 +173,10 @@ $cfg = [ordered]@{
 }
 
 $jsonText = $cfg | ConvertTo-Json -Depth 3
-$utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 [System.IO.File]::WriteAllText($ConfigPath, $jsonText, $utf8NoBom)
 Write-InstallLog "config.json gravado em $ConfigPath (server=$cleanServer, group=$cleanGroup, scan_local=$scanBool)."
 
-# Permite que o icone da bandeja (usuario comum) leia status e grave apply_update.flag
+# Permite que o icone da bandeja (usuario comum) leia status e grave apply_update.flag / update_completed.json
 try {
     & icacls.exe $DataDir /grant "*S-1-5-32-545:(OI)(CI)M" /T /Q | Out-Null
     $global:LASTEXITCODE = 0
@@ -136,22 +193,20 @@ if ($cleanServer -and $cleanServer -notmatch "seu-servidor\.sonargrid\.app") {
 
 try { Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false -ErrorAction SilentlyContinue } catch {}
 
-# Registra Tarefa Agendada como SYSTEM com inicio no boot + watchdog a cada 5 minutos (revive automaticamente se parar)
-$ExePath = Join-Path $CleanInstallDir "sonargrid-agent.exe"
+# Registra Tarefa Agendada como SYSTEM com inicio no boot + watchdog a cada 5 minutos
 $TaskRegistered = $false
-$TaskAction = New-ScheduledTaskAction -Execute $ExePath -Argument "--config `"$ConfigPath`""
-$TrigBoot = New-ScheduledTaskTrigger -AtStartup
-$TaskSettings = New-ScheduledTaskSettingsSet `
-    -AllowStartIfOnBatteries `
-    -DontStopIfGoingOnBatteries `
-    -StartWhenAvailable `
-    -MultipleInstances IgnoreNew `
-    -ExecutionTimeLimit ([TimeSpan]::Zero) `
-    -RestartCount 5 `
-    -RestartInterval (New-TimeSpan -Minutes 1)
-
-# Tentativa 1: Boot + Watchdog a cada 5 min sem RepetitionDuration (evita "Parâmetro incorreto" no Windows)
 try {
+    $TaskAction = New-ScheduledTaskAction -Execute $ExePath -Argument "--config `"$ConfigPath`""
+    $TrigBoot = New-ScheduledTaskTrigger -AtStartup
+    $TaskSettings = New-ScheduledTaskSettingsSet `
+        -AllowStartIfOnBatteries `
+        -DontStopIfGoingOnBatteries `
+        -StartWhenAvailable `
+        -MultipleInstances IgnoreNew `
+        -ExecutionTimeLimit ([TimeSpan]::Zero) `
+        -RestartCount 5 `
+        -RestartInterval (New-TimeSpan -Minutes 1)
+
     $TrigWatchdog = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(2) -RepetitionInterval (New-TimeSpan -Minutes 5)
     Register-ScheduledTask -TaskName $TaskName -Action $TaskAction -Trigger @($TrigBoot, $TrigWatchdog) -Settings $TaskSettings -User "SYSTEM" -RunLevel Highest -Force | Out-Null
     $TaskRegistered = $true
@@ -160,9 +215,11 @@ try {
     Write-InstallLog "AVISO: Tentativa 1 (boot + watchdog) falhou ($($_.Exception.Message)). Tentando apenas boot..."
 }
 
-# Tentativa 2: Apenas AtStartup
 if (-not $TaskRegistered) {
     try {
+        $TaskAction = New-ScheduledTaskAction -Execute $ExePath -Argument "--config `"$ConfigPath`""
+        $TrigBoot = New-ScheduledTaskTrigger -AtStartup
+        $TaskSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
         Register-ScheduledTask -TaskName $TaskName -Action $TaskAction -Trigger $TrigBoot -Settings $TaskSettings -User "SYSTEM" -RunLevel Highest -Force | Out-Null
         $TaskRegistered = $true
         Write-InstallLog "Tarefa agendada $TaskName (boot) registrada para $ExePath."
@@ -171,7 +228,6 @@ if (-not $TaskRegistered) {
     }
 }
 
-# Tentativa 3: schtasks.exe com aspas escapadas corretamente para caminhos com espacos ("C:\Program Files\SonarGrid Agent")
 if (-not $TaskRegistered) {
     try {
         $trEscaped = "\`"$ExePath\`" --config \`"$ConfigPath\`""
@@ -188,27 +244,31 @@ if (-not $TaskRegistered) {
     }
 }
 
-# Registra e inicia icone de bandeja (System Tray) via Agendador de Tarefas oficial
-try { Remove-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -Name "SonarGridAgentTray" -ErrorAction SilentlyContinue } catch {}
-$TrayPath = Join-Path $CleanInstallDir "sonargrid_tray.ps1"
-if (Test-Path $TrayPath) {
+# Registra inicializacao automatica da bandeja (Run key com wscript.exe sem janela + Tarefa AtLogOn)
+$WscriptExe = Join-Path $env:SystemRoot "System32\wscript.exe"
+if (-not (Test-Path $WscriptExe)) { $WscriptExe = "wscript.exe" }
+
+if (Test-Path $TrayVbsPath) {
     try {
-        $TrayAction = New-ScheduledTaskAction -Execute "powershell.exe" -Argument "-NoProfile -ExecutionPolicy Bypass -NonInteractive -WindowStyle Hidden -File `"$TrayPath`""
+        Set-ItemProperty -Path "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run" -Name "SonarGridAgentTray" -Value "`"$WscriptExe`" `"$TrayVbsPath`"" -Force
+    } catch {}
+    try {
+        $TrayAction = New-ScheduledTaskAction -Execute $WscriptExe -Argument "`"$TrayVbsPath`""
         $TrayTrigger = New-ScheduledTaskTrigger -AtLogOn
         $TrayPrincipal = New-ScheduledTaskPrincipal -GroupId "S-1-5-32-545" -RunLevel Limited
         $TraySettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit ([TimeSpan]::Zero)
         Register-ScheduledTask -TaskName $TrayTaskName -Action $TrayAction -Trigger $TrayTrigger -Principal $TrayPrincipal -Settings $TraySettings -Force | Out-Null
-        Write-InstallLog "Icone da bandeja registrado via Agendador de Tarefas ($TrayTaskName)."
+        Write-InstallLog "Icone da bandeja registrado para logon automatico ($TrayTaskName + Run)."
     } catch {
-        Write-InstallLog "AVISO: Nao foi possivel registrar tarefa $TrayTaskName ($($_.Exception.Message))."
+        Write-InstallLog "AVISO: Registro CIM da bandeja ignorado ($($_.Exception.Message)); chave Run ativa."
     }
 }
 
-# Inicia o agente imediatamente e depois a bandeja
+# Inicia o agente SYSTEM imediatamente
 if ($cleanServer -and $cleanServer -notmatch "seu-servidor\.sonargrid\.app" -and $cleanToken) {
     if ($TaskRegistered) {
         try {
-            Start-ScheduledTask -TaskName $TaskName
+            Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
         } catch {
             try {
                 & schtasks.exe /Run /TN $TaskName 2>&1 | Out-Null
@@ -225,15 +285,56 @@ if ($cleanServer -and $cleanServer -notmatch "seu-servidor\.sonargrid\.app" -and
     }
 }
 
-if ((Test-Path $TrayPath) -and (Get-Process -Name "explorer" -ErrorAction SilentlyContinue)) {
-    try {
-        Start-ScheduledTask -TaskName $TrayTaskName -ErrorAction Stop
-    } catch {
-        try {
-            & schtasks.exe /Run /TN $TrayTaskName 2>&1 | Out-Null
-            $global:LASTEXITCODE = 0
-        } catch {}
+# Inicia o icone da bandeja IMEDIATAMENTE na sessao interativa do usuario logado (sem precisar reiniciar ou fazer logoff!)
+if (Test-Path $TrayVbsPath) {
+    $explorers = Get-CimInstance Win32_Process -Filter "Name='explorer.exe'" -ErrorAction SilentlyContinue
+    if ($explorers) {
+        $interactiveUser = ""
+        foreach ($exp in $explorers) {
+            try {
+                $owner = Invoke-CimMethod -InputObject $exp -MethodName GetOwner -ErrorAction Stop
+                if ($owner -and $owner.User) {
+                    $interactiveUser = if ($owner.Domain) { "$($owner.Domain)\$($owner.User)" } else { $owner.User }
+                    break
+                }
+            } catch {}
+        }
+        if (-not $interactiveUser) {
+            try {
+                $cs = Get-CimInstance Win32_ComputerSystem -ErrorAction SilentlyContinue
+                if ($cs -and $cs.UserName) { $interactiveUser = [string]$cs.UserName }
+            } catch {}
+        }
+
+        $launchedTray = $false
+        if ($interactiveUser) {
+            $tempTask = "SonarGridAgentTrayLaunch"
+            try {
+                $trVbsEscaped = "\`"$WscriptExe\`" \`"$TrayVbsPath\`""
+                $createArgs = "/Create /F /TN `"$tempTask`" /SC ONCE /ST 00:00 /RU `"$interactiveUser`" /IT /RL LIMITED /TR `"$trVbsEscaped`""
+                $pc = Start-Process -FilePath "schtasks.exe" -ArgumentList $createArgs -Wait -NoNewWindow -PassThru
+                if ($pc.ExitCode -eq 0) {
+                    Start-Process -FilePath "schtasks.exe" -ArgumentList "/Run /TN `"$tempTask`"" -Wait -NoNewWindow | Out-Null
+                    Start-Sleep -Seconds 1
+                    Start-Process -FilePath "schtasks.exe" -ArgumentList "/Delete /F /TN `"$tempTask`"" -Wait -NoNewWindow | Out-Null
+                    $launchedTray = $true
+                    Write-InstallLog "OK: Icone da bandeja iniciado na sessao interativa de $interactiveUser."
+                }
+            } catch {
+                Write-InstallLog "AVISO: Falha ao lançar bandeja via /IT ($($_.Exception.Message))."
+            }
+        }
+        if (-not $launchedTray) {
+            # Caso configure_agent.ps1 esteja rodando diretamente no contexto do proprio usuario
+            try {
+                if ([Environment]::UserInteractive -and ($env:USERNAME -notmatch '\$$') -and ($env:USERNAME -ne "SYSTEM")) {
+                    Start-Process -FilePath $WscriptExe -ArgumentList "`"$TrayVbsPath`""
+                    Write-InstallLog "OK: Icone da bandeja iniciado diretamente."
+                }
+            } catch {}
+        }
     }
 }
 
+$global:LASTEXITCODE = 0
 exit 0

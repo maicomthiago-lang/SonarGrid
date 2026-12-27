@@ -15,8 +15,8 @@ android {
         applicationId = "com.sonargrid.agent"
         minSdk = 24
         targetSdk = 34
-        versionCode = 20
-        versionName = "3.4.13"
+        versionCode = 21
+        versionName = "3.4.14"
 
         val defaultServerUrl = (System.getenv("SONARGRID_SERVER_URL") ?: "")
             .trim()
@@ -47,6 +47,9 @@ android {
                 storePassword = System.getenv("SONARGRID_KEYSTORE_PASS")?.ifBlank { null } ?: "android"
                 keyAlias = System.getenv("SONARGRID_KEY_ALIAS")?.ifBlank { null } ?: "androiddebugkey"
                 keyPassword = System.getenv("SONARGRID_KEY_PASS")?.ifBlank { null } ?: "android"
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
@@ -56,7 +59,9 @@ android {
             signingConfig = signingConfigs.getByName("debug")
         }
         release {
+            signingConfig = signingConfigs.getByName("debug")
             isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

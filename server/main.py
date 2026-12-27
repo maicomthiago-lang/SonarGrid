@@ -43,7 +43,7 @@ APK_GITHUB_RELEASE_URL = os.environ.get(
 # v1: Foco em inventário e descoberta de rede (execução remota desabilitada por padrão no SaaS)
 ENABLE_REMOTE_TASKS = os.environ.get("SONARGRID_ENABLE_REMOTE_TASKS", "false").strip().lower() in ("1", "true", "yes")
 
-APP_VERSION = "3.4.13"
+APP_VERSION = "3.4.14"
 
 app = FastAPI(title="SonarGrid API", version=APP_VERSION)
 
@@ -655,9 +655,11 @@ def _build_update_info(host_id: str, current_version: str) -> Dict[str, Any]:
         "current_version": current_version,
         "latest_version": latest_ver,
         "tag": rel.get("tag") or "",
-        "msi_url": rel.get("msi_url") or "",
+        "msi_url": rel.get("msi_versioned_url") or rel.get("msi_url") or "",
+        "msi_versioned_url": rel.get("msi_versioned_url") or "",
         "msi_sha256": rel.get("msi_sha256") or "",
-        "apk_url": rel.get("apk_url") or "",
+        "apk_url": rel.get("apk_versioned_url") or rel.get("apk_url") or "",
+        "apk_versioned_url": rel.get("apk_versioned_url") or "",
         "apk_sha256": rel.get("apk_sha256") or "",
         "release_url": rel.get("release_url") or "",
     }

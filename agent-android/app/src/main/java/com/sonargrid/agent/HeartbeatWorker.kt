@@ -5,7 +5,6 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.work.Constraints
@@ -40,6 +39,8 @@ class HeartbeatWorker(
     companion object {
         private const val UPDATE_CHANNEL_ID = "sonargrid_updates"
         private const val UPDATE_NOTIF_ID = 3201
+        private const val UPDATED_DONE_NOTIF_ID = 3202
+        const val EXTRA_AUTO_START_UPDATE = "auto_start_update"
 
         fun parseSemver(v: String): IntArray {
             val cleaned = v.trim().trimStart('v', 'V').substringBefore('-')
@@ -122,19 +123,25 @@ class HeartbeatWorker(
                         val upd = json.optJSONObject("update")
                         if (upd != null && upd.optBoolean("available", false)) {
                             val latestVer = upd.optString("latest_version", "")
-                            val apkUrl = upd.optString("apk_url", "")
+                            val apkUrl = upd.optString("apk_versioned_url", "").ifBlank {
+                                upd.optString("apk_url", "")
+                            }
+                            val apkSha = upd.optString("apk_sha256", "")
                             if (isNewerVersion(latestVer, InventoryCollector.AGENT_VERSION) && apkUrl.isNotBlank()) {
                                 config.pendingUpdateVersion = latestVer
                                 config.pendingUpdateUrl = apkUrl
-                                showUpdateNotification(context, latestVer, apkUrl)
+                                config.pendingUpdateSha256 = apkSha
+                                showUpdateNotification(context, latestVer)
                                 updateNote = " · Nova versão v$latestVer disponível! Toque em Atualizar Agente."
                             } else {
                                 config.pendingUpdateVersion = ""
                                 config.pendingUpdateUrl = ""
+                                config.pendingUpdateSha256 = ""
                             }
                         } else if (!isNewerVersion(config.pendingUpdateVersion, InventoryCollector.AGENT_VERSION)) {
                             config.pendingUpdateVersion = ""
                             config.pendingUpdateUrl = ""
+                            config.pendingUpdateSha256 = ""
                         }
                         val scanReq = json.optJSONObject("scan_request")
                         if (scanReq != null) {
@@ -163,19 +170,24 @@ class HeartbeatWorker(
             }
         }
 
-        private fun showUpdateNotification(context: Context, version: String, apkUrl: String) {
+        private fun ensureChannel(nm: NotificationManager) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val channel = NotificationChannel(
+                    UPDATE_CHANNEL_ID,
+                    "Atualizações SonarGrid",
+                    NotificationManager.IMPORTANCE_HIGH
+                )
+                nm.createNotificationChannel(channel)
+            }
+        }
+
+        private fun showUpdateNotification(context: Context, version: String) {
             try {
                 val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    val channel = NotificationChannel(
-                        UPDATE_CHANNEL_ID,
-                        "Atualizações SonarGrid",
-                        NotificationManager.IMPORTANCE_HIGH
-                    )
-                    nm.createNotificationChannel(channel)
-                }
-                val openIntent = Intent(Intent.ACTION_VIEW, Uri.parse(apkUrl)).apply {
-                    flags = Intent.FLAG_ACTIVITY_NEW_TASK
+                ensureChannel(nm)
+                val openIntent = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    putExtra(EXTRA_AUTO_START_UPDATE, true)
                 }
                 val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -186,12 +198,39 @@ class HeartbeatWorker(
                 val notif = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
                     .setSmallIcon(android.R.drawable.stat_sys_download_done)
                     .setContentTitle("SonarGrid Agent v$version disponível")
-                    .setContentText("Toque aqui para baixar e instalar a atualização.")
+                    .setContentText("Toque aqui para atualizar diretamente pelo aplicativo (sem desinstalar).")
                     .setPriority(NotificationCompat.PRIORITY_HIGH)
                     .setContentIntent(pending)
                     .setAutoCancel(true)
                     .build()
                 nm.notify(UPDATE_NOTIF_ID, notif)
+            } catch (_: Exception) {
+            }
+        }
+
+        fun showUpgradeCompletedNotification(context: Context, version: String) {
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                ensureChannel(nm)
+                nm.cancel(UPDATE_NOTIF_ID)
+                val openIntent = Intent(context, MainActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                }
+                val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                } else {
+                    PendingIntent.FLAG_UPDATE_CURRENT
+                }
+                val pending = PendingIntent.getActivity(context, 1, openIntent, piFlags)
+                val notif = NotificationCompat.Builder(context, UPDATE_CHANNEL_ID)
+                    .setSmallIcon(android.R.drawable.stat_sys_download_done)
+                    .setContentTitle("SonarGrid atualizado com sucesso!")
+                    .setContentText("O agente foi atualizado para v$version mantendo todas as configurações.")
+                    .setPriority(NotificationCompat.PRIORITY_HIGH)
+                    .setContentIntent(pending)
+                    .setAutoCancel(true)
+                    .build()
+                nm.notify(UPDATED_DONE_NOTIF_ID, notif)
             } catch (_: Exception) {
             }
         }

@@ -51,9 +51,10 @@ try {
 
 Write-InstallLog "[2/3] Preparando e instalando pacote oficial SonarGridAgent.msi ..."
 try {
+    try { Get-Process -Name "sonargrid-agent" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue } catch {}
     Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
-        ($_.Name -match "^(python|pythonw|py|powershell|pwsh)(\.exe)?$") -and
-        ($_.CommandLine -match "SonarGridAgent|sonargrid_tray\.ps1") -and
+        ($_.Name -match "^(python|pythonw|py|powershell|pwsh|wscript|cscript)(\.exe)?$") -and
+        ($_.CommandLine -match "SonarGridAgent|sonargrid_tray") -and
         ($_.ProcessId -ne $PID)
     } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
     if (Test-Path $AgentPath) { Remove-Item -Force $AgentPath -ErrorAction SilentlyContinue }
@@ -66,7 +67,7 @@ try {
     $ScanText = if ($ScanLocal) { "true" } else { "false" }
     Invoke-WebRequest -Uri "$ServerUrl/download/SonarGridAgent.msi" -OutFile $MsiPath -UseBasicParsing -TimeoutSec 120
     if ((Test-Path $MsiPath) -and ((Get-Item $MsiPath).Length -gt 100000)) {
-        $msiArgs = "/i `"$MsiPath`" /qn /norestart /L*V `"$MsiLog`" SERVER_URL=`"$ServerUrl`" AGENT_TOKEN=`"$Token`" GROUP_NAME=`"$Group`" SCAN_LOCAL=`"$ScanText`" INTERVAL_SECONDS=`"$Interval`""
+        $msiArgs = "/i `"$MsiPath`" /qn /norestart REBOOT=ReallySuppress /L*V `"$MsiLog`" SERVER_URL=`"$ServerUrl`" AGENT_TOKEN=`"$Token`" GROUP_NAME=`"$Group`" SCAN_LOCAL=`"$ScanText`" INTERVAL_SECONDS=`"$Interval`""
         $proc = Start-Process -FilePath "msiexec.exe" -ArgumentList $msiArgs -Wait -PassThru
         if ($proc.ExitCode -eq 0 -or $proc.ExitCode -eq 3010) {
             $MsiInstalled = $true

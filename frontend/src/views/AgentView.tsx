@@ -225,8 +225,8 @@ export function AgentView({
               className="accent-emerald-500"
             />
             <span>
-              Atualizar automaticamente todos os agentes Windows sempre que uma nova versão for publicada (validação{" "}
-              <code className="text-emerald-300">SHA-256</code>)
+              Pré-baixar atualizações automaticamente com validação <code className="text-emerald-300">SHA-256</code> e
+              alertar na bandeja do Windows / aplicativo Android
             </span>
           </label>
           {outdatedHosts.length > 0 ? (
@@ -246,8 +246,10 @@ export function AgentView({
             )
           )}
           <p className="text-[11px] text-slate-400">
-            No Windows, o agente baixa o novo <code>.msi</code> e instala silenciosamente como <code>SYSTEM</code>. No
-            Android, o app exibe uma notificação para baixar e instalar a nova versão.
+            No Windows, o ícone da bandeja exibe o alerta da nova versão; ao clicar em atualizar (ou em{" "}
+            <strong>Atualizar todos</strong> acima), o novo <code>.msi</code> instala silenciosamente como{" "}
+            <code>SYSTEM</code> sem desinstalar nem reiniciar e avisa ao concluir. No Android, a atualização baixa e
+            instala por cima diretamente dentro do aplicativo.
           </p>
         </div>
       </div>

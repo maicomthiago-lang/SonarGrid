@@ -102,7 +102,7 @@ if (-not $Heat -or -not $Candle -or -not $Light) {
 }
 
 $HarvestWxs = Join-Path $BuildDir "HarvestedRuntime.wxs"
-& $Heat.Source dir $StageDir -nologo -cg AgentRuntimeGroup -dr INSTALLFOLDER -srd -sreg -scom -gg -var var.StageDir -out $HarvestWxs
+& $Heat.Source dir $StageDir -nologo -cg AgentRuntimeGroup -dr INSTALLFOLDER -srd -sreg -scom -ag -var var.StageDir -out $HarvestWxs
 if ($LASTEXITCODE -ne 0) { throw "heat.exe falhou com codigo $LASTEXITCODE" }
 
 Write-Host "[4/4] Gerando SonarGridAgent.msi com WiX Toolset..." -ForegroundColor Cyan
@@ -144,6 +144,29 @@ if ($LASTEXITCODE -ne 0) { throw "candle.exe (harvest) falhou com codigo $LASTEX
 
 & $Light.Source -nologo -ext WixUIExtension -ext WixUtilExtension -out $MsiOut $WixObjMain $WixObjHarvest
 if ($LASTEXITCODE -ne 0) { throw "light.exe falhou com codigo $LASTEXITCODE" }
+
+# Valida a tabela InstallExecuteSequence para garantir zero erro 2613 e parada antes de RemoveExistingProducts
+try {
+    $wi = New-Object -ComObject WindowsInstaller.Installer
+    $db = $wi.GetType().InvokeMember("OpenDatabase", "InvokeMethod", $null, $wi, @($MsiOut, 0))
+    $view = $db.GetType().InvokeMember("OpenView", "InvokeMethod", $null, $db, @("SELECT Action, Sequence FROM InstallExecuteSequence ORDER BY Sequence"))
+    $view.GetType().InvokeMember("Execute", "InvokeMethod", $null, $view, $null) | Out-Null
+    $seqs = @{}
+    while ($true) {
+        $rec = $view.GetType().InvokeMember("Fetch", "InvokeMethod", $null, $view, $null)
+        if (-not $rec) { break }
+        $act = $rec.GetType().InvokeMember("StringData", "GetProperty", $null, $rec, @(1))
+        $seq = [int]$rec.GetType().InvokeMember("IntegerData", "GetProperty", $null, $rec, @(2))
+        $seqs[$act] = $seq
+    }
+    Write-Host "Sequencia MSI validada: InstallInitialize=$($seqs['InstallInitialize']) StopRunningAgent=$($seqs['StopRunningAgent']) RemoveExistingProducts=$($seqs['RemoveExistingProducts']) InstallFiles=$($seqs['InstallFiles']) ConfigureAgent=$($seqs['ConfigureAgent']) InstallFinalize=$($seqs['InstallFinalize'])" -ForegroundColor Cyan
+    if (-not ($seqs['InstallInitialize'] -lt $seqs['StopRunningAgent'] -and $seqs['StopRunningAgent'] -lt $seqs['RemoveExistingProducts'] -and $seqs['RemoveExistingProducts'] -lt $seqs['InstallFiles'])) {
+        throw "Sequencia invalida no MSI! StopRunningAgent deve ficar entre InstallInitialize e RemoveExistingProducts."
+    }
+} catch {
+    if ($_.Exception.Message -match "Sequencia invalida") { throw }
+    Write-Host "Aviso ao inspecionar sequencia COM: $($_.Exception.Message)" -ForegroundColor Yellow
+}
 
 Invoke-AuthenticodeSign -TargetPath $MsiOut
 
