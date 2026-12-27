@@ -90,7 +90,7 @@ export function App() {
         api<OverviewStats>("/api/overview"),
         api<{ hosts: Host[] }>("/api/hosts?refresh=true"),
         api<SettingsData>("/api/settings"),
-        api<{ tasks: TaskItem[] }>("/api/tasks"),
+        api<{ tasks: TaskItem[] }>("/api/tasks").catch(() => ({ tasks: [] })),
         api<BillingStatus>("/api/billing/status").catch(() => null),
       ]);
       setConfig(cfg);

@@ -109,6 +109,7 @@ export function AdminView({
   const [formDbUrl, setFormDbUrl] = useState("");
   const [formAdminUser, setFormAdminUser] = useState("");
   const [formAdminPass, setFormAdminPass] = useState("");
+  const [formAdminRole, setFormAdminRole] = useState<"tenant_admin" | "superadmin">("tenant_admin");
 
   // Modal: Integração / Comandos / Banco / Licença do Tenant
   const [integrationTenant, setIntegrationTenant] = useState<TenantItem | null>(null);
@@ -129,6 +130,7 @@ export function AdminView({
   const [newUser, setNewUser] = useState("");
   const [newPass, setNewPass] = useState("");
   const [newEmail, setNewEmail] = useState("");
+  const [newUserRole, setNewUserRole] = useState<"tenant_admin" | "superadmin">("tenant_admin");
 
   const copyText = (text: string, key: string) => {
     navigator.clipboard?.writeText(text).then(() => {
@@ -189,6 +191,7 @@ export function AdminView({
             db_url: formDbMode === "dedicated_db" ? formDbUrl.trim() : "",
             admin_username: formAdminUser.trim(),
             admin_password: formAdminPass,
+            admin_role: formAdminRole,
           }),
         },
       );
@@ -201,6 +204,7 @@ export function AdminView({
       setFormDbUrl("");
       setFormAdminUser("");
       setFormAdminPass("");
+      setFormAdminRole("tenant_admin");
       await loadAll();
       if (res.provisioning && !res.provisioning.ok) {
         onToast(`Tenant criado, mas falha ao provisionar banco: ${res.provisioning.db_error || "erro"}`);
@@ -385,12 +389,13 @@ export function AdminView({
           username: newUser.trim(),
           password: newPass,
           email: newEmail.trim(),
-          role: "tenant_admin",
+          role: newUserRole,
         }),
       });
       setNewUser("");
       setNewPass("");
       setNewEmail("");
+      setNewUserRole("tenant_admin");
       const res = await api<{ users: TenantUser[] }>(`/api/admin/tenants/${usersTenant.id}/users`);
       setTenantUsers(res.users || []);
       await loadAll();
@@ -815,7 +820,7 @@ export function AdminView({
               </div>
               <div className="rounded-lg border border-slate-800 bg-sg-input/50 p-3">
                 <div className="mb-2 text-[11px] font-semibold text-emerald-400">
-                  Acesso do Cliente (opcional — sem Administração e sem Assinatura)
+                  Acesso Inicial do Tenant (opcional)
                 </div>
                 <div className="grid gap-3 sm:grid-cols-2">
                   <div>
@@ -836,6 +841,19 @@ export function AdminView({
                       value={formAdminPass}
                       onChange={(e) => setFormAdminPass(e.target.value)}
                     />
+                  </div>
+                  <div className="sm:col-span-2">
+                    <label className="mb-1 block text-slate-400">Perfil do Usuário</label>
+                    <select
+                      className="sg-input"
+                      value={formAdminRole}
+                      onChange={(e) => setFormAdminRole(e.target.value as "tenant_admin" | "superadmin")}
+                    >
+                      <option value="tenant_admin">
+                        Administrador do Tenant (acessa apenas o próprio ambiente, sem Administração/Assinatura)
+                      </option>
+                      <option value="superadmin">Superadmin (acesso global de dono do software)</option>
+                    </select>
                   </div>
                 </div>
               </div>
@@ -1159,11 +1177,19 @@ export function AdminView({
                 </button>
                 <input
                   type="email"
-                  className="sg-input sm:col-span-3"
+                  className="sg-input sm:col-span-2"
                   placeholder="E-mail (opcional)"
                   value={newEmail}
                   onChange={(e) => setNewEmail(e.target.value)}
                 />
+                <select
+                  className="sg-input"
+                  value={newUserRole}
+                  onChange={(e) => setNewUserRole(e.target.value as "tenant_admin" | "superadmin")}
+                >
+                  <option value="tenant_admin">Admin do Tenant</option>
+                  <option value="superadmin">Superadmin (Dono)</option>
+                </select>
               </form>
 
               <div className="divide-y divide-slate-800/70 rounded-lg border border-slate-800">
@@ -1172,7 +1198,8 @@ export function AdminView({
                     <div>
                       <div className="font-semibold text-white">{u.username}</div>
                       <div className="text-[11px] text-slate-400">
-                        {u.email || "Sem e-mail"} · {u.role === "superadmin" ? "Admin Geral" : "Cliente (Tenant)"}
+                        {u.email || "Sem e-mail"} ·{" "}
+                        {u.role === "superadmin" ? "Superadmin (Dono)" : "Administrador do Tenant"}
                       </div>
                     </div>
                     <button

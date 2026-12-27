@@ -1330,9 +1330,11 @@ def api_host_warranty_lookup(host_id: str, request: Request):
 def api_list_tasks(request: Request, host_id: Optional[str] = None, limit: int = Query(default=100, ge=1, le=500)):
     if host_id:
         _assert_host_access(request, host_id)
-    else:
-        _require_superadmin(request)
-    return {"tasks": db.list_tasks(host_id=host_id, limit=limit)}
+        return {"tasks": db.list_tasks(host_id=host_id, limit=limit)}
+    role = getattr(request.state, "role", "superadmin")
+    if role != "superadmin":
+        return {"tasks": []}
+    return {"tasks": db.list_tasks(host_id=None, limit=limit)}
 
 
 @app.post("/api/tasks")
@@ -1797,6 +1799,7 @@ class AdminCreateTenantPayload(BaseModel):
     db_schema: str = Field(default="", max_length=64)
     admin_username: str = Field(default="", max_length=64)
     admin_password: str = Field(default="", max_length=256)
+    admin_role: str = Field(default="tenant_admin", pattern="^(tenant_admin|superadmin)$")
 
 
 class AdminUpdateTenantPayload(BaseModel):
@@ -1962,7 +1965,7 @@ def api_admin_create_tenant(payload: AdminCreateTenantPayload, request: Request)
                 username=payload.admin_username.strip(),
                 password_hash=auth.hash_password(payload.admin_password),
                 tenant_id=tid,
-                role="tenant_admin",
+                role=payload.admin_role,
                 email=payload.email.strip(),
             )
         return {"ok": True, "tenant": db.get_tenant(tid), "provisioning": prov, "user": created_user}

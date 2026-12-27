@@ -422,6 +422,11 @@ class SonarGridTestSuite(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(ov_a["hosts_total"], 1)
 
+        # GET /api/tasks não deve dar 403 no login do tenant_admin (deve retornar lista vazia)
+        code, _, tasks_a = asgi_request("GET", "/api/tasks", headers={"Cookie": cookie_a})
+        self.assertEqual(code, 200)
+        self.assertEqual(tasks_a["tasks"], [])
+
         # Alpha NÃO acessa host de Beta (404)
         for method, path in (
             ("GET", "/api/hosts/host-beta-1"),
