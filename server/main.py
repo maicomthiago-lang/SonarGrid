@@ -2211,7 +2211,11 @@ def serve_legacy_index():
 
 @app.get("/")
 def serve_index():
+    no_cache_headers = {
+        "Cache-Control": "no-store, no-cache, must-revalidate, max-age=0",
+        "Pragma": "no-cache",
+    }
     react_index = FRONTEND_DIST / "index.html"
     if react_index.exists():
-        return FileResponse(str(react_index))
-    return FileResponse(str(STATIC_DIR / "index.html"))
+        return FileResponse(str(react_index), headers=no_cache_headers)
+    return FileResponse(str(STATIC_DIR / "index.html"), headers=no_cache_headers)
