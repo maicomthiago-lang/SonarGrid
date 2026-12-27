@@ -460,6 +460,37 @@ class SonarGridTestSuite(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(sorted(h["id"] for h in owner_hosts["hosts"]), ["host-alpha-1", "host-beta-1"])
 
+        # Discovery isolado por tenant: agente de Alpha reporta dispositivo LAN
+        code, _, disc_post = asgi_request(
+            "POST",
+            "/api/agent/discovery",
+            {
+                "host_id": "host-alpha-1",
+                "subnet": "10.0.1.0/24",
+                "devices": [{"ip_address": "10.0.1.50", "hostname": "PRINTER-ALPHA", "open_ports": [9100]}],
+            },
+            headers={"X-Agent-Token": tok_a},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(disc_post["received"], 1)
+
+        # Alpha enxerga PRINTER-ALPHA em GET /api/discovery
+        code, _, disc_a = asgi_request("GET", "/api/discovery", headers={"Cookie": cookie_a})
+        self.assertEqual(code, 200)
+        self.assertEqual([d["ip_address"] for d in disc_a["results"]], ["10.0.1.50"])
+
+        # Beta NÃO enxerga PRINTER-ALPHA
+        code, hdrs_b, _ = asgi_request(
+            "POST",
+            "/api/auth/login",
+            {"username": "beta_admin", "password": "BetaPassword123!"},
+        )
+        self.assertEqual(code, 200)
+        cookie_b = hdrs_b["set-cookie"].split(";", 1)[0]
+        code, _, disc_b = asgi_request("GET", "/api/discovery", headers={"Cookie": cookie_b})
+        self.assertEqual(code, 200)
+        self.assertEqual(disc_b["results"], [])
+
 
 if __name__ == "__main__":
     unittest.main()

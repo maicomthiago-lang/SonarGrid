@@ -136,6 +136,16 @@ class HeartbeatWorker(
                             config.pendingUpdateVersion = ""
                             config.pendingUpdateUrl = ""
                         }
+                        val scanReq = json.optJSONObject("scan_request")
+                        if (scanReq != null) {
+                            val reqId = scanReq.optString("id", "")
+                            val reqSubnet = scanReq.optString("subnet", "")
+                            if (reqId.isNotBlank()) {
+                                Thread {
+                                    LanScanner.scanAndReport(context, config, reqSubnet, reqId)
+                                }.start()
+                            }
+                        }
                     } catch (_: Exception) {
                     }
                     val msg = "Enviado com sucesso às $now (v${InventoryCollector.AGENT_VERSION})$updateNote"

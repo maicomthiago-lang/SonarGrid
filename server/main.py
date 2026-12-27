@@ -43,7 +43,7 @@ APK_GITHUB_RELEASE_URL = os.environ.get(
 # v1: Foco em inventário e descoberta de rede (execução remota desabilitada por padrão no SaaS)
 ENABLE_REMOTE_TASKS = os.environ.get("SONARGRID_ENABLE_REMOTE_TASKS", "false").strip().lower() in ("1", "true", "yes")
 
-APP_VERSION = "3.4.10"
+APP_VERSION = "3.4.11"
 
 app = FastAPI(title="SonarGrid API", version=APP_VERSION)
 
@@ -776,32 +776,41 @@ class AgentScanRequestPayload(BaseModel):
 
 
 @app.post("/api/discovery/request-agent-scan")
-def api_request_agent_scan(payload: AgentScanRequestPayload):
-    """Agenda um Net Scan seguro (sem shell remoto) para um agente online dentro da LAN."""
+def api_request_agent_scan(payload: AgentScanRequestPayload, request: Request):
+    """Agenda um Net Scan seguro (sem shell remoto) para um agente online dentro da LAN do tenant."""
     try:
         clean_subnet = _validate_private_subnet(payload.subnet)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
 
+    role = getattr(request.state, "role", "superadmin")
+    tenant_filter = None if role == "superadmin" else getattr(request.state, "tenant_id", "default")
     clean_comm = "".join(ch for ch in (payload.snmp_community or "public") if 32 <= ord(ch) <= 126).strip()[:64] or "public"
     target_id = (payload.host_id or "").strip()
     if not target_id:
-        hosts = db.list_hosts()
-        candidates = [
+        hosts = db.list_hosts(tenant_id=tenant_filter)
+        desktop_candidates = [
             h for h in hosts
             if h.get("has_agent")
             and h.get("status") == "online"
-            and str(h.get("os_name") or "").lower() != "android"
+            and "android" not in str(h.get("os_name") or "").lower()
         ]
+        android_candidates = [
+            h for h in hosts
+            if h.get("has_agent")
+            and h.get("status") == "online"
+            and "android" in str(h.get("os_name") or "").lower()
+        ]
+        candidates = desktop_candidates or android_candidates
         if not candidates:
             raise HTTPException(
                 status_code=404,
-                detail="Nenhum agente Windows/Linux online disponível para executar o Net Scan.",
+                detail="Nenhum agente online disponível neste ambiente para executar o Net Scan.",
             )
         target_id = candidates[0]["id"]
     else:
-        host = db.get_host(target_id)
-        if not host or not host.get("has_agent"):
+        host = _assert_host_access(request, target_id)
+        if not host.get("has_agent"):
             raise HTTPException(status_code=404, detail="Agente selecionado não encontrado.")
 
     req = db.create_scan_request(
@@ -815,8 +824,10 @@ def api_request_agent_scan(payload: AgentScanRequestPayload):
 
 
 @app.get("/api/discovery/scan-requests")
-def api_list_scan_requests(limit: int = Query(default=15, ge=1, le=50)):
-    return {"ok": True, "requests": db.list_scan_requests(limit=limit)}
+def api_list_scan_requests(request: Request, limit: int = Query(default=15, ge=1, le=50)):
+    role = getattr(request.state, "role", "superadmin")
+    tenant_filter = None if role == "superadmin" else getattr(request.state, "tenant_id", "default")
+    return {"ok": True, "requests": db.list_scan_requests(limit=limit, tenant_id=tenant_filter)}
 
 
 @app.post("/api/agent/heartbeat", dependencies=[Depends(verify_agent_token)])
@@ -858,12 +869,18 @@ def agent_heartbeat(payload: HeartbeatPayload, request: Request):
 
 
 @app.post("/api/agent/discovery", dependencies=[Depends(verify_agent_token)])
-def agent_report_discovery(payload: AgentDiscoveryPayload):
-    """Permite que o agente na rede local (LAN) envie dispositivos vizinhos ao SaaS."""
+def agent_report_discovery(payload: AgentDiscoveryPayload, request: Request):
+    """Permite que o agente na rede local (LAN) envie dispositivos vizinhos ao SaaS, isolados por tenant."""
+    tenant_id = getattr(request.state, "agent_tenant_id", None) or request.headers.get("x-tenant-id", "default").strip() or "default"
     items = [d.model_dump() for d in payload.devices]
     if items:
-        db.upsert_discovery_results(items, payload.subnet or "LAN", reported_by_host_id=payload.host_id)
-        db.sync_discovered_to_hosts()
+        db.upsert_discovery_results(
+            items,
+            payload.subnet or "LAN",
+            reported_by_host_id=payload.host_id,
+            tenant_id=tenant_id,
+        )
+        db.sync_discovered_to_hosts(tenant_id=tenant_id)
     if payload.scan_request_id:
         db.complete_scan_request(
             payload.scan_request_id,
@@ -1370,20 +1387,14 @@ def api_templates():
 @app.get("/api/discovery")
 def api_discovery_state(request: Request):
     role = getattr(request.state, "role", "superadmin")
-    if role != "superadmin":
-        return {
-            "scan_running": False,
-            "default_subnet": "",
-            "local_ip": "",
-            "latest_scan": None,
-            "results": [],
-        }
+    tenant_filter = None if role == "superadmin" else getattr(request.state, "tenant_id", "default")
+    results = db.list_discovery_results(tenant_id=tenant_filter)
     return {
-        "scan_running": _scan_running,
-        "default_subnet": discovery.detect_default_subnet(),
-        "local_ip": discovery.detect_local_ip(),
-        "latest_scan": db.get_latest_discovery_scan(),
-        "results": db.list_discovery_results(),
+        "scan_running": _scan_running if role == "superadmin" else False,
+        "default_subnet": discovery.detect_default_subnet() if role == "superadmin" else "",
+        "local_ip": discovery.detect_local_ip() if role == "superadmin" else "",
+        "latest_scan": db.get_latest_discovery_scan() if role == "superadmin" else None,
+        "results": results,
     }
 
 

@@ -516,6 +516,7 @@ def init_db() -> None:
             ("serial_number", "TEXT DEFAULT ''"),
             ("device_type", "TEXT DEFAULT ''"),
             ("http_title", "TEXT DEFAULT ''"),
+            ("tenant_id", "TEXT DEFAULT 'default'"),
         ]
         for col_name, col_def in disc_migrations:
             if col_name not in existing_disc_cols:
@@ -1523,8 +1524,14 @@ def save_discovery_scan_finish(scan_id: int, alive_count: int, status: str = "co
         )
 
 
-def upsert_discovery_results(results: List[Dict[str, Any]], subnet: str, reported_by_host_id: str = "") -> None:
+def upsert_discovery_results(
+    results: List[Dict[str, Any]],
+    subnet: str,
+    reported_by_host_id: str = "",
+    tenant_id: str = "default",
+) -> None:
     now = time.time()
+    clean_tid = (tenant_id or "default").strip() or "default"
     with get_conn() as conn:
         for item in results:
             conn.execute(
@@ -1532,8 +1539,8 @@ def upsert_discovery_results(results: List[Dict[str, Any]], subnet: str, reporte
                 INSERT INTO discovery_results (
                     ip_address, hostname, mac_address, is_alive,
                     open_ports_json, latency_ms, subnet, reported_by_host_id,
-                    vendor, model, serial_number, device_type, http_title, discovered_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    vendor, model, serial_number, device_type, http_title, tenant_id, discovered_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(ip_address) DO UPDATE SET
                     hostname = COALESCE(NULLIF(excluded.hostname, ''), discovery_results.hostname),
                     mac_address = COALESCE(NULLIF(excluded.mac_address, ''), discovery_results.mac_address),
@@ -1547,6 +1554,7 @@ def upsert_discovery_results(results: List[Dict[str, Any]], subnet: str, reporte
                     serial_number = COALESCE(NULLIF(excluded.serial_number, ''), discovery_results.serial_number),
                     device_type = COALESCE(NULLIF(excluded.device_type, ''), discovery_results.device_type),
                     http_title = COALESCE(NULLIF(excluded.http_title, ''), discovery_results.http_title),
+                    tenant_id = excluded.tenant_id,
                     discovered_at = excluded.discovered_at
                 """,
                 (
@@ -1563,19 +1571,20 @@ def upsert_discovery_results(results: List[Dict[str, Any]], subnet: str, reporte
                     item.get("serial_number") or "",
                     item.get("device_type") or "",
                     item.get("http_title") or "",
+                    clean_tid,
                     now,
                 ),
             )
 
 
-def sync_discovered_to_hosts() -> int:
+def sync_discovered_to_hosts(tenant_id: Optional[str] = None) -> int:
     """
     Garante que todos os dispositivos descobertos na rede existam na tabela `hosts`
     (permitindo editar patrimônio, local, responsável, observações, etc. antes mesmo do agente).
     Correlaciona automaticamente por MAC, IP ou hostname normalizado para evitar duplicidade.
     """
     now = time.time()
-    all_hosts = list_hosts()
+    all_hosts = list_hosts(tenant_id=tenant_id)
     real_hosts = [h for h in all_hosts if h.get("has_agent")]
     real_by_ip = {h["ip_address"]: h for h in real_hosts if h.get("ip_address")}
     real_by_mac = {h["mac_address"].lower(): h for h in real_hosts if h.get("mac_address")}
@@ -1597,13 +1606,20 @@ def sync_discovered_to_hosts() -> int:
                 now,
             )
 
-        disc_rows = conn.execute("SELECT * FROM discovery_results").fetchall()
+        if tenant_id:
+            disc_rows = conn.execute(
+                "SELECT * FROM discovery_results WHERE COALESCE(tenant_id, 'default') = ?",
+                (tenant_id,),
+            ).fetchall()
+        else:
+            disc_rows = conn.execute("SELECT * FROM discovery_results").fetchall()
         for dr in disc_rows:
             r = dict(dr)
             ip = (r.get("ip_address") or "").strip()
             mac = (r.get("mac_address") or "").strip().lower()
             raw_hn = (r.get("hostname") or "").strip()
             hn_norm = _normalize_hostname(raw_hn)
+            row_tid = (r.get("tenant_id") or tenant_id or "default").strip() or "default"
             if not ip or _is_transient_or_invalid_ip(ip):
                 continue
             # Já possui agente real -> não cria duplicata nem sobrescreve dados ricos do agente
@@ -1654,10 +1670,11 @@ def sync_discovered_to_hosts() -> int:
                         serial_number = COALESCE(NULLIF(?, ''), serial_number),
                         classe = CASE WHEN classe IN ('', 'DESKTOP') AND ? != '' THEN ? ELSE classe END,
                         extra_json = ?,
+                        tenant_id = COALESCE(NULLIF(?, ''), tenant_id),
                         last_seen = ?
                     WHERE id = ?
                     """,
-                    (ip, mac, vendor, model, serial_num, classe, classe, extra_json, r.get("discovered_at") or now, existing["id"]),
+                    (ip, mac, vendor, model, serial_num, classe, classe, extra_json, row_tid, r.get("discovered_at") or now, existing["id"]),
                 )
             else:
                 conn.execute(
@@ -1665,8 +1682,8 @@ def sync_discovered_to_hosts() -> int:
                     INSERT INTO hosts (
                         id, hostname, ip_address, mac_address, os_name,
                         agent_version, group_name, situacao, classe,
-                        manufacturer, model, serial_number, asset_status, extra_json, first_seen, last_seen
-                    ) VALUES (?, ?, ?, ?, ?, '', 'Descobertos', 'Descoberto', ?, ?, ?, ?, 'Descoberto (sem agente)', ?, ?, ?)
+                        manufacturer, model, serial_number, asset_status, extra_json, tenant_id, first_seen, last_seen
+                    ) VALUES (?, ?, ?, ?, ?, '', 'Descobertos', 'Descoberto', ?, ?, ?, ?, 'Descoberto (sem agente)', ?, ?, ?, ?)
                     """,
                     (
                         disc_id,
@@ -1679,6 +1696,7 @@ def sync_discovered_to_hosts() -> int:
                         model,
                         serial_num,
                         extra_json,
+                        row_tid,
                         r.get("discovered_at") or now,
                         r.get("discovered_at") or now,
                     ),
@@ -1687,8 +1705,8 @@ def sync_discovered_to_hosts() -> int:
     return synced
 
 
-def list_discovery_results() -> List[Dict[str, Any]]:
-    hosts = list_hosts()
+def list_discovery_results(tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    hosts = list_hosts(tenant_id=tenant_id)
     real_by_ip = {h["ip_address"]: h for h in hosts if h.get("has_agent") and h.get("ip_address")}
     real_by_mac = {h["mac_address"].lower(): h for h in hosts if h.get("has_agent") and h.get("mac_address")}
     real_by_hn = {}
@@ -1701,7 +1719,13 @@ def list_discovery_results() -> List[Dict[str, Any]]:
     disc_by_mac = {h["mac_address"].lower(): h for h in hosts if not h.get("has_agent") and h.get("mac_address")}
 
     with get_conn() as conn:
-        rows = conn.execute("SELECT * FROM discovery_results ORDER BY discovered_at DESC, ip_address ASC").fetchall()
+        if tenant_id:
+            rows = conn.execute(
+                "SELECT * FROM discovery_results WHERE COALESCE(tenant_id, 'default') = ? ORDER BY discovered_at DESC, ip_address ASC",
+                (tenant_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT * FROM discovery_results ORDER BY discovered_at DESC, ip_address ASC").fetchall()
         results = []
         for r in rows:
             d = dict(r)
@@ -1822,22 +1846,38 @@ def complete_scan_request(req_id: str, alive_count: int = 0, error_msg: str = ""
         return cur.rowcount > 0
 
 
-def list_scan_requests(limit: int = 20) -> List[Dict[str, Any]]:
+def list_scan_requests(limit: int = 20, tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """Lista histórico recente de Net Scans sem expor a string de comunidade SNMP."""
     with get_conn() as conn:
-        rows = conn.execute(
-            """
-            SELECT r.id, r.host_id, COALESCE(h.alias, h.hostname, r.host_id) AS host_name,
-                   r.subnet, r.scan_ports, r.snmp_enabled, r.status,
-                   r.alive_count, r.error_msg, r.requested_by,
-                   r.created_at, r.started_at, r.finished_at
-            FROM scan_requests r
-            LEFT JOIN hosts h ON h.id = r.host_id
-            ORDER BY r.created_at DESC
-            LIMIT ?
-            """,
-            (int(limit),),
-        ).fetchall()
+        if tenant_id:
+            rows = conn.execute(
+                """
+                SELECT r.id, r.host_id, COALESCE(h.alias, h.hostname, r.host_id) AS host_name,
+                       r.subnet, r.scan_ports, r.snmp_enabled, r.status,
+                       r.alive_count, r.error_msg, r.requested_by,
+                       r.created_at, r.started_at, r.finished_at
+                FROM scan_requests r
+                LEFT JOIN hosts h ON h.id = r.host_id
+                WHERE COALESCE(h.tenant_id, 'default') = ?
+                ORDER BY r.created_at DESC
+                LIMIT ?
+                """,
+                (tenant_id, int(limit)),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT r.id, r.host_id, COALESCE(h.alias, h.hostname, r.host_id) AS host_name,
+                       r.subnet, r.scan_ports, r.snmp_enabled, r.status,
+                       r.alive_count, r.error_msg, r.requested_by,
+                       r.created_at, r.started_at, r.finished_at
+                FROM scan_requests r
+                LEFT JOIN hosts h ON h.id = r.host_id
+                ORDER BY r.created_at DESC
+                LIMIT ?
+                """,
+                (int(limit),),
+            ).fetchall()
         out = []
         for r in rows:
             d = dict(r)
@@ -1847,14 +1887,26 @@ def list_scan_requests(limit: int = 20) -> List[Dict[str, Any]]:
         return out
 
 
-def clear_discovery_results(also_remove_disc_hosts: bool = True) -> Dict[str, Any]:
-    """Limpa todos os registros de discovery_results e (opcional) remove hosts disc-* sem edição manual."""
+def clear_discovery_results(also_remove_disc_hosts: bool = True, tenant_id: Optional[str] = None) -> Dict[str, Any]:
+    """Limpa todos os registros de discovery_results (ou apenas do tenant) e remove hosts disc-* sem edição manual."""
     removed_disc_hosts = 0
     with get_conn() as conn:
-        cur = conn.execute("DELETE FROM discovery_results")
+        if tenant_id:
+            cur = conn.execute("DELETE FROM discovery_results WHERE COALESCE(tenant_id, 'default') = ?", (tenant_id,))
+        else:
+            cur = conn.execute("DELETE FROM discovery_results")
         removed_discovery = int(cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0)
         if also_remove_disc_hosts:
-            disc_rows = [dict(r) for r in conn.execute("SELECT * FROM hosts WHERE id LIKE 'disc-%'").fetchall()]
+            if tenant_id:
+                disc_rows = [
+                    dict(r)
+                    for r in conn.execute(
+                        "SELECT * FROM hosts WHERE id LIKE 'disc-%' AND COALESCE(tenant_id, 'default') = ?",
+                        (tenant_id,),
+                    ).fetchall()
+                ]
+            else:
+                disc_rows = [dict(r) for r in conn.execute("SELECT * FROM hosts WHERE id LIKE 'disc-%'").fetchall()]
             for d in disc_rows:
                 has_manual = any(
                     (d.get(f) or "").strip()

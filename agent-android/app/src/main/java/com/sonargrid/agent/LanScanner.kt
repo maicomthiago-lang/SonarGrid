@@ -111,7 +111,12 @@ object LanScanner {
         }
     }
 
-    fun scanAndReport(context: Context, config: AgentConfig): Pair<Boolean, String> {
+    fun scanAndReport(
+        context: Context,
+        config: AgentConfig,
+        targetSubnet: String = "",
+        scanRequestId: String = ""
+    ): Pair<Boolean, String> {
         val serverUrl = config.serverUrl
         val token = config.agentToken
         if (serverUrl.isBlank() || token.isBlank()) {
@@ -120,7 +125,12 @@ object LanScanner {
         val localIp = detectLocalPrivateIpv4()
             ?: return Pair(false, "Conecte-se a uma rede Wi-Fi privada para executar o Net Scan.")
 
-        val prefix = localIp.substringBeforeLast(".")
+        val prefix = if (targetSubnet.isNotBlank() && targetSubnet.contains(".")) {
+            val base = targetSubnet.substringBefore("/").trim()
+            if (isPrivateRfc1918(base)) base.substringBeforeLast(".") else localIp.substringBeforeLast(".")
+        } else {
+            localIp.substringBeforeLast(".")
+        }
         val subnet = "$prefix.0/24"
         val pool = Executors.newFixedThreadPool(32)
         val found = java.util.Collections.synchronizedList(ArrayList<JSONObject>())
@@ -147,6 +157,7 @@ object LanScanner {
                 put("host_id", config.getOrCreateHostId())
                 put("subnet", subnet)
                 put("devices", devicesArr)
+                if (scanRequestId.isNotBlank()) put("scan_request_id", scanRequestId)
             }
             val url = URL("$serverUrl/api/agent/discovery")
             val conn = (url.openConnection() as HttpURLConnection).apply {
