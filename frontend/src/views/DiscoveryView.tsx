@@ -333,12 +333,17 @@ export function DiscoveryView({
             />
           )}
           <select
-            className="sg-input w-48 py-1.5 text-xs"
+            className="sg-input w-56 py-1.5 text-xs"
             value={selectedAgentId}
             onChange={(e) => setSelectedAgentId(e.target.value)}
+            disabled={agents.length === 0}
             title="Agente dentro da LAN que executará o Net Scan"
           >
-            <option value="">Auto (primeiro agente online)</option>
+            {agents.length === 0 ? (
+              <option value="">Nenhum agente nesta organização</option>
+            ) : (
+              <option value="">Auto (primeiro agente online)</option>
+            )}
             {agents.map((a) => (
               <option key={a.id} value={a.id}>
                 {a.alias || a.hostname} ({a.status === "online" ? "online" : "offline"})
@@ -348,8 +353,9 @@ export function DiscoveryView({
           <button
             type="button"
             className="sg-btn-primary"
-            disabled={queueingScan}
+            disabled={queueingScan || agents.length === 0}
             onClick={startAgentNetScan}
+            title={agents.length === 0 ? "Instale um agente nesta organização para executar o Net Scan" : undefined}
           >
             <Radar size={14} /> {queueingScan ? "Agendando..." : "Net Scan via Agente"}
           </button>
@@ -365,6 +371,13 @@ export function DiscoveryView({
             </button>
           )}
         </div>
+        {agents.length === 0 && (
+          <div className="border-t border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-200">
+            <strong>Nenhum agente vinculado a esta organização.</strong> O Net Scan na rede local precisa ser executado por um
+            agente Windows (<code>.msi</code>) ou Android (<code>.apk</code>) instalado na mesma LAN usando o{" "}
+            <strong>Token do Agente exclusivo desta organização</strong> (aba <em>Agente (MSI / APK)</em>).
+          </div>
+        )}
         {scanRequests.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 border-t border-slate-800/80 px-4 py-2 text-[11px] text-slate-400">
             <span className="font-semibold text-slate-300">Últimos Net Scans:</span>
