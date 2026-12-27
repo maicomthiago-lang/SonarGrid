@@ -145,7 +145,7 @@ if ($LASTEXITCODE -ne 0) { throw "candle.exe (harvest) falhou com codigo $LASTEX
 & $Light.Source -nologo -ext WixUIExtension -ext WixUtilExtension -out $MsiOut $WixObjMain $WixObjHarvest
 if ($LASTEXITCODE -ne 0) { throw "light.exe falhou com codigo $LASTEXITCODE" }
 
-# Valida a tabela InstallExecuteSequence para garantir zero erro 2613 e parada antes de RemoveExistingProducts
+# Valida a tabela InstallExecuteSequence para garantir zero erro 2613 (nenhuma acao deferred entre InstallInitialize e RemoveExistingProducts)
 try {
     $wi = New-Object -ComObject WindowsInstaller.Installer
     $db = $wi.GetType().InvokeMember("OpenDatabase", "InvokeMethod", $null, $wi, @($MsiOut, 0))
@@ -159,9 +159,9 @@ try {
         $seq = [int]$rec.GetType().InvokeMember("IntegerData", "GetProperty", $null, $rec, @(2))
         $seqs[$act] = $seq
     }
-    Write-Host "Sequencia MSI validada: InstallInitialize=$($seqs['InstallInitialize']) StopRunningAgent=$($seqs['StopRunningAgent']) RemoveExistingProducts=$($seqs['RemoveExistingProducts']) InstallFiles=$($seqs['InstallFiles']) ConfigureAgent=$($seqs['ConfigureAgent']) InstallFinalize=$($seqs['InstallFinalize'])" -ForegroundColor Cyan
-    if (-not ($seqs['InstallInitialize'] -lt $seqs['StopRunningAgent'] -and $seqs['StopRunningAgent'] -lt $seqs['RemoveExistingProducts'] -and $seqs['RemoveExistingProducts'] -lt $seqs['InstallFiles'])) {
-        throw "Sequencia invalida no MSI! StopRunningAgent deve ficar entre InstallInitialize e RemoveExistingProducts."
+    Write-Host "Sequencia MSI validada: StopAllImmediate=$($seqs['StopAllImmediate']) InstallValidate=$($seqs['InstallValidate']) InstallInitialize=$($seqs['InstallInitialize']) RemoveExistingProducts=$($seqs['RemoveExistingProducts']) StopRunningAgent=$($seqs['StopRunningAgent']) RemoveFiles=$($seqs['RemoveFiles']) InstallFiles=$($seqs['InstallFiles']) ConfigureAgent=$($seqs['ConfigureAgent'])" -ForegroundColor Cyan
+    if (-not ($seqs['InstallInitialize'] -lt $seqs['RemoveExistingProducts'] -and $seqs['RemoveExistingProducts'] -lt $seqs['StopRunningAgent'] -and $seqs['StopRunningAgent'] -lt $seqs['RemoveFiles'] -and $seqs['RemoveFiles'] -lt $seqs['InstallFiles'])) {
+        throw "Sequencia invalida no MSI! RemoveExistingProducts deve vir logo apos InstallInitialize (sem acao deferred antes dele)."
     }
 } catch {
     if ($_.Exception.Message -match "Sequencia invalida") { throw }

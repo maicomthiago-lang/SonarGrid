@@ -43,7 +43,7 @@ APK_GITHUB_RELEASE_URL = os.environ.get(
 # v1: Foco em inventário e descoberta de rede (execução remota desabilitada por padrão no SaaS)
 ENABLE_REMOTE_TASKS = os.environ.get("SONARGRID_ENABLE_REMOTE_TASKS", "false").strip().lower() in ("1", "true", "yes")
 
-APP_VERSION = "3.4.14"
+APP_VERSION = "3.4.15"
 
 app = FastAPI(title="SonarGrid API", version=APP_VERSION)
 

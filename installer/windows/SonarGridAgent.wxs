@@ -2,9 +2,9 @@
 <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
   <Product
     Id="*"
-    Name="SonarGrid Agent v3.4.14"
+    Name="SonarGrid Agent v3.4.15"
     Language="1046"
-    Version="3.4.14.0"
+    Version="3.4.15.0"
     Manufacturer="SonarGrid"
     UpgradeCode="8F5D4A12-3B6E-4C9A-9D21-7E4F1B8C2A55">
 
@@ -15,22 +15,11 @@
       Description="Agente de inventario e descoberta de rede SonarGrid"
       Comments="Pre-configurado para envio automatico; tambem suporta override via SERVER_URL, AGENT_TOKEN, GROUP_NAME e SCAN_LOCAL." />
 
-    <!-- Upgrade explicito permitindo reinstalacao da mesma versao e bloqueando downgrade -->
-    <Upgrade Id="8F5D4A12-3B6E-4C9A-9D21-7E4F1B8C2A55">
-      <UpgradeVersion
-        Minimum="0.0.0.0"
-        Maximum="3.4.14.0"
-        IncludeMinimum="yes"
-        IncludeMaximum="yes"
-        Property="OLDERVERSIONBEINGUPGRADED"
-        MigrateFeatures="yes" />
-      <UpgradeVersion
-        Minimum="3.4.14.0"
-        IncludeMinimum="no"
-        OnlyDetect="yes"
-        Property="NEWERVERSIONDETECTED" />
-    </Upgrade>
-    <Condition Message="Uma versao mais recente do SonarGrid Agent ja esta instalada.">NOT NEWERVERSIONDETECTED</Condition>
+    <!-- RemoveExistingProducts imediatamente apos InstallInitialize (sem acao deferred antes dele = zero erro 2613) -->
+    <MajorUpgrade
+      Schedule="afterInstallInitialize"
+      AllowSameVersionUpgrades="yes"
+      DowngradeErrorMessage="Uma versao mais recente do SonarGrid Agent ja esta instalada." />
 
     <MediaTemplate EmbedCab="yes" />
 
@@ -38,8 +27,6 @@
     <Property Id="MSIRESTARTMANAGERCONTROL" Value="Disable" />
     <Property Id="MSIDISABLERMRESTART" Value="1" />
     <Property Id="REBOOT" Value="ReallySuppress" />
-    <Property Id="OLDERVERSIONBEINGUPGRADED" Secure="yes" />
-    <Property Id="NEWERVERSIONDETECTED" Secure="yes" />
 
     <!-- Identidade visual SonarGrid (icone em Programas e Recursos + wizard do instalador) -->
     <Icon Id="SonarGridIcon.ico" SourceFile="$(var.AssetsDir)\sonargrid.ico" />
@@ -97,19 +84,19 @@
       <ComponentRef Id="TrayIcon" />
     </Feature>
 
-    <!-- Fecha bandeja na sessao atual ANTES do InstallValidate checar arquivos em uso -->
+    <!-- Fecha bandeja (e agente, quando ja elevado/SYSTEM) ANTES do InstallValidate e ANTES do RemoveExistingProducts -->
     <CustomAction
-      Id="SetStopTrayImmediateCmd"
-      Property="StopTrayImmediate"
-      Value="&quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(powershell|pwsh|wscript|cscript)(\.exe)?$' -and $_.CommandLine -match 'sonargrid_tray' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; exit 0&quot;" />
+      Id="SetStopAllImmediateCmd"
+      Property="StopAllImmediate"
+      Value="&quot;[System64Folder]cmd.exe&quot; /c &quot;schtasks /End /TN SonarGridAgent &gt;nul 2&gt;&amp;1 &amp; schtasks /End /TN SonarGridAgentTray &gt;nul 2&gt;&amp;1 &amp; taskkill /F /IM sonargrid-agent.exe /T &gt;nul 2&gt;&amp;1 &amp; &quot;[System64Folder]WindowsPowerShell\v1.0\powershell.exe&quot; -NoProfile -NonInteractive -WindowStyle Hidden -Command &quot;Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(powershell|pwsh|wscript|cscript)(\.exe)?$' -and $_.CommandLine -match 'sonargrid_tray' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }; exit 0&quot; &gt;nul 2&gt;&amp;1 &amp; exit /b 0&quot;" />
     <CustomAction
-      Id="StopTrayImmediate"
+      Id="StopAllImmediate"
       BinaryKey="WixCA"
       DllEntry="WixQuietExec64"
       Execute="immediate"
       Return="ignore" />
 
-    <!-- Encerra agente SYSTEM + bandeja e aguarda 2s ANTES do RemoveExistingProducts remover os binarios antigos -->
+    <!-- Encerra agente SYSTEM + bandeja como SYSTEM antes de RemoveFiles (3500) e antes de InstallFiles (4000) -->
     <CustomAction
       Id="SetStopRunningAgentCmd"
       Property="StopRunningAgent"
@@ -148,16 +135,16 @@
       Impersonate="no" />
 
     <InstallExecuteSequence>
-      <Custom Action="SetStopTrayImmediateCmd" Before="StopTrayImmediate">1</Custom>
-      <Custom Action="StopTrayImmediate" Before="InstallValidate">1</Custom>
-      <Custom Action="SetStopRunningAgentCmd" Before="InstallInitialize">1</Custom>
-      <Custom Action="SetConfigureAgentCmd" Before="InstallInitialize">NOT (REMOVE="ALL")</Custom>
-      <Custom Action="SetUninstallAgentCmd" Before="InstallInitialize">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+      <Custom Action="SetStopAllImmediateCmd" Before="StopAllImmediate">1</Custom>
+      <Custom Action="StopAllImmediate" Before="InstallValidate">1</Custom>
 
-      <Custom Action="StopRunningAgent" After="InstallInitialize">1</Custom>
-      <RemoveExistingProducts After="StopRunningAgent" />
+      <Custom Action="SetStopRunningAgentCmd" Before="StopRunningAgent">1</Custom>
+      <Custom Action="StopRunningAgent" Before="RemoveFiles">1</Custom>
 
+      <Custom Action="SetUninstallAgentCmd" Before="UninstallAgent">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
       <Custom Action="UninstallAgent" Before="RemoveFiles">REMOVE="ALL" AND NOT UPGRADINGPRODUCTCODE</Custom>
+
+      <Custom Action="SetConfigureAgentCmd" Before="ConfigureAgent">NOT (REMOVE="ALL")</Custom>
       <Custom Action="ConfigureAgent" After="InstallFiles">NOT (REMOVE="ALL")</Custom>
     </InstallExecuteSequence>
 
