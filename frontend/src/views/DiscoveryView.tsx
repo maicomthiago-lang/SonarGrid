@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight, Copy, Download, Loader2, Radar, Search, Send, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import { StatusBadge } from "../components/Charts";
+import { type ColumnOption, ColumnPicker, useColumnVisibility } from "../components/ColumnPicker";
 import type {
   DiscoveryIssueFilter,
   DiscoveryState,
@@ -11,6 +12,25 @@ import type {
   SettingsData,
 } from "../types";
 import { downloadTextFile, formatTime } from "../utils";
+
+const DISCOVERY_COLUMNS: ColumnOption[] = [
+  { key: "ip", label: "IP", defaultVisible: true },
+  { key: "type", label: "Tipo", defaultVisible: true },
+  { key: "hostname", label: "Hostname", defaultVisible: true },
+  { key: "vendor", label: "Fabricante", defaultVisible: true },
+  { key: "model", label: "Modelo", defaultVisible: true },
+  { key: "domain", label: "Domínio", defaultVisible: true },
+  { key: "group", label: "Grupo / Local", defaultVisible: true },
+  { key: "subnet", label: "Sub-rede", defaultVisible: true },
+  { key: "mac", label: "MAC", defaultVisible: true },
+  { key: "latency", label: "Latência", defaultVisible: true },
+  { key: "ports", label: "Portas", defaultVisible: true },
+  { key: "http", label: "Serviço / Web", defaultVisible: true },
+  { key: "created", label: "Criado em", defaultVisible: true },
+  { key: "direct", label: "Últ. Scan Direto", defaultVisible: true },
+  { key: "indirect", label: "Últ. Scan LAN", defaultVisible: true },
+  { key: "agent", label: "Agente SonarGrid", defaultVisible: true },
+];
 
 type ScanRequestItem = {
   id: string;
@@ -60,6 +80,7 @@ export function DiscoveryView({
   const [filterPort, setFilterPort] = useState("");
   const [selectedIps, setSelectedIps] = useState<Set<string>>(new Set());
   const [colFilter, setColFilter] = useState<Record<string, string>>({});
+  const colVis = useColumnVisibility("sg_cols_discovery", DISCOVERY_COLUMNS);
   const [pageSize, setPageSize] = useState(25);
   const [page, setPage] = useState(1);
 
@@ -510,6 +531,13 @@ export function DiscoveryView({
             >
               <Send size={13} /> Instalar / Atualizar via Rede
             </button>
+            <ColumnPicker
+              options={DISCOVERY_COLUMNS}
+              visibleKeys={colVis.visibleKeys}
+              onToggle={colVis.toggle}
+              onShowAll={colVis.showAll}
+              onReset={colVis.reset}
+            />
             <span className="sg-badge bg-sky-500/15 text-sky-400">{rows.length} dispositivos</span>
           </div>
         </div>
@@ -598,51 +626,59 @@ export function DiscoveryView({
                     className="accent-emerald-500"
                   />
                 </th>
-                <th className="px-3 py-2.5">IP</th>
-                <th className="px-3 py-2.5">Tipo</th>
-                <th className="px-3 py-2.5">Hostname</th>
-                <th className="px-3 py-2.5">Fabricante</th>
-                {isV2 && <th className="px-3 py-2.5">Modelo</th>}
-                {isV2 && <th className="px-3 py-2.5">Domínio</th>}
-                {isV2 && <th className="px-3 py-2.5">Grupo / Local</th>}
-                {isV2 && <th className="px-3 py-2.5">Sub-rede</th>}
-                <th className="px-3 py-2.5">MAC</th>
-                <th className="px-3 py-2.5">Latência</th>
-                <th className="px-3 py-2.5">Portas</th>
-                <th className="px-3 py-2.5">Serviço / Web</th>
-                {isV2 && <th className="px-3 py-2.5">Criado em</th>}
-                {isV2 && <th className="px-3 py-2.5">Últ. Scan Direto</th>}
-                {isV2 && <th className="px-3 py-2.5">Últ. Scan LAN</th>}
-                <th className="px-3 py-2.5">Agente SonarGrid</th>
+                {colVis.isVisible("ip") && <th className="px-3 py-2.5">IP</th>}
+                {colVis.isVisible("type") && <th className="px-3 py-2.5">Tipo</th>}
+                {colVis.isVisible("hostname") && <th className="px-3 py-2.5">Hostname</th>}
+                {colVis.isVisible("vendor") && <th className="px-3 py-2.5">Fabricante</th>}
+                {colVis.isVisible("model") && <th className="px-3 py-2.5">Modelo</th>}
+                {colVis.isVisible("domain") && <th className="px-3 py-2.5">Domínio</th>}
+                {colVis.isVisible("group") && <th className="px-3 py-2.5">Grupo / Local</th>}
+                {colVis.isVisible("subnet") && <th className="px-3 py-2.5">Sub-rede</th>}
+                {colVis.isVisible("mac") && <th className="px-3 py-2.5">MAC</th>}
+                {colVis.isVisible("latency") && <th className="px-3 py-2.5">Latência</th>}
+                {colVis.isVisible("ports") && <th className="px-3 py-2.5">Portas</th>}
+                {colVis.isVisible("http") && <th className="px-3 py-2.5">Serviço / Web</th>}
+                {colVis.isVisible("created") && <th className="px-3 py-2.5">Criado em</th>}
+                {colVis.isVisible("direct") && <th className="px-3 py-2.5">Últ. Scan Direto</th>}
+                {colVis.isVisible("indirect") && <th className="px-3 py-2.5">Últ. Scan LAN</th>}
+                {colVis.isVisible("agent") && <th className="px-3 py-2.5">Agente SonarGrid</th>}
               </tr>
               {isV2 && (
                 <tr className="border-t border-slate-800/80 bg-slate-950/60 normal-case">
                   <th />
-                  {["ip", "type", "hostname", "vendor", "model", "domain", "group", "subnet", "mac"].map((key) => (
-                    <th key={key} className="px-2 py-1.5 font-normal">
-                      <div className="relative">
-                        <Search size={11} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-500" />
-                        <input
-                          type="text"
-                          value={colFilter[key] || ""}
-                          onChange={(e) => {
-                            setColFilter((f) => ({ ...f, [key]: e.target.value }));
-                            setPage(1);
-                          }}
-                          placeholder="Filtrar..."
-                          className="w-full min-w-[76px] rounded border border-slate-800 bg-sg-bg py-1 pl-5 pr-1.5 text-[11px] text-slate-200 placeholder:text-slate-600 focus:border-emerald-500/60 focus:outline-none"
-                        />
-                      </div>
-                    </th>
-                  ))}
-                  <th colSpan={7} />
+                  {["ip", "type", "hostname", "vendor", "model", "domain", "group", "subnet", "mac"].map((key) =>
+                    colVis.isVisible(key) ? (
+                      <th key={key} className="px-2 py-1.5 font-normal">
+                        <div className="relative">
+                          <Search size={11} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-500" />
+                          <input
+                            type="text"
+                            value={colFilter[key] || ""}
+                            onChange={(e) => {
+                              setColFilter((f) => ({ ...f, [key]: e.target.value }));
+                              setPage(1);
+                            }}
+                            placeholder="Filtrar..."
+                            className="w-full min-w-[76px] rounded border border-slate-800 bg-sg-bg py-1 pl-5 pr-1.5 text-[11px] text-slate-200 placeholder:text-slate-600 focus:border-emerald-500/60 focus:outline-none"
+                          />
+                        </div>
+                      </th>
+                    ) : null,
+                  )}
+                  {colVis.isVisible("latency") && <th />}
+                  {colVis.isVisible("ports") && <th />}
+                  {colVis.isVisible("http") && <th />}
+                  {colVis.isVisible("created") && <th />}
+                  {colVis.isVisible("direct") && <th />}
+                  {colVis.isVisible("indirect") && <th />}
+                  {colVis.isVisible("agent") && <th />}
                 </tr>
               )}
             </thead>
             <tbody className="divide-y divide-slate-800/70">
               {!visibleRows.length ? (
                 <tr>
-                  <td colSpan={isV2 ? 17 : 10} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={colVis.visibleKeys.length + 1} className="px-4 py-8 text-center text-slate-500">
                     Nenhum dispositivo encontrado para os filtros aplicados.
                   </td>
                 </tr>
@@ -662,56 +698,81 @@ export function DiscoveryView({
                         className="accent-emerald-500"
                       />
                     </td>
-                    <td className="px-3 py-2.5 font-mono font-semibold text-white">{r.ip_address}</td>
-                    <td className="px-3 py-2.5">
-                      {r.device_type ? (
-                        <span className="sg-badge bg-sky-500/15 text-sky-400">{r.device_type}</span>
-                      ) : (
-                        "—"
-                      )}
-                    </td>
-                    <td className="px-3 py-2.5 text-slate-200">{r.hostname || "—"}</td>
-                    <td className="px-3 py-2.5 text-slate-300">{r.vendor || "—"}</td>
-                    {isV2 && <td className="px-3 py-2.5 text-slate-300">{r.model || "—"}</td>}
-                    {isV2 && <td className="px-3 py-2.5 text-slate-300">{r.domain || "—"}</td>}
-                    {isV2 && <td className="px-3 py-2.5 text-slate-300">{r.group_location || "—"}</td>}
-                    {isV2 && <td className="px-3 py-2.5 font-mono text-slate-400">{r.subnet || "—"}</td>}
-                    <td className="px-3 py-2.5 font-mono text-slate-400">{r.mac_address || "—"}</td>
-                    <td className="px-3 py-2.5 text-slate-300">
-                      {r.latency_ms != null ? `${r.latency_ms} ms` : "—"}
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <div className="flex flex-wrap gap-1">
-                        {(r.open_ports || []).length
-                          ? r.open_ports.map((p) => (
-                              <span key={p} className="sg-badge bg-slate-800 font-mono text-[10px] text-slate-300">
-                                {p}
-                              </span>
-                            ))
-                          : "—"}
-                      </div>
-                    </td>
-                    <td className="max-w-[180px] truncate px-3 py-2.5 text-slate-400" title={r.http_title || ""}>
-                      {r.http_title || "—"}
-                    </td>
-                    {isV2 && (
+                    {colVis.isVisible("ip") && (
+                      <td className="px-3 py-2.5 font-mono font-semibold text-white">{r.ip_address}</td>
+                    )}
+                    {colVis.isVisible("type") && (
+                      <td className="px-3 py-2.5">
+                        {r.device_type ? (
+                          <span className="sg-badge bg-sky-500/15 text-sky-400">{r.device_type}</span>
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                    )}
+                    {colVis.isVisible("hostname") && (
+                      <td className="px-3 py-2.5 text-slate-200">{r.hostname || "—"}</td>
+                    )}
+                    {colVis.isVisible("vendor") && (
+                      <td className="px-3 py-2.5 text-slate-300">{r.vendor || "—"}</td>
+                    )}
+                    {colVis.isVisible("model") && (
+                      <td className="px-3 py-2.5 text-slate-300">{r.model || "—"}</td>
+                    )}
+                    {colVis.isVisible("domain") && (
+                      <td className="px-3 py-2.5 text-slate-300">{r.domain || "—"}</td>
+                    )}
+                    {colVis.isVisible("group") && (
+                      <td className="px-3 py-2.5 text-slate-300">{r.group_location || "—"}</td>
+                    )}
+                    {colVis.isVisible("subnet") && (
+                      <td className="px-3 py-2.5 font-mono text-slate-400">{r.subnet || "—"}</td>
+                    )}
+                    {colVis.isVisible("mac") && (
+                      <td className="px-3 py-2.5 font-mono text-slate-400">{r.mac_address || "—"}</td>
+                    )}
+                    {colVis.isVisible("latency") && (
+                      <td className="px-3 py-2.5 text-slate-300">
+                        {r.latency_ms != null ? `${r.latency_ms} ms` : "—"}
+                      </td>
+                    )}
+                    {colVis.isVisible("ports") && (
+                      <td className="px-3 py-2.5">
+                        <div className="flex flex-wrap gap-1">
+                          {(r.open_ports || []).length
+                            ? r.open_ports.map((p) => (
+                                <span key={p} className="sg-badge bg-slate-800 font-mono text-[10px] text-slate-300">
+                                  {p}
+                                </span>
+                              ))
+                            : "—"}
+                        </div>
+                      </td>
+                    )}
+                    {colVis.isVisible("http") && (
+                      <td className="max-w-[180px] truncate px-3 py-2.5 text-slate-400" title={r.http_title || ""}>
+                        {r.http_title || "—"}
+                      </td>
+                    )}
+                    {colVis.isVisible("created") && (
                       <td className="whitespace-nowrap px-3 py-2.5 text-slate-400">
                         {r.first_discovered_at ? formatTime(r.first_discovered_at) : "—"}
                       </td>
                     )}
-                    {isV2 && (
+                    {colVis.isVisible("direct") && (
                       <td className="whitespace-nowrap px-3 py-2.5 text-slate-400">
                         {r.last_direct_scan ? formatTime(r.last_direct_scan) : "—"}
                       </td>
                     )}
-                    {isV2 && (
+                    {colVis.isVisible("indirect") && (
                       <td className="whitespace-nowrap px-3 py-2.5 text-slate-400">
                         {r.last_indirect_scan || r.discovered_at
                           ? formatTime(r.last_indirect_scan || r.discovered_at!)
                           : "—"}
                       </td>
                     )}
-                    <td className="px-3 py-2.5">
+                    {colVis.isVisible("agent") && (
+                      <td className="px-3 py-2.5">
                       {r.has_agent && r.agent_host_id ? (
                         <div className="flex flex-wrap items-center gap-1.5">
                           <button
@@ -750,6 +811,7 @@ export function DiscoveryView({
                         </div>
                       )}
                     </td>
+                    )}
                   </tr>
                 ))
               )}

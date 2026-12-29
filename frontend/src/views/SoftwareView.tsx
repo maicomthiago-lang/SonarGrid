@@ -1,7 +1,18 @@
 import { useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, Download, Package, Search } from "lucide-react";
+import { type ColumnOption, ColumnPicker, useColumnVisibility } from "../components/ColumnPicker";
 import type { SoftwareCatalogItem, SoftwareCategoryFilter } from "../types";
 import { exportRowsCsv, exportRowsExcel, exportRowsXml } from "../utils/exportData";
+
+const SOFTWARE_COLUMNS: ColumnOption[] = [
+  { key: "name", label: "Software", defaultVisible: true },
+  { key: "version", label: "Versão", defaultVisible: true },
+  { key: "publisher", label: "Fabricante (Publisher)", defaultVisible: true },
+  { key: "type", label: "Tipo", defaultVisible: true },
+  { key: "platform", label: "Plataforma", defaultVisible: false },
+  { key: "total", label: "Total", defaultVisible: true },
+  { key: "hosts", label: "Hosts", defaultVisible: false },
+];
 
 interface SoftwareViewProps {
   items: SoftwareCatalogItem[];
@@ -36,8 +47,11 @@ export function SoftwareView({
     version: "",
     publisher: "",
     type: "",
+    platform: "",
     total: "",
+    hosts: "",
   });
+  const colVis = useColumnVisibility("sg_cols_software", SOFTWARE_COLUMNS);
   const [sortKey, setSortKey] = useState<SortKey>("total");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [pageSize, setPageSize] = useState(25);
@@ -66,7 +80,9 @@ export function SoftwareView({
       if (colFilter.version && !item.version.toLowerCase().includes(colFilter.version.toLowerCase())) return false;
       if (colFilter.publisher && !item.publisher.toLowerCase().includes(colFilter.publisher.toLowerCase())) return false;
       if (colFilter.type && !item.type.toLowerCase().includes(colFilter.type.toLowerCase())) return false;
+      if (colFilter.platform && !item.platform.toLowerCase().includes(colFilter.platform.toLowerCase())) return false;
       if (colFilter.total && !String(item.total).includes(colFilter.total)) return false;
+      if (colFilter.hosts && !item.host_names.join(", ").toLowerCase().includes(colFilter.hosts.toLowerCase())) return false;
       return true;
     });
 
@@ -109,6 +125,13 @@ export function SoftwareView({
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <ColumnPicker
+            options={SOFTWARE_COLUMNS}
+            visibleKeys={colVis.visibleKeys}
+            onToggle={colVis.toggle}
+            onShowAll={colVis.showAll}
+            onReset={colVis.reset}
+          />
           <button
             type="button"
             className="sg-btn sg-btn-sm"
@@ -190,53 +213,71 @@ export function SoftwareView({
           <table className="w-full border-collapse text-left text-xs">
             <thead className="bg-slate-900/60 text-slate-300">
               <tr className="border-b border-slate-800">
-                <th className="cursor-pointer px-4 py-2.5 font-semibold" onClick={() => toggleSort("name")}>
-                  Software <SortIcon col="name" />
-                </th>
-                <th className="cursor-pointer px-3 py-2.5 font-semibold" onClick={() => toggleSort("version")}>
-                  Versão <SortIcon col="version" />
-                </th>
-                <th className="cursor-pointer px-3 py-2.5 font-semibold" onClick={() => toggleSort("publisher")}>
-                  Fabricante (Publisher) <SortIcon col="publisher" />
-                </th>
-                <th className="cursor-pointer px-3 py-2.5 font-semibold" onClick={() => toggleSort("type")}>
-                  Tipo <SortIcon col="type" />
-                </th>
-                <th className="cursor-pointer px-4 py-2.5 text-right font-semibold" onClick={() => toggleSort("total")}>
-                  Total <SortIcon col="total" />
-                </th>
+                {colVis.isVisible("name") && (
+                  <th className="cursor-pointer px-4 py-2.5 font-semibold" onClick={() => toggleSort("name")}>
+                    Software <SortIcon col="name" />
+                  </th>
+                )}
+                {colVis.isVisible("version") && (
+                  <th className="cursor-pointer px-3 py-2.5 font-semibold" onClick={() => toggleSort("version")}>
+                    Versão <SortIcon col="version" />
+                  </th>
+                )}
+                {colVis.isVisible("publisher") && (
+                  <th className="cursor-pointer px-3 py-2.5 font-semibold" onClick={() => toggleSort("publisher")}>
+                    Fabricante (Publisher) <SortIcon col="publisher" />
+                  </th>
+                )}
+                {colVis.isVisible("type") && (
+                  <th className="cursor-pointer px-3 py-2.5 font-semibold" onClick={() => toggleSort("type")}>
+                    Tipo <SortIcon col="type" />
+                  </th>
+                )}
+                {colVis.isVisible("platform") && (
+                  <th className="px-3 py-2.5 font-semibold">Plataforma</th>
+                )}
+                {colVis.isVisible("total") && (
+                  <th className="cursor-pointer px-4 py-2.5 text-right font-semibold" onClick={() => toggleSort("total")}>
+                    Total <SortIcon col="total" />
+                  </th>
+                )}
+                {colVis.isVisible("hosts") && (
+                  <th className="px-3 py-2.5 font-semibold">Hosts</th>
+                )}
               </tr>
               <tr className="border-b border-slate-800/80 bg-slate-950/50">
-                {(["name", "version", "publisher", "type", "total"] as const).map((field) => (
-                  <th key={field} className="px-2 py-1.5 font-normal">
-                    <div className="relative">
-                      <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-500" />
-                      <input
-                        type="text"
-                        value={colFilter[field]}
-                        onChange={(e) => {
-                          setColFilter((f) => ({ ...f, [field]: e.target.value }));
-                          setPage(1);
-                        }}
-                        placeholder="Filtrar..."
-                        className="w-full rounded border border-slate-800 bg-sg-bg py-1 pl-6 pr-2 text-xs text-slate-200 placeholder:text-slate-600 focus:border-emerald-500/60 focus:outline-none"
-                      />
-                    </div>
-                  </th>
-                ))}
+                {(["name", "version", "publisher", "type", "platform", "total", "hosts"] as const)
+                  .filter((field) => colVis.isVisible(field))
+                  .map((field) => (
+                    <th key={field} className="px-2 py-1.5 font-normal">
+                      <div className="relative">
+                        <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-500" />
+                        <input
+                          type="text"
+                          value={colFilter[field]}
+                          onChange={(e) => {
+                            setColFilter((f) => ({ ...f, [field]: e.target.value }));
+                            setPage(1);
+                          }}
+                          placeholder="Filtrar..."
+                          className="w-full rounded border border-slate-800 bg-sg-bg py-1 pl-6 pr-2 text-xs text-slate-200 placeholder:text-slate-600 focus:border-emerald-500/60 focus:outline-none"
+                        />
+                      </div>
+                    </th>
+                  ))}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
               {loading && (
                 <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
+                  <td colSpan={colVis.visibleKeys.length} className="px-4 py-8 text-center text-slate-400">
                     Carregando catálogo de softwares...
                   </td>
                 </tr>
               )}
               {!loading && pageItems.length === 0 && (
                 <tr>
-                  <td colSpan={5} className="px-4 py-8 text-center text-slate-400">
+                  <td colSpan={colVis.visibleKeys.length} className="px-4 py-8 text-center text-slate-400">
                     Nenhum software encontrado para os filtros selecionados.
                   </td>
                 </tr>
@@ -249,15 +290,33 @@ export function SoftwareView({
                     className="cursor-pointer transition hover:bg-emerald-500/10"
                     title={`Clique para listar os ${item.total} host(s) com ${item.name}`}
                   >
-                    <td className="px-4 py-2.5 font-medium text-emerald-300 hover:underline">{item.name}</td>
-                    <td className="px-3 py-2.5 font-mono text-slate-300">{item.version || "—"}</td>
-                    <td className="px-3 py-2.5 text-slate-300">{item.publisher || "—"}</td>
-                    <td className="px-3 py-2.5">
-                      <span className="inline-flex rounded border border-slate-700/80 bg-slate-800/60 px-2 py-0.5 text-[11px] text-slate-200">
-                        {item.type}
-                      </span>
-                    </td>
-                    <td className="px-4 py-2.5 text-right font-mono font-bold text-white">{item.total}</td>
+                    {colVis.isVisible("name") && (
+                      <td className="px-4 py-2.5 font-medium text-emerald-300 hover:underline">{item.name}</td>
+                    )}
+                    {colVis.isVisible("version") && (
+                      <td className="px-3 py-2.5 font-mono text-slate-300">{item.version || "—"}</td>
+                    )}
+                    {colVis.isVisible("publisher") && (
+                      <td className="px-3 py-2.5 text-slate-300">{item.publisher || "—"}</td>
+                    )}
+                    {colVis.isVisible("type") && (
+                      <td className="px-3 py-2.5">
+                        <span className="inline-flex rounded border border-slate-700/80 bg-slate-800/60 px-2 py-0.5 text-[11px] text-slate-200">
+                          {item.type}
+                        </span>
+                      </td>
+                    )}
+                    {colVis.isVisible("platform") && (
+                      <td className="px-3 py-2.5 capitalize text-slate-300">{item.platform || "—"}</td>
+                    )}
+                    {colVis.isVisible("total") && (
+                      <td className="px-4 py-2.5 text-right font-mono font-bold text-white">{item.total}</td>
+                    )}
+                    {colVis.isVisible("hosts") && (
+                      <td className="max-w-[260px] truncate px-3 py-2.5 text-slate-400" title={item.host_names.join(", ")}>
+                        {item.host_names.join(", ") || "—"}
+                      </td>
+                    )}
                   </tr>
                 ))}
             </tbody>

@@ -2,8 +2,33 @@ import { useEffect, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp, ArrowUpCircle, Download, Pencil, Printer, RefreshCw, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import { PerfBadge, StatusBadge } from "../components/Charts";
+import { type ColumnOption, ColumnPicker, useColumnVisibility } from "../components/ColumnPicker";
 import type { Host } from "../types";
 import { ASSET_CLASSES, SITUACOES, downloadTextFile, formatTime } from "../utils";
+
+const COMPUTER_COLUMNS: ColumnOption[] = [
+  { key: "situacao", label: "Situação", defaultVisible: true },
+  { key: "nome", label: "Nome", defaultVisible: true },
+  { key: "classe", label: "Classe", defaultVisible: true },
+  { key: "performance", label: "Performance", defaultVisible: true },
+  { key: "last_seen", label: "Último inventário", defaultVisible: true },
+  { key: "local", label: "Local", defaultVisible: true },
+  { key: "ip", label: "IP", defaultVisible: true },
+  { key: "manufacturer", label: "Fabricante", defaultVisible: true },
+  { key: "model", label: "Modelo", defaultVisible: true },
+  { key: "os", label: "SO", defaultVisible: true },
+  { key: "agent", label: "Agente", defaultVisible: true },
+  { key: "version", label: "Versão", defaultVisible: true },
+  { key: "mac", label: "MAC", defaultVisible: false },
+  { key: "domain", label: "Domínio", defaultVisible: false },
+  { key: "user", label: "Usuário logado", defaultVisible: false },
+  { key: "patrimonio", label: "Patrimônio", defaultVisible: false },
+  { key: "serial", label: "Serial", defaultVisible: false },
+  { key: "cpu", label: "CPU (%)", defaultVisible: false },
+  { key: "ram", label: "RAM (%)", defaultVisible: false },
+  { key: "disk", label: "Disco (%)", defaultVisible: false },
+  { key: "acoes", label: "Ações", defaultVisible: true },
+];
 
 function parseSemver(ver?: string | null): [number, number, number] {
   const cleaned = String(ver || "")
@@ -55,6 +80,7 @@ export function ComputersView({
   const [filterLocal, setFilterLocal] = useState("all");
   const [selectedSituacoes, setSelectedSituacoes] = useState<Set<string>>(new Set());
   const [colFilters, setColFilters] = useState<Record<string, string>>({});
+  const colVis = useColumnVisibility("sg_cols_computers", COMPUTER_COLUMNS);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [pageSize, setPageSize] = useState(25);
   const [currentPage, setCurrentPage] = useState(1);
@@ -155,6 +181,11 @@ export function ComputersView({
         ["model", h.model || ""],
         ["os", h.os_name || ""],
         ["version", h.has_agent ? (h.agent_version || "") : ""],
+        ["mac", h.mac_address || ""],
+        ["domain", h.domain || ""],
+        ["user", h.logged_user || ""],
+        ["patrimonio", h.patrimonio || ""],
+        ["serial", h.serial_number || ""],
       ];
       for (const [k, val] of checks) {
         const f = (colFilters[k] || "").trim().toLowerCase();
@@ -358,6 +389,13 @@ export function ComputersView({
         >
           <RefreshCw size={14} /> {cleaning ? "Limpando..." : "Limpar duplicados"}
         </button>
+        <ColumnPicker
+          options={COMPUTER_COLUMNS}
+          visibleKeys={colVis.visibleKeys}
+          onToggle={colVis.toggle}
+          onShowAll={colVis.showAll}
+          onReset={colVis.reset}
+        />
         {selectedIds.size > 0 && (
           <button
             type="button"
@@ -423,97 +461,174 @@ export function ComputersView({
                     className="accent-emerald-500"
                   />
                 </th>
-                <th className="px-3 py-2.5">Situação</th>
-                <th className="px-3 py-2.5">Nome</th>
-                <th className="px-3 py-2.5">Classe</th>
-                <th className="px-3 py-2.5">Performance</th>
-                <th className="px-3 py-2.5">Último inventário</th>
-                <th className="px-3 py-2.5">Local</th>
-                <th className="px-3 py-2.5">IP</th>
-                <th className="px-3 py-2.5">Fabricante</th>
-                <th className="px-3 py-2.5">Modelo</th>
-                <th className="px-3 py-2.5">SO</th>
-                <th className="px-3 py-2.5">Agente</th>
-                <th className="px-3 py-2.5">Versão</th>
-                <th className="no-print px-3 py-2.5 text-right">Ações</th>
+                {colVis.isVisible("situacao") && <th className="px-3 py-2.5">Situação</th>}
+                {colVis.isVisible("nome") && <th className="px-3 py-2.5">Nome</th>}
+                {colVis.isVisible("classe") && <th className="px-3 py-2.5">Classe</th>}
+                {colVis.isVisible("performance") && <th className="px-3 py-2.5">Performance</th>}
+                {colVis.isVisible("last_seen") && <th className="px-3 py-2.5">Último inventário</th>}
+                {colVis.isVisible("local") && <th className="px-3 py-2.5">Local</th>}
+                {colVis.isVisible("ip") && <th className="px-3 py-2.5">IP</th>}
+                {colVis.isVisible("manufacturer") && <th className="px-3 py-2.5">Fabricante</th>}
+                {colVis.isVisible("model") && <th className="px-3 py-2.5">Modelo</th>}
+                {colVis.isVisible("os") && <th className="px-3 py-2.5">SO</th>}
+                {colVis.isVisible("agent") && <th className="px-3 py-2.5">Agente</th>}
+                {colVis.isVisible("version") && <th className="px-3 py-2.5">Versão</th>}
+                {colVis.isVisible("mac") && <th className="px-3 py-2.5">MAC</th>}
+                {colVis.isVisible("domain") && <th className="px-3 py-2.5">Domínio</th>}
+                {colVis.isVisible("user") && <th className="px-3 py-2.5">Usuário</th>}
+                {colVis.isVisible("patrimonio") && <th className="px-3 py-2.5">Patrimônio</th>}
+                {colVis.isVisible("serial") && <th className="px-3 py-2.5">Serial</th>}
+                {colVis.isVisible("cpu") && <th className="px-3 py-2.5">CPU</th>}
+                {colVis.isVisible("ram") && <th className="px-3 py-2.5">RAM</th>}
+                {colVis.isVisible("disk") && <th className="px-3 py-2.5">Disco</th>}
+                {colVis.isVisible("acoes") && <th className="no-print px-3 py-2.5 text-right">Ações</th>}
               </tr>
               <tr className="bg-slate-950/60 normal-case">
                 <th />
-                <th />
-                <th className="p-1.5">
-                  <input
-                    className="sg-input py-1 text-[11px]"
-                    placeholder="Filtrar nome"
-                    value={colFilters.nome || ""}
-                    onChange={(e) => setColFilters({ ...colFilters, nome: e.target.value })}
-                  />
-                </th>
-                <th className="p-1.5">
-                  <input
-                    className="sg-input py-1 text-[11px]"
-                    placeholder="Classe"
-                    value={colFilters.classe || ""}
-                    onChange={(e) => setColFilters({ ...colFilters, classe: e.target.value })}
-                  />
-                </th>
-                <th />
-                <th />
-                <th className="p-1.5">
-                  <input
-                    className="sg-input py-1 text-[11px]"
-                    placeholder="Local"
-                    value={colFilters.local || ""}
-                    onChange={(e) => setColFilters({ ...colFilters, local: e.target.value })}
-                  />
-                </th>
-                <th className="p-1.5">
-                  <input
-                    className="sg-input py-1 text-[11px]"
-                    placeholder="IP"
-                    value={colFilters.ip || ""}
-                    onChange={(e) => setColFilters({ ...colFilters, ip: e.target.value })}
-                  />
-                </th>
-                <th className="p-1.5">
-                  <input
-                    className="sg-input py-1 text-[11px]"
-                    placeholder="Fabricante"
-                    value={colFilters.manufacturer || ""}
-                    onChange={(e) => setColFilters({ ...colFilters, manufacturer: e.target.value })}
-                  />
-                </th>
-                <th className="p-1.5">
-                  <input
-                    className="sg-input py-1 text-[11px]"
-                    placeholder="Modelo"
-                    value={colFilters.model || ""}
-                    onChange={(e) => setColFilters({ ...colFilters, model: e.target.value })}
-                  />
-                </th>
-                <th className="p-1.5">
-                  <input
-                    className="sg-input py-1 text-[11px]"
-                    placeholder="SO"
-                    value={colFilters.os || ""}
-                    onChange={(e) => setColFilters({ ...colFilters, os: e.target.value })}
-                  />
-                </th>
-                <th />
-                <th className="p-1.5">
-                  <input
-                    className="sg-input py-1 text-[11px]"
-                    placeholder="Versão"
-                    value={colFilters.version || ""}
-                    onChange={(e) => setColFilters({ ...colFilters, version: e.target.value })}
-                  />
-                </th>
-                <th className="no-print" />
+                {colVis.isVisible("situacao") && <th />}
+                {colVis.isVisible("nome") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="Filtrar nome"
+                      value={colFilters.nome || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, nome: e.target.value })}
+                    />
+                  </th>
+                )}
+                {colVis.isVisible("classe") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="Classe"
+                      value={colFilters.classe || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, classe: e.target.value })}
+                    />
+                  </th>
+                )}
+                {colVis.isVisible("performance") && <th />}
+                {colVis.isVisible("last_seen") && <th />}
+                {colVis.isVisible("local") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="Local"
+                      value={colFilters.local || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, local: e.target.value })}
+                    />
+                  </th>
+                )}
+                {colVis.isVisible("ip") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="IP"
+                      value={colFilters.ip || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, ip: e.target.value })}
+                    />
+                  </th>
+                )}
+                {colVis.isVisible("manufacturer") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="Fabricante"
+                      value={colFilters.manufacturer || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, manufacturer: e.target.value })}
+                    />
+                  </th>
+                )}
+                {colVis.isVisible("model") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="Modelo"
+                      value={colFilters.model || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, model: e.target.value })}
+                    />
+                  </th>
+                )}
+                {colVis.isVisible("os") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="SO"
+                      value={colFilters.os || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, os: e.target.value })}
+                    />
+                  </th>
+                )}
+                {colVis.isVisible("agent") && <th />}
+                {colVis.isVisible("version") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="Versão"
+                      value={colFilters.version || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, version: e.target.value })}
+                    />
+                  </th>
+                )}
+                {colVis.isVisible("mac") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="MAC"
+                      value={colFilters.mac || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, mac: e.target.value })}
+                    />
+                  </th>
+                )}
+                {colVis.isVisible("domain") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="Domínio"
+                      value={colFilters.domain || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, domain: e.target.value })}
+                    />
+                  </th>
+                )}
+                {colVis.isVisible("user") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="Usuário"
+                      value={colFilters.user || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, user: e.target.value })}
+                    />
+                  </th>
+                )}
+                {colVis.isVisible("patrimonio") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="Patrimônio"
+                      value={colFilters.patrimonio || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, patrimonio: e.target.value })}
+                    />
+                  </th>
+                )}
+                {colVis.isVisible("serial") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="Serial"
+                      value={colFilters.serial || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, serial: e.target.value })}
+                    />
+                  </th>
+                )}
+                {colVis.isVisible("cpu") && <th />}
+                {colVis.isVisible("ram") && <th />}
+                {colVis.isVisible("disk") && <th />}
+                {colVis.isVisible("acoes") && <th className="no-print" />}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70">
               {!pageItems.length ? (
                 <tr>
-                  <td colSpan={14} className="px-4 py-8 text-center text-slate-500">
+                  <td colSpan={colVis.visibleKeys.length + 1} className="px-4 py-8 text-center text-slate-500">
                     Nenhum ativo encontrado com os filtros atuais.
                   </td>
                 </tr>
@@ -533,88 +648,143 @@ export function ComputersView({
                         className="accent-emerald-500"
                       />
                     </td>
-                    <td className="px-3 py-2.5">
-                      <span className="sg-badge bg-slate-800 text-slate-300">{h.situacao || "Novo"}</span>
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <button
-                        type="button"
-                        onClick={() => onOpenHost(h.id)}
-                        className="font-semibold text-emerald-400 hover:underline"
-                      >
-                        {h.alias || h.hostname}
-                      </button>
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <span className="sg-badge bg-sky-500/15 text-sky-400">{h.classe || "DESKTOP"}</span>
-                    </td>
-                    <td className="px-3 py-2.5">
-                      <PerfBadge label={h.performance_label} />
-                    </td>
-                    <td className="px-3 py-2.5 whitespace-nowrap text-slate-400">{formatTime(h.last_seen)}</td>
-                    <td className="px-3 py-2.5 text-slate-300">{h.local_nome || h.group_name || "—"}</td>
-                    <td className="px-3 py-2.5 font-mono text-slate-200">{h.ip_address || "—"}</td>
-                    <td className="px-3 py-2.5 text-slate-300">{h.manufacturer || "—"}</td>
-                    <td className="px-3 py-2.5 text-slate-300">{h.model || "—"}</td>
-                    <td className="px-3 py-2.5 text-slate-300">{h.os_name || "—"}</td>
-                    <td className="px-3 py-2.5">
-                      {h.has_agent ? (
-                        <StatusBadge status={h.status} />
-                      ) : (
-                        <span className="sg-badge bg-slate-800 text-slate-400">Sem agente</span>
-                      )}
-                    </td>
-                    <td className="px-3 py-2.5 whitespace-nowrap">
-                      {!h.has_agent || !h.agent_version ? (
-                        <span className="text-slate-500">—</span>
-                      ) : (() => {
-                        const outdated = isVersionOutdated(h.agent_version, latestVersion);
-                        const hasLatest = Boolean(latestVersion);
-                        const effectiveStatus =
-                          h.update_status ||
-                          (!hasLatest ? null : outdated ? "outdated" : "up_to_date");
+                    {colVis.isVisible("situacao") && (
+                      <td className="px-3 py-2.5">
+                        <span className="sg-badge bg-slate-800 text-slate-300">{h.situacao || "Novo"}</span>
+                      </td>
+                    )}
+                    {colVis.isVisible("nome") && (
+                      <td className="px-3 py-2.5">
+                        <button
+                          type="button"
+                          onClick={() => onOpenHost(h.id)}
+                          className="font-semibold text-emerald-400 hover:underline"
+                        >
+                          {h.alias || h.hostname}
+                        </button>
+                      </td>
+                    )}
+                    {colVis.isVisible("classe") && (
+                      <td className="px-3 py-2.5">
+                        <span className="sg-badge bg-sky-500/15 text-sky-400">{h.classe || "DESKTOP"}</span>
+                      </td>
+                    )}
+                    {colVis.isVisible("performance") && (
+                      <td className="px-3 py-2.5">
+                        <PerfBadge label={h.performance_label} />
+                      </td>
+                    )}
+                    {colVis.isVisible("last_seen") && (
+                      <td className="px-3 py-2.5 whitespace-nowrap text-slate-400">{formatTime(h.last_seen)}</td>
+                    )}
+                    {colVis.isVisible("local") && (
+                      <td className="px-3 py-2.5 text-slate-300">{h.local_nome || h.group_name || "—"}</td>
+                    )}
+                    {colVis.isVisible("ip") && (
+                      <td className="px-3 py-2.5 font-mono text-slate-200">{h.ip_address || "—"}</td>
+                    )}
+                    {colVis.isVisible("manufacturer") && (
+                      <td className="px-3 py-2.5 text-slate-300">{h.manufacturer || "—"}</td>
+                    )}
+                    {colVis.isVisible("model") && (
+                      <td className="px-3 py-2.5 text-slate-300">{h.model || "—"}</td>
+                    )}
+                    {colVis.isVisible("os") && (
+                      <td className="px-3 py-2.5 text-slate-300">{h.os_name || "—"}</td>
+                    )}
+                    {colVis.isVisible("agent") && (
+                      <td className="px-3 py-2.5">
+                        {h.has_agent ? (
+                          <StatusBadge status={h.status} />
+                        ) : (
+                          <span className="sg-badge bg-slate-800 text-slate-400">Sem agente</span>
+                        )}
+                      </td>
+                    )}
+                    {colVis.isVisible("version") && (
+                      <td className="px-3 py-2.5 whitespace-nowrap">
+                        {!h.has_agent || !h.agent_version ? (
+                          <span className="text-slate-500">—</span>
+                        ) : (() => {
+                          const outdated = isVersionOutdated(h.agent_version, latestVersion);
+                          const hasLatest = Boolean(latestVersion);
+                          const effectiveStatus =
+                            h.update_status ||
+                            (!hasLatest ? null : outdated ? "outdated" : "up_to_date");
 
-                        if (effectiveStatus === "up_to_date") {
+                          if (effectiveStatus === "up_to_date") {
+                            return (
+                              <span
+                                className="sg-badge inline-flex items-center gap-1 bg-emerald-500/15 font-mono text-emerald-300"
+                                title={`Atualizado — agente respondeu na última versão (v${latestVersion || h.agent_version})`}
+                              >
+                                v{h.agent_version}
+                                <ArrowUp size={13} className="text-emerald-400" strokeWidth={2.5} />
+                              </span>
+                            );
+                          }
+                          if (effectiveStatus === "pending") {
+                            return (
+                              <span
+                                className="sg-badge inline-flex items-center gap-1 border border-orange-500/30 bg-orange-500/15 font-mono text-orange-300"
+                                title={`Atualização v${latestVersion} enviada — aguardando confirmação do agente`}
+                              >
+                                v{h.agent_version}
+                                <ArrowUp size={13} className="text-orange-400" strokeWidth={2.5} />
+                              </span>
+                            );
+                          }
+                          if (effectiveStatus === "outdated") {
+                            return (
+                              <span
+                                className="sg-badge inline-flex items-center gap-1 border border-rose-500/30 bg-rose-500/15 font-mono text-rose-300"
+                                title={`Versão ultrapassada — precisa atualizar para v${latestVersion}`}
+                              >
+                                v{h.agent_version}
+                                <ArrowDown size={13} className="text-rose-400" strokeWidth={2.5} />
+                              </span>
+                            );
+                          }
                           return (
-                            <span
-                              className="sg-badge inline-flex items-center gap-1 bg-emerald-500/15 font-mono text-emerald-300"
-                              title={`Atualizado — agente respondeu na última versão (v${latestVersion || h.agent_version})`}
-                            >
+                            <span className="sg-badge bg-slate-800 font-mono text-slate-300" title={h.agent_version}>
                               v{h.agent_version}
-                              <ArrowUp size={13} className="text-emerald-400" strokeWidth={2.5} />
                             </span>
                           );
-                        }
-                        if (effectiveStatus === "pending") {
-                          return (
-                            <span
-                              className="sg-badge inline-flex items-center gap-1 border border-orange-500/30 bg-orange-500/15 font-mono text-orange-300"
-                              title={`Atualização v${latestVersion} enviada — aguardando confirmação do agente`}
-                            >
-                              v{h.agent_version}
-                              <ArrowUp size={13} className="text-orange-400" strokeWidth={2.5} />
-                            </span>
-                          );
-                        }
-                        if (effectiveStatus === "outdated") {
-                          return (
-                            <span
-                              className="sg-badge inline-flex items-center gap-1 border border-rose-500/30 bg-rose-500/15 font-mono text-rose-300"
-                              title={`Versão ultrapassada — precisa atualizar para v${latestVersion}`}
-                            >
-                              v{h.agent_version}
-                              <ArrowDown size={13} className="text-rose-400" strokeWidth={2.5} />
-                            </span>
-                          );
-                        }
-                        return (
-                          <span className="sg-badge bg-slate-800 font-mono text-slate-300" title={h.agent_version}>
-                            v{h.agent_version}
-                          </span>
-                        );
-                      })()}
-                    </td>
-                    <td className="no-print px-3 py-2.5 text-right whitespace-nowrap">
+                        })()}
+                      </td>
+                    )}
+                    {colVis.isVisible("mac") && (
+                      <td className="px-3 py-2.5 font-mono text-slate-400">{h.mac_address || "—"}</td>
+                    )}
+                    {colVis.isVisible("domain") && (
+                      <td className="px-3 py-2.5 text-slate-300">{h.domain || "—"}</td>
+                    )}
+                    {colVis.isVisible("user") && (
+                      <td className="px-3 py-2.5 text-slate-300">{h.logged_user || "—"}</td>
+                    )}
+                    {colVis.isVisible("patrimonio") && (
+                      <td className="px-3 py-2.5 text-slate-300">{h.patrimonio || "—"}</td>
+                    )}
+                    {colVis.isVisible("serial") && (
+                      <td className="px-3 py-2.5 font-mono text-slate-400">{h.serial_number || "—"}</td>
+                    )}
+                    {colVis.isVisible("cpu") && (
+                      <td className="px-3 py-2.5 font-mono text-slate-300">
+                        {h.last_cpu_pct != null ? `${h.last_cpu_pct}%` : "—"}
+                      </td>
+                    )}
+                    {colVis.isVisible("ram") && (
+                      <td className="px-3 py-2.5 font-mono text-slate-300">
+                        {h.last_ram_pct != null ? `${h.last_ram_pct}%` : "—"}
+                      </td>
+                    )}
+                    {colVis.isVisible("disk") && (
+                      <td className="px-3 py-2.5 font-mono text-slate-300">
+                        {h.last_disk_pct != null ? `${h.last_disk_pct}%` : "—"}
+                      </td>
+                    )}
+                    {colVis.isVisible("acoes") && (
+                      <td className="no-print px-3 py-2.5 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
@@ -635,6 +805,7 @@ export function ComputersView({
                         </button>
                       </div>
                     </td>
+                    )}
                   </tr>
                 ))
               )}
