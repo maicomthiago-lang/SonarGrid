@@ -24,11 +24,15 @@ import {
 
 export function AssetView({
   hostId,
+  hosts = [],
+  onSelectHost,
   onBack,
   onSaved,
   onToast,
 }: {
   hostId: string;
+  hosts?: Host[];
+  onSelectHost?: (id: string) => void;
   onBack: () => void;
   onSaved: () => Promise<void>;
   onToast: (msg: string) => void;
@@ -46,6 +50,9 @@ export function AssetView({
   const [occTipo, setOccTipo] = useState("Informação");
   const [occTitulo, setOccTitulo] = useState("");
   const [occDesc, setOccDesc] = useState("");
+  const [showAllAdapters, setShowAllAdapters] = useState(false);
+  const [showAllPrinters, setShowAllPrinters] = useState(false);
+  const [hostSearch, setHostSearch] = useState("");
   const [checkingWarranty, setCheckingWarranty] = useState(false);
 
   const loadHost = async () => {
@@ -306,9 +313,61 @@ export function AssetView({
       </div>
 
       {tab === "principal" && (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <div className="sg-panel space-y-2.5 p-5">
-            <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-sky-400">
+        <div className="space-y-3">
+          {hosts.length > 0 && onSelectHost && (() => {
+            const q = hostSearch.trim().toLowerCase();
+            const matches = q
+              ? hosts
+                  .filter((h) => {
+                    const hay = `${h.alias || ""} ${h.hostname || ""} ${h.ip_address || ""}`.toLowerCase();
+                    return hay.includes(q);
+                  })
+                  .slice(0, 8)
+              : [];
+            return (
+              <div className="no-print relative flex flex-wrap items-center gap-2 rounded-lg border border-slate-800/80 bg-sg-surface/60 px-3 py-2">
+                <label className="text-[11px] font-medium text-slate-400">Buscar host:</label>
+                <div className="relative flex-1 min-w-[200px] max-w-sm">
+                  <input
+                    type="text"
+                    value={hostSearch}
+                    onChange={(e) => setHostSearch(e.target.value)}
+                    placeholder="Digite o nome do host, alias ou IP..."
+                    className="sg-input h-7 w-full px-2 py-0.5 text-[11px]"
+                  />
+                  {q && (
+                    <div className="absolute left-0 right-0 top-8 z-30 max-h-56 overflow-y-auto rounded-lg border border-slate-700 bg-sg-elevated shadow-2xl">
+                      {matches.length === 0 ? (
+                        <div className="px-3 py-2 text-[11px] text-slate-400">Nenhum host encontrado.</div>
+                      ) : (
+                        matches.map((m) => (
+                          <button
+                            key={m.id}
+                            type="button"
+                            onClick={() => {
+                              setHostSearch("");
+                              onSelectHost(m.id);
+                            }}
+                            className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-[11px] transition hover:bg-emerald-500/15 ${
+                              m.id === hostId ? "bg-emerald-500/10 text-emerald-300" : "text-slate-200"
+                            }`}
+                          >
+                            <span className="truncate font-medium">{m.alias || m.hostname}</span>
+                            <span className="shrink-0 font-mono text-[10px] text-slate-400">
+                              {m.ip_address || "—"}
+                            </span>
+                          </button>
+                        ))
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
+          <div className="grid gap-3 lg:grid-cols-2">
+          <div className="sg-panel space-y-1.5 p-3.5">
+            <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-sky-400">
               Identificação &amp; Gestão do Ativo
             </h3>
             {[
@@ -323,19 +382,19 @@ export function AssetView({
               ["Local Físico", "local_fisico"],
               ["Status", "asset_status"],
             ].map(([lbl, key]) => (
-              <div key={key} className="grid grid-cols-[135px_1fr] items-center gap-2 text-xs">
-                <label className="text-slate-400">{lbl}</label>
+              <div key={key} className="grid grid-cols-[118px_1fr] items-center gap-1.5 text-[11px]">
+                <label className="truncate text-slate-400">{lbl}</label>
                 <input
-                  className="sg-input py-1.5 text-xs"
+                  className="sg-input h-7 px-2 py-0.5 text-[11px]"
                   value={String(form[key] ?? "")}
                   onChange={(e) => setField(key, e.target.value)}
                 />
               </div>
             ))}
-            <div className="grid grid-cols-[135px_1fr] items-center gap-2 text-xs">
+            <div className="grid grid-cols-[118px_1fr] items-center gap-1.5 text-[11px]">
               <label className="text-slate-400">Situação</label>
               <select
-                className="sg-input py-1.5 text-xs"
+                className="sg-input h-7 px-2 py-0.5 text-[11px]"
                 value={String(form.situacao || "Novo")}
                 onChange={(e) => setField("situacao", e.target.value)}
               >
@@ -344,10 +403,10 @@ export function AssetView({
                 ))}
               </select>
             </div>
-            <div className="grid grid-cols-[135px_1fr] items-center gap-2 text-xs">
+            <div className="grid grid-cols-[118px_1fr] items-center gap-1.5 text-[11px]">
               <label className="text-slate-400">Classe</label>
               <select
-                className="sg-input py-1.5 text-xs"
+                className="sg-input h-7 px-2 py-0.5 text-[11px]"
                 value={String(form.classe || "DESKTOP")}
                 onChange={(e) => setField("classe", e.target.value)}
               >
@@ -526,18 +585,18 @@ export function AssetView({
                 })()}
               </div>
             </div>
-            <div className="grid grid-cols-[135px_1fr] gap-2 text-xs">
-              <label className="pt-1.5 text-slate-400">Observações</label>
+            <div className="grid grid-cols-[118px_1fr] gap-1.5 text-[11px]">
+              <label className="pt-1 text-slate-400">Observações</label>
               <textarea
-                className="sg-input min-h-[70px] py-1.5 text-xs"
+                className="sg-input min-h-[48px] px-2 py-1 text-[11px]"
                 value={String(form.observacoes || "")}
                 onChange={(e) => setField("observacoes", e.target.value)}
               />
             </div>
           </div>
 
-          <div className="sg-panel space-y-2.5 p-5">
-            <h3 className="mb-3 text-xs font-semibold uppercase tracking-wide text-sky-400">
+          <div className="sg-panel space-y-1.5 p-3.5">
+            <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-sky-400">
               Hardware &amp; Rede (Coletado pelo Agente)
             </h3>
             {[
@@ -573,11 +632,12 @@ export function AssetView({
               ],
               ["Versão Agente", host.agent_version || "Sem agente"],
             ].map(([lbl, val]) => (
-              <div key={lbl} className="grid grid-cols-[135px_1fr] items-center gap-2 text-xs">
-                <span className="text-slate-400">{lbl}</span>
-                <input className="sg-input py-1.5 font-mono text-xs text-slate-200" value={val} readOnly />
+              <div key={lbl} className="grid grid-cols-[118px_1fr] items-center gap-1.5 text-[11px]">
+                <span className="truncate text-slate-400">{lbl}</span>
+                <input className="sg-input h-7 px-2 py-0.5 font-mono text-[11px] text-slate-200" value={val} readOnly />
               </div>
             ))}
+          </div>
           </div>
         </div>
       )}
@@ -934,7 +994,27 @@ export function AssetView({
         const ramSlots = inv.ram_slots || [];
         const physDisks = inv.physical_disks || [];
         const disksList = inv.disks || [];
-        const ifacesList = inv.interfaces || [];
+        const rawIfacesList = inv.interfaces || [];
+        const isVirtualOrInactive = (ifc: { name?: string; ip?: string }) => {
+          const name = String(ifc.name || "").toLowerCase();
+          const ip = String(ifc.ip || "").trim();
+          if (!ip || ip === "0.0.0.0" || ip === "::1" || ip.startsWith("127.") || ip.startsWith("169.254.")) return true;
+          if (
+            name.includes("loopback") ||
+            name.includes("bluetooth") ||
+            name.includes("vethernet") ||
+            name.includes("conexão local*") ||
+            name.includes("local area connection*") ||
+            name.includes("isatap") ||
+            name.includes("teredo")
+          ) {
+            return true;
+          }
+          return false;
+        };
+        const activeIfacesList = rawIfacesList.filter((ifc) => !isVirtualOrInactive(ifc));
+        const ifacesList = showAllAdapters || activeIfacesList.length === 0 ? rawIfacesList : activeIfacesList;
+        const hiddenIfacesCount = Math.max(0, rawIfacesList.length - activeIfacesList.length);
         const fixMojibake = (s: string) =>
           s
             .replace(/Usu\uFFFDrio/gi, "Usuário")
@@ -945,6 +1025,8 @@ export function AssetView({
           privilege: fixMojibake(String(p.privilege || "")),
         }));
         const printersList = inv.printers || [];
+        const visiblePrintersList = showAllPrinters ? printersList : printersList.slice(0, 2);
+        const hiddenPrintersCount = Math.max(0, printersList.length - 2);
         const audioList = (inv.audio_devices || []).map((a) => fixMojibake(String(a || "")));
         const gpusList = inv.gpus || [];
         const monitorsList = inv.monitors || [];
@@ -1120,7 +1202,21 @@ export function AssetView({
 
               {/* Tabela Adaptadores de Rede */}
               <div className="space-y-1.5 text-xs">
-                <h4 className="border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Adaptadores de Rede ({ifacesList.length})</h4>
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-1">
+                  <h4 className="font-semibold uppercase tracking-wide text-emerald-400">
+                    Adaptadores de Rede ({ifacesList.length}
+                    {hiddenIfacesCount > 0 && !showAllAdapters ? ` ativos · ${hiddenIfacesCount} ocultos` : ""})
+                  </h4>
+                  {hiddenIfacesCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setShowAllAdapters((v) => !v)}
+                      className="no-print text-[11px] font-medium text-sky-400 hover:underline"
+                    >
+                      {showAllAdapters ? "Ocultar virtuais / inativos" : `Mostrar todos (${rawIfacesList.length})`}
+                    </button>
+                  )}
+                </div>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left">
                     <thead className="border-b border-slate-800 text-slate-400">
@@ -1149,11 +1245,24 @@ export function AssetView({
                 </div>
 
                 <div className="space-y-1.5 text-xs">
-                  <h4 className="border-b border-slate-800 pb-1 font-semibold uppercase tracking-wide text-emerald-400">Impressoras ({printersList.length})</h4>
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-1">
+                    <h4 className="font-semibold uppercase tracking-wide text-emerald-400">
+                      Impressoras ({printersList.length})
+                    </h4>
+                    {hiddenPrintersCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowAllPrinters((v) => !v)}
+                        className="no-print text-[11px] font-medium text-sky-400 hover:underline"
+                      >
+                        {showAllPrinters ? "Mostrar menos" : `+ Mostrar mais (${hiddenPrintersCount})`}
+                      </button>
+                    )}
+                  </div>
                   <table className="w-full text-left">
                     <thead className="border-b border-slate-800 text-slate-400"><tr><th className="py-1">Impressora</th><th className="py-1">Porta</th></tr></thead>
                     <tbody className="divide-y divide-slate-800/70">
-                      {!printersList.length ? <tr><td colSpan={2} className="py-2 text-slate-500">Nenhuma impressora.</td></tr> : printersList.map((p, i) => (
+                      {!visiblePrintersList.length ? <tr><td colSpan={2} className="py-2 text-slate-500">Nenhuma impressora.</td></tr> : visiblePrintersList.map((p, i) => (
                         <tr key={i}><td className="py-1 text-white">{p.name}</td><td className="py-1 font-mono">{p.port || "—"}</td></tr>
                       ))}
                     </tbody>

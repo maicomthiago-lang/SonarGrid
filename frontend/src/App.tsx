@@ -494,6 +494,8 @@ export function App() {
         {view === "asset" && activeHostId && (
           <AssetView
             hostId={activeHostId}
+            hosts={hosts}
+            onSelectHost={openHost}
             onBack={() => setView("hosts")}
             onSaved={refreshAll}
             onToast={showToast}
