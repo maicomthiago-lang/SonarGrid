@@ -127,10 +127,11 @@ export function SoftwareView({
         <div className="flex flex-wrap items-center gap-2">
           <ColumnPicker
             options={SOFTWARE_COLUMNS}
+            order={colVis.order}
             visibleKeys={colVis.visibleKeys}
-            onToggle={colVis.toggle}
-            onShowAll={colVis.showAll}
-            onReset={colVis.reset}
+            defaultOrder={colVis.defaultOrder}
+            defaultVisible={colVis.defaultVisible}
+            onSave={colVis.saveConfig}
           />
           <button
             type="button"
@@ -225,58 +226,47 @@ export function SoftwareView({
           <table className="w-full border-collapse text-left text-xs">
             <thead className="bg-slate-900/60 text-slate-300">
               <tr className="border-b border-slate-800">
-                {colVis.isVisible("name") && (
-                  <th className="cursor-pointer px-4 py-2.5 font-semibold" onClick={() => toggleSort("name")}>
-                    Software <SortIcon col="name" />
-                  </th>
-                )}
-                {colVis.isVisible("version") && (
-                  <th className="cursor-pointer px-3 py-2.5 font-semibold" onClick={() => toggleSort("version")}>
-                    Versão <SortIcon col="version" />
-                  </th>
-                )}
-                {colVis.isVisible("publisher") && (
-                  <th className="cursor-pointer px-3 py-2.5 font-semibold" onClick={() => toggleSort("publisher")}>
-                    Fabricante (Publisher) <SortIcon col="publisher" />
-                  </th>
-                )}
-                {colVis.isVisible("type") && (
-                  <th className="cursor-pointer px-3 py-2.5 font-semibold" onClick={() => toggleSort("type")}>
-                    Tipo <SortIcon col="type" />
-                  </th>
-                )}
-                {colVis.isVisible("platform") && (
-                  <th className="px-3 py-2.5 font-semibold">Plataforma</th>
-                )}
-                {colVis.isVisible("total") && (
-                  <th className="cursor-pointer px-4 py-2.5 text-right font-semibold" onClick={() => toggleSort("total")}>
-                    Total <SortIcon col="total" />
-                  </th>
-                )}
-                {colVis.isVisible("hosts") && (
-                  <th className="px-3 py-2.5 font-semibold">Hosts</th>
-                )}
+                {colVis.visibleKeys.map((key) => {
+                  const meta: Record<string, { label: string; sort?: SortKey; cls?: string }> = {
+                    name: { label: "Software", sort: "name", cls: "px-4 py-2.5" },
+                    version: { label: "Versão", sort: "version", cls: "px-3 py-2.5" },
+                    publisher: { label: "Fabricante (Publisher)", sort: "publisher", cls: "px-3 py-2.5" },
+                    type: { label: "Tipo", sort: "type", cls: "px-3 py-2.5" },
+                    platform: { label: "Plataforma", cls: "px-3 py-2.5" },
+                    total: { label: "Total", sort: "total", cls: "px-4 py-2.5 text-right" },
+                    hosts: { label: "Hosts", cls: "px-3 py-2.5" },
+                  };
+                  const m = meta[key];
+                  if (!m) return null;
+                  return (
+                    <th
+                      key={key}
+                      className={`${m.sort ? "cursor-pointer" : ""} ${m.cls || "px-3 py-2.5"} font-semibold`}
+                      onClick={() => m.sort && toggleSort(m.sort)}
+                    >
+                      {m.label} {m.sort && <SortIcon col={m.sort} />}
+                    </th>
+                  );
+                })}
               </tr>
               <tr className="border-b border-slate-800/80 bg-slate-950/50">
-                {(["name", "version", "publisher", "type", "platform", "total", "hosts"] as const)
-                  .filter((field) => colVis.isVisible(field))
-                  .map((field) => (
-                    <th key={field} className="px-2 py-1.5 font-normal">
-                      <div className="relative">
-                        <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-500" />
-                        <input
-                          type="text"
-                          value={colFilter[field]}
-                          onChange={(e) => {
-                            setColFilter((f) => ({ ...f, [field]: e.target.value }));
-                            setPage(1);
-                          }}
-                          placeholder="Filtrar..."
-                          className="w-full rounded border border-slate-800 bg-sg-bg py-1 pl-6 pr-2 text-xs text-slate-200 placeholder:text-slate-600 focus:border-emerald-500/60 focus:outline-none"
-                        />
-                      </div>
-                    </th>
-                  ))}
+                {colVis.visibleKeys.map((field) => (
+                  <th key={field} className="px-2 py-1.5 font-normal">
+                    <div className="relative">
+                      <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-500" />
+                      <input
+                        type="text"
+                        value={colFilter[field as keyof typeof colFilter] || ""}
+                        onChange={(e) => {
+                          setColFilter((f) => ({ ...f, [field]: e.target.value }));
+                          setPage(1);
+                        }}
+                        placeholder="Filtrar..."
+                        className="w-full rounded border border-slate-800 bg-sg-bg py-1 pl-6 pr-2 text-xs text-slate-200 placeholder:text-slate-600 focus:border-emerald-500/60 focus:outline-none"
+                      />
+                    </div>
+                  </th>
+                ))}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/60">
@@ -302,33 +292,53 @@ export function SoftwareView({
                     className="cursor-pointer transition hover:bg-emerald-500/10"
                     title={`Clique para listar os ${item.total} host(s) com ${item.name}`}
                   >
-                    {colVis.isVisible("name") && (
-                      <td className="px-4 py-2.5 font-medium text-emerald-300 hover:underline">{item.name}</td>
-                    )}
-                    {colVis.isVisible("version") && (
-                      <td className="px-3 py-2.5 font-mono text-slate-300">{item.version || "—"}</td>
-                    )}
-                    {colVis.isVisible("publisher") && (
-                      <td className="px-3 py-2.5 text-slate-300">{item.publisher || "—"}</td>
-                    )}
-                    {colVis.isVisible("type") && (
-                      <td className="px-3 py-2.5">
-                        <span className="inline-flex rounded border border-slate-700/80 bg-slate-800/60 px-2 py-0.5 text-[11px] text-slate-200">
-                          {item.type}
-                        </span>
-                      </td>
-                    )}
-                    {colVis.isVisible("platform") && (
-                      <td className="px-3 py-2.5 capitalize text-slate-300">{item.platform || "—"}</td>
-                    )}
-                    {colVis.isVisible("total") && (
-                      <td className="px-4 py-2.5 text-right font-mono font-bold text-white">{item.total}</td>
-                    )}
-                    {colVis.isVisible("hosts") && (
-                      <td className="max-w-[260px] truncate px-3 py-2.5 text-slate-400" title={item.host_names.join(", ")}>
-                        {item.host_names.join(", ") || "—"}
-                      </td>
-                    )}
+                    {colVis.visibleKeys.map((key) => {
+                      if (key === "name")
+                        return (
+                          <td key={key} className="px-4 py-2.5 font-medium text-emerald-300 hover:underline">
+                            {item.name}
+                          </td>
+                        );
+                      if (key === "version")
+                        return (
+                          <td key={key} className="px-3 py-2.5 font-mono text-slate-300">
+                            {item.version || "—"}
+                          </td>
+                        );
+                      if (key === "publisher")
+                        return (
+                          <td key={key} className="px-3 py-2.5 text-slate-300">
+                            {item.publisher || "—"}
+                          </td>
+                        );
+                      if (key === "type")
+                        return (
+                          <td key={key} className="px-3 py-2.5">
+                            <span className="inline-flex rounded border border-slate-700/80 bg-slate-800/60 px-2 py-0.5 text-[11px] text-slate-200">
+                              {item.type}
+                            </span>
+                          </td>
+                        );
+                      if (key === "platform")
+                        return (
+                          <td key={key} className="px-3 py-2.5 capitalize text-slate-300">
+                            {item.platform || "—"}
+                          </td>
+                        );
+                      if (key === "total")
+                        return (
+                          <td key={key} className="px-4 py-2.5 text-right font-mono font-bold text-white">
+                            {item.total}
+                          </td>
+                        );
+                      if (key === "hosts")
+                        return (
+                          <td key={key} className="max-w-[260px] truncate px-3 py-2.5 text-slate-400" title={item.host_names.join(", ")}>
+                            {item.host_names.join(", ") || "—"}
+                          </td>
+                        );
+                      return null;
+                    })}
                   </tr>
                 ))}
             </tbody>

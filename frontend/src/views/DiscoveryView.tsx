@@ -540,10 +540,11 @@ export function DiscoveryView({
             </button>
             <ColumnPicker
               options={DISCOVERY_COLUMNS}
+              order={colVis.order}
               visibleKeys={colVis.visibleKeys}
-              onToggle={colVis.toggle}
-              onShowAll={colVis.showAll}
-              onReset={colVis.reset}
+              defaultOrder={colVis.defaultOrder}
+              defaultVisible={colVis.defaultVisible}
+              onSave={colVis.saveConfig}
             />
             <span className="sg-badge bg-sky-500/15 text-sky-400">{rows.length} dispositivos</span>
           </div>
@@ -633,45 +634,52 @@ export function DiscoveryView({
                     className="accent-emerald-500"
                   />
                 </th>
-                {colVis.isVisible("ip") && <th className="px-3 py-2.5">IP</th>}
-                {colVis.isVisible("type") && <th className="px-3 py-2.5">Tipo</th>}
-                {colVis.isVisible("hostname") && <th className="px-3 py-2.5">Hostname</th>}
-                {colVis.isVisible("vendor") && <th className="px-3 py-2.5">Fabricante</th>}
-                {colVis.isVisible("model") && <th className="px-3 py-2.5">Modelo</th>}
-                {colVis.isVisible("domain") && <th className="px-3 py-2.5">Domínio</th>}
-                {colVis.isVisible("group") && <th className="px-3 py-2.5">Grupo / Local</th>}
-                {colVis.isVisible("subnet") && <th className="px-3 py-2.5">Sub-rede</th>}
-                {colVis.isVisible("mac") && <th className="px-3 py-2.5">MAC</th>}
-                {colVis.isVisible("latency") && <th className="px-3 py-2.5">Latência</th>}
-                {colVis.isVisible("ports") && <th className="px-3 py-2.5">Portas</th>}
-                {colVis.isVisible("http") && <th className="px-3 py-2.5">Serviço / Web</th>}
-                {colVis.isVisible("created") && <th className="px-3 py-2.5">Criado em</th>}
-                {colVis.isVisible("direct") && <th className="px-3 py-2.5">Últ. Scan Direto</th>}
-                {colVis.isVisible("indirect") && <th className="px-3 py-2.5">Últ. Scan LAN</th>}
-                {colVis.isVisible("agent") && <th className="px-3 py-2.5">Agente SonarGrid</th>}
+                {colVis.visibleKeys.map((key) => {
+                  const labels: Record<string, string> = {
+                    ip: "IP",
+                    type: "Tipo",
+                    hostname: "Hostname",
+                    vendor: "Fabricante",
+                    model: "Modelo",
+                    domain: "Domínio",
+                    group: "Grupo / Local",
+                    subnet: "Sub-rede",
+                    mac: "MAC",
+                    latency: "Latência",
+                    ports: "Portas",
+                    http: "Serviço / Web",
+                    created: "Criado em",
+                    direct: "Últ. Scan Direto",
+                    indirect: "Últ. Scan LAN",
+                    agent: "Agente SonarGrid",
+                  };
+                  return (
+                    <th key={key} className="px-3 py-2.5 whitespace-nowrap">
+                      {labels[key] || key}
+                    </th>
+                  );
+                })}
               </tr>
               {isV2 && (
                 <tr className="border-t border-slate-800/80 bg-slate-950/60 normal-case">
                   <th />
-                  {["ip", "type", "hostname", "vendor", "model", "domain", "group", "subnet", "mac", "latency", "ports", "http", "created", "direct", "indirect", "agent"].map((key) =>
-                    colVis.isVisible(key) ? (
-                      <th key={key} className="px-2 py-1.5 font-normal">
-                        <div className="relative">
-                          <Search size={11} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-500" />
-                          <input
-                            type="text"
-                            value={colFilter[key] || ""}
-                            onChange={(e) => {
-                              setColFilter((f) => ({ ...f, [key]: e.target.value }));
-                              setPage(1);
-                            }}
-                            placeholder="Filtrar..."
-                            className="w-full min-w-[76px] rounded border border-slate-800 bg-sg-bg py-1 pl-5 pr-1.5 text-[11px] text-slate-200 placeholder:text-slate-600 focus:border-emerald-500/60 focus:outline-none"
-                          />
-                        </div>
-                      </th>
-                    ) : null,
-                  )}
+                  {colVis.visibleKeys.map((key) => (
+                    <th key={key} className="px-2 py-1.5 font-normal">
+                      <div className="relative">
+                        <Search size={11} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-500" />
+                        <input
+                          type="text"
+                          value={colFilter[key] || ""}
+                          onChange={(e) => {
+                            setColFilter((f) => ({ ...f, [key]: e.target.value }));
+                            setPage(1);
+                          }}
+                          placeholder="Filtrar..."
+                          className="w-full min-w-[76px] rounded border border-slate-800 bg-sg-bg py-1 pl-5 pr-1.5 text-[11px] text-slate-200 placeholder:text-slate-600 focus:border-emerald-500/60 focus:outline-none"
+                        />
+                      </div>
+                    </th>
+                  ))}
                 </tr>
               )}
             </thead>
@@ -698,120 +706,155 @@ export function DiscoveryView({
                         className="accent-emerald-500"
                       />
                     </td>
-                    {colVis.isVisible("ip") && (
-                      <td className="px-3 py-2.5 font-mono font-semibold text-white">{r.ip_address}</td>
-                    )}
-                    {colVis.isVisible("type") && (
-                      <td className="px-3 py-2.5">
-                        {r.device_type ? (
-                          <span className="sg-badge bg-sky-500/15 text-sky-400">{r.device_type}</span>
-                        ) : (
-                          "—"
-                        )}
-                      </td>
-                    )}
-                    {colVis.isVisible("hostname") && (
-                      <td className="px-3 py-2.5 text-slate-200">{r.hostname || "—"}</td>
-                    )}
-                    {colVis.isVisible("vendor") && (
-                      <td className="px-3 py-2.5 text-slate-300">{r.vendor || "—"}</td>
-                    )}
-                    {colVis.isVisible("model") && (
-                      <td className="px-3 py-2.5 text-slate-300">{r.model || "—"}</td>
-                    )}
-                    {colVis.isVisible("domain") && (
-                      <td className="px-3 py-2.5 text-slate-300">{r.domain || "—"}</td>
-                    )}
-                    {colVis.isVisible("group") && (
-                      <td className="px-3 py-2.5 text-slate-300">{r.group_location || "—"}</td>
-                    )}
-                    {colVis.isVisible("subnet") && (
-                      <td className="px-3 py-2.5 font-mono text-slate-400">{r.subnet || "—"}</td>
-                    )}
-                    {colVis.isVisible("mac") && (
-                      <td className="px-3 py-2.5 font-mono text-slate-400">{r.mac_address || "—"}</td>
-                    )}
-                    {colVis.isVisible("latency") && (
-                      <td className="px-3 py-2.5 text-slate-300">
-                        {r.latency_ms != null ? `${r.latency_ms} ms` : "—"}
-                      </td>
-                    )}
-                    {colVis.isVisible("ports") && (
-                      <td className="px-3 py-2.5">
-                        <div className="flex flex-wrap gap-1">
-                          {(r.open_ports || []).length
-                            ? r.open_ports.map((p) => (
-                                <span key={p} className="sg-badge bg-slate-800 font-mono text-[10px] text-slate-300">
-                                  {p}
-                                </span>
-                              ))
-                            : "—"}
-                        </div>
-                      </td>
-                    )}
-                    {colVis.isVisible("http") && (
-                      <td className="max-w-[180px] truncate px-3 py-2.5 text-slate-400" title={r.http_title || ""}>
-                        {r.http_title || "—"}
-                      </td>
-                    )}
-                    {colVis.isVisible("created") && (
-                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-400">
-                        {r.first_discovered_at ? formatTime(r.first_discovered_at) : "—"}
-                      </td>
-                    )}
-                    {colVis.isVisible("direct") && (
-                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-400">
-                        {r.last_direct_scan ? formatTime(r.last_direct_scan) : "—"}
-                      </td>
-                    )}
-                    {colVis.isVisible("indirect") && (
-                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-400">
-                        {r.last_indirect_scan || r.discovered_at
-                          ? formatTime(r.last_indirect_scan || r.discovered_at!)
-                          : "—"}
-                      </td>
-                    )}
-                    {colVis.isVisible("agent") && (
-                      <td className="px-3 py-2.5">
-                      {r.has_agent && r.agent_host_id ? (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            className="sg-btn sg-btn-sm"
-                            onClick={() => onOpenHost(r.agent_host_id!)}
-                          >
-                            <StatusBadge status={r.agent_status} /> {r.agent_hostname || ""}
-                          </button>
-                          <button
-                            type="button"
-                            className="sg-btn sg-btn-sm"
-                            onClick={() => openModal([r.ip_address])}
-                          >
-                            Atualizar
-                          </button>
-                        </div>
-                      ) : (
-                        <div className="flex flex-wrap gap-1.5">
-                          {r.asset_host_id && (
-                            <button
-                              type="button"
-                              className="sg-btn sg-btn-sm"
-                              onClick={() => onOpenHost(r.asset_host_id!)}
-                            >
-                              Editar ativo
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            className="sg-btn sg-btn-sm"
-                            onClick={() => openModal([r.ip_address])}
-                          >
-                            Instalar
-                          </button>
-                        </div>
-                      )}
-                    </td>
-                    )}
+                    {colVis.visibleKeys.map((key) => {
+                      if (key === "ip")
+                        return (
+                          <td key={key} className="px-3 py-2.5 font-mono font-semibold text-white">
+                            {r.ip_address}
+                          </td>
+                        );
+                      if (key === "type")
+                        return (
+                          <td key={key} className="px-3 py-2.5">
+                            {r.device_type ? (
+                              <span className="sg-badge bg-sky-500/15 text-sky-400">{r.device_type}</span>
+                            ) : (
+                              "—"
+                            )}
+                          </td>
+                        );
+                      if (key === "hostname")
+                        return (
+                          <td key={key} className="px-3 py-2.5 text-slate-200">
+                            {r.hostname || "—"}
+                          </td>
+                        );
+                      if (key === "vendor")
+                        return (
+                          <td key={key} className="px-3 py-2.5 text-slate-300">
+                            {r.vendor || "—"}
+                          </td>
+                        );
+                      if (key === "model")
+                        return (
+                          <td key={key} className="px-3 py-2.5 text-slate-300">
+                            {r.model || "—"}
+                          </td>
+                        );
+                      if (key === "domain")
+                        return (
+                          <td key={key} className="px-3 py-2.5 text-slate-300">
+                            {r.domain || "—"}
+                          </td>
+                        );
+                      if (key === "group")
+                        return (
+                          <td key={key} className="px-3 py-2.5 text-slate-300">
+                            {r.group_location || "—"}
+                          </td>
+                        );
+                      if (key === "subnet")
+                        return (
+                          <td key={key} className="px-3 py-2.5 font-mono text-slate-400">
+                            {r.subnet || "—"}
+                          </td>
+                        );
+                      if (key === "mac")
+                        return (
+                          <td key={key} className="px-3 py-2.5 font-mono text-slate-400">
+                            {r.mac_address || "—"}
+                          </td>
+                        );
+                      if (key === "latency")
+                        return (
+                          <td key={key} className="px-3 py-2.5 text-slate-300">
+                            {r.latency_ms != null ? `${r.latency_ms} ms` : "—"}
+                          </td>
+                        );
+                      if (key === "ports")
+                        return (
+                          <td key={key} className="px-3 py-2.5">
+                            <div className="flex flex-wrap gap-1">
+                              {(r.open_ports || []).length
+                                ? r.open_ports.map((p) => (
+                                    <span key={p} className="sg-badge bg-slate-800 font-mono text-[10px] text-slate-300">
+                                      {p}
+                                    </span>
+                                  ))
+                                : "—"}
+                            </div>
+                          </td>
+                        );
+                      if (key === "http")
+                        return (
+                          <td key={key} className="max-w-[180px] truncate px-3 py-2.5 text-slate-400" title={r.http_title || ""}>
+                            {r.http_title || "—"}
+                          </td>
+                        );
+                      if (key === "created")
+                        return (
+                          <td key={key} className="whitespace-nowrap px-3 py-2.5 text-slate-400">
+                            {r.first_discovered_at ? formatTime(r.first_discovered_at) : "—"}
+                          </td>
+                        );
+                      if (key === "direct")
+                        return (
+                          <td key={key} className="whitespace-nowrap px-3 py-2.5 text-slate-400">
+                            {r.last_direct_scan ? formatTime(r.last_direct_scan) : "—"}
+                          </td>
+                        );
+                      if (key === "indirect")
+                        return (
+                          <td key={key} className="whitespace-nowrap px-3 py-2.5 text-slate-400">
+                            {r.last_indirect_scan || r.discovered_at
+                              ? formatTime(r.last_indirect_scan || r.discovered_at!)
+                              : "—"}
+                          </td>
+                        );
+                      if (key === "agent")
+                        return (
+                          <td key={key} className="px-3 py-2.5">
+                            {r.has_agent && r.agent_host_id ? (
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  className="sg-btn sg-btn-sm"
+                                  onClick={() => onOpenHost(r.agent_host_id!)}
+                                >
+                                  <StatusBadge status={r.agent_status} /> {r.agent_hostname || ""}
+                                </button>
+                                <button
+                                  type="button"
+                                  className="sg-btn sg-btn-sm"
+                                  onClick={() => openModal([r.ip_address])}
+                                >
+                                  Atualizar
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex flex-wrap gap-1.5">
+                                {r.asset_host_id && (
+                                  <button
+                                    type="button"
+                                    className="sg-btn sg-btn-sm"
+                                    onClick={() => onOpenHost(r.asset_host_id!)}
+                                  >
+                                    Editar ativo
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  className="sg-btn sg-btn-sm"
+                                  onClick={() => openModal([r.ip_address])}
+                                >
+                                  Instalar
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        );
+                      return null;
+                    })}
                   </tr>
                 ))
               )}

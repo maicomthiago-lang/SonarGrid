@@ -398,10 +398,11 @@ export function ComputersView({
         </button>
         <ColumnPicker
           options={COMPUTER_COLUMNS}
+          order={colVis.order}
           visibleKeys={colVis.visibleKeys}
-          onToggle={colVis.toggle}
-          onShowAll={colVis.showAll}
-          onReset={colVis.reset}
+          defaultOrder={colVis.defaultOrder}
+          defaultVisible={colVis.defaultVisible}
+          onSave={colVis.saveConfig}
         />
         {selectedIds.size > 0 && (
           <button
@@ -468,231 +469,77 @@ export function ComputersView({
                     className="accent-emerald-500"
                   />
                 </th>
-                {colVis.isVisible("situacao") && <th className="px-3 py-2.5">Situação</th>}
-                {colVis.isVisible("nome") && <th className="px-3 py-2.5">Nome</th>}
-                {colVis.isVisible("classe") && <th className="px-3 py-2.5">Classe</th>}
-                {colVis.isVisible("performance") && <th className="px-3 py-2.5">Performance</th>}
-                {colVis.isVisible("last_seen") && <th className="px-3 py-2.5">Último inventário</th>}
-                {colVis.isVisible("local") && <th className="px-3 py-2.5">Local</th>}
-                {colVis.isVisible("ip") && <th className="px-3 py-2.5">IP</th>}
-                {colVis.isVisible("manufacturer") && <th className="px-3 py-2.5">Fabricante</th>}
-                {colVis.isVisible("model") && <th className="px-3 py-2.5">Modelo</th>}
-                {colVis.isVisible("os") && <th className="px-3 py-2.5">SO</th>}
-                {colVis.isVisible("agent") && <th className="px-3 py-2.5">Agente</th>}
-                {colVis.isVisible("version") && <th className="px-3 py-2.5">Versão</th>}
-                {colVis.isVisible("mac") && <th className="px-3 py-2.5">MAC</th>}
-                {colVis.isVisible("domain") && <th className="px-3 py-2.5">Domínio</th>}
-                {colVis.isVisible("user") && <th className="px-3 py-2.5">Usuário</th>}
-                {colVis.isVisible("patrimonio") && <th className="px-3 py-2.5">Patrimônio</th>}
-                {colVis.isVisible("serial") && <th className="px-3 py-2.5">Serial</th>}
-                {colVis.isVisible("cpu") && <th className="px-3 py-2.5">CPU</th>}
-                {colVis.isVisible("ram") && <th className="px-3 py-2.5">RAM</th>}
-                {colVis.isVisible("disk") && <th className="px-3 py-2.5">Disco</th>}
-                {colVis.isVisible("acoes") && <th className="no-print px-3 py-2.5 text-right">Ações</th>}
+                {colVis.visibleKeys.map((key) => {
+                  const labels: Record<string, string> = {
+                    situacao: "Situação",
+                    nome: "Nome",
+                    classe: "Classe",
+                    performance: "Performance",
+                    last_seen: "Último inventário",
+                    local: "Local",
+                    ip: "IP",
+                    manufacturer: "Fabricante",
+                    model: "Modelo",
+                    os: "SO",
+                    agent: "Agente",
+                    version: "Versão",
+                    mac: "MAC",
+                    domain: "Domínio",
+                    user: "Usuário",
+                    patrimonio: "Patrimônio",
+                    serial: "Serial",
+                    cpu: "CPU",
+                    ram: "RAM",
+                    disk: "Disco",
+                    acoes: "Ações",
+                  };
+                  return (
+                    <th
+                      key={key}
+                      className={`px-3 py-2.5 ${key === "acoes" ? "no-print text-right" : ""}`}
+                    >
+                      {labels[key] || key}
+                    </th>
+                  );
+                })}
               </tr>
               <tr className="bg-slate-950/60 normal-case">
                 <th />
-                {colVis.isVisible("situacao") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="Situação"
-                      value={colFilters.situacao || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, situacao: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("nome") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="Filtrar nome"
-                      value={colFilters.nome || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, nome: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("classe") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="Classe"
-                      value={colFilters.classe || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, classe: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("performance") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="Performance"
-                      value={colFilters.performance || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, performance: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("last_seen") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="Data/hora"
-                      value={colFilters.last_seen || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, last_seen: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("local") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="Local"
-                      value={colFilters.local || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, local: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("ip") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="IP"
-                      value={colFilters.ip || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, ip: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("manufacturer") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="Fabricante"
-                      value={colFilters.manufacturer || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, manufacturer: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("model") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="Modelo"
-                      value={colFilters.model || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, model: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("os") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="SO"
-                      value={colFilters.os || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, os: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("agent") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="Agente"
-                      value={colFilters.agent || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, agent: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("version") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="Versão"
-                      value={colFilters.version || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, version: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("mac") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="MAC"
-                      value={colFilters.mac || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, mac: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("domain") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="Domínio"
-                      value={colFilters.domain || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, domain: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("user") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="Usuário"
-                      value={colFilters.user || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, user: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("patrimonio") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="Patrimônio"
-                      value={colFilters.patrimonio || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, patrimonio: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("serial") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="Serial"
-                      value={colFilters.serial || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, serial: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("cpu") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="CPU %"
-                      value={colFilters.cpu || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, cpu: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("ram") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="RAM %"
-                      value={colFilters.ram || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, ram: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("disk") && (
-                  <th className="p-1.5">
-                    <input
-                      className="sg-input py-1 text-[11px]"
-                      placeholder="Disco %"
-                      value={colFilters.disk || ""}
-                      onChange={(e) => setColFilters({ ...colFilters, disk: e.target.value })}
-                    />
-                  </th>
-                )}
-                {colVis.isVisible("acoes") && <th className="no-print" />}
+                {colVis.visibleKeys.map((key) => {
+                  if (key === "acoes") return <th key={key} className="no-print" />;
+                  const placeholders: Record<string, string> = {
+                    situacao: "Situação",
+                    nome: "Filtrar nome",
+                    classe: "Classe",
+                    performance: "Performance",
+                    last_seen: "Data/hora",
+                    local: "Local",
+                    ip: "IP",
+                    manufacturer: "Fabricante",
+                    model: "Modelo",
+                    os: "SO",
+                    agent: "Agente",
+                    version: "Versão",
+                    mac: "MAC",
+                    domain: "Domínio",
+                    user: "Usuário",
+                    patrimonio: "Patrimônio",
+                    serial: "Serial",
+                    cpu: "CPU %",
+                    ram: "RAM %",
+                    disk: "Disco %",
+                  };
+                  return (
+                    <th key={key} className="p-1.5">
+                      <input
+                        className="sg-input py-1 text-[11px]"
+                        placeholder={placeholders[key] || "Filtrar..."}
+                        value={colFilters[key] || ""}
+                        onChange={(e) => setColFilters({ ...colFilters, [key]: e.target.value })}
+                      />
+                    </th>
+                  );
+                })}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70">
@@ -718,164 +565,210 @@ export function ComputersView({
                         className="accent-emerald-500"
                       />
                     </td>
-                    {colVis.isVisible("situacao") && (
-                      <td className="px-3 py-2.5">
-                        <span className="sg-badge bg-slate-800 text-slate-300">{h.situacao || "Novo"}</span>
-                      </td>
-                    )}
-                    {colVis.isVisible("nome") && (
-                      <td className="px-3 py-2.5">
-                        <button
-                          type="button"
-                          onClick={() => onOpenHost(h.id)}
-                          className="font-semibold text-emerald-400 hover:underline"
-                        >
-                          {h.alias || h.hostname}
-                        </button>
-                      </td>
-                    )}
-                    {colVis.isVisible("classe") && (
-                      <td className="px-3 py-2.5">
-                        <span className="sg-badge bg-sky-500/15 text-sky-400">{h.classe || "DESKTOP"}</span>
-                      </td>
-                    )}
-                    {colVis.isVisible("performance") && (
-                      <td className="px-3 py-2.5">
-                        <PerfBadge label={h.performance_label} />
-                      </td>
-                    )}
-                    {colVis.isVisible("last_seen") && (
-                      <td className="px-3 py-2.5 whitespace-nowrap text-slate-400">{formatTime(h.last_seen)}</td>
-                    )}
-                    {colVis.isVisible("local") && (
-                      <td className="px-3 py-2.5 text-slate-300">{h.local_nome || h.group_name || "—"}</td>
-                    )}
-                    {colVis.isVisible("ip") && (
-                      <td className="px-3 py-2.5 font-mono text-slate-200">{h.ip_address || "—"}</td>
-                    )}
-                    {colVis.isVisible("manufacturer") && (
-                      <td className="px-3 py-2.5 text-slate-300">{h.manufacturer || "—"}</td>
-                    )}
-                    {colVis.isVisible("model") && (
-                      <td className="px-3 py-2.5 text-slate-300">{h.model || "—"}</td>
-                    )}
-                    {colVis.isVisible("os") && (
-                      <td className="px-3 py-2.5 text-slate-300">{h.os_name || "—"}</td>
-                    )}
-                    {colVis.isVisible("agent") && (
-                      <td className="px-3 py-2.5">
-                        {h.has_agent ? (
-                          <StatusBadge status={h.status} />
-                        ) : (
-                          <span className="sg-badge bg-slate-800 text-slate-400">Sem agente</span>
-                        )}
-                      </td>
-                    )}
-                    {colVis.isVisible("version") && (
-                      <td className="px-3 py-2.5 whitespace-nowrap">
-                        {!h.has_agent || !h.agent_version ? (
-                          <span className="text-slate-500">—</span>
-                        ) : (() => {
-                          const outdated = isVersionOutdated(h.agent_version, latestVersion);
-                          const hasLatest = Boolean(latestVersion);
-                          const effectiveStatus =
-                            h.update_status ||
-                            (!hasLatest ? null : outdated ? "outdated" : "up_to_date");
+                    {colVis.visibleKeys.map((key) => {
+                      if (key === "situacao")
+                        return (
+                          <td key={key} className="px-3 py-2.5">
+                            <span className="sg-badge bg-slate-800 text-slate-300">{h.situacao || "Novo"}</span>
+                          </td>
+                        );
+                      if (key === "nome")
+                        return (
+                          <td key={key} className="px-3 py-2.5">
+                            <button
+                              type="button"
+                              onClick={() => onOpenHost(h.id)}
+                              className="font-semibold text-emerald-400 hover:underline"
+                            >
+                              {h.alias || h.hostname}
+                            </button>
+                          </td>
+                        );
+                      if (key === "classe")
+                        return (
+                          <td key={key} className="px-3 py-2.5">
+                            <span className="sg-badge bg-sky-500/15 text-sky-400">{h.classe || "DESKTOP"}</span>
+                          </td>
+                        );
+                      if (key === "performance")
+                        return (
+                          <td key={key} className="px-3 py-2.5">
+                            <PerfBadge label={h.performance_label} />
+                          </td>
+                        );
+                      if (key === "last_seen")
+                        return (
+                          <td key={key} className="px-3 py-2.5 whitespace-nowrap text-slate-400">
+                            {formatTime(h.last_seen)}
+                          </td>
+                        );
+                      if (key === "local")
+                        return (
+                          <td key={key} className="px-3 py-2.5 text-slate-300">
+                            {h.local_nome || h.group_name || "—"}
+                          </td>
+                        );
+                      if (key === "ip")
+                        return (
+                          <td key={key} className="px-3 py-2.5 font-mono text-slate-200">
+                            {h.ip_address || "—"}
+                          </td>
+                        );
+                      if (key === "manufacturer")
+                        return (
+                          <td key={key} className="px-3 py-2.5 text-slate-300">
+                            {h.manufacturer || "—"}
+                          </td>
+                        );
+                      if (key === "model")
+                        return (
+                          <td key={key} className="px-3 py-2.5 text-slate-300">
+                            {h.model || "—"}
+                          </td>
+                        );
+                      if (key === "os")
+                        return (
+                          <td key={key} className="px-3 py-2.5 text-slate-300">
+                            {h.os_name || "—"}
+                          </td>
+                        );
+                      if (key === "agent")
+                        return (
+                          <td key={key} className="px-3 py-2.5">
+                            {h.has_agent ? (
+                              <StatusBadge status={h.status} />
+                            ) : (
+                              <span className="sg-badge bg-slate-800 text-slate-400">Sem agente</span>
+                            )}
+                          </td>
+                        );
+                      if (key === "version")
+                        return (
+                          <td key={key} className="px-3 py-2.5 whitespace-nowrap">
+                            {!h.has_agent || !h.agent_version ? (
+                              <span className="text-slate-500">—</span>
+                            ) : (() => {
+                              const outdated = isVersionOutdated(h.agent_version, latestVersion);
+                              const hasLatest = Boolean(latestVersion);
+                              const effectiveStatus =
+                                h.update_status ||
+                                (!hasLatest ? null : outdated ? "outdated" : "up_to_date");
 
-                          if (effectiveStatus === "up_to_date") {
-                            return (
-                              <span
-                                className="sg-badge inline-flex items-center gap-1 bg-emerald-500/15 font-mono text-emerald-300"
-                                title={`Atualizado — agente respondeu na última versão (v${latestVersion || h.agent_version})`}
+                              if (effectiveStatus === "up_to_date") {
+                                return (
+                                  <span
+                                    className="sg-badge inline-flex items-center gap-1 bg-emerald-500/15 font-mono text-emerald-300"
+                                    title={`Atualizado — agente respondeu na última versão (v${latestVersion || h.agent_version})`}
+                                  >
+                                    v{h.agent_version}
+                                    <ArrowUp size={13} className="text-emerald-400" strokeWidth={2.5} />
+                                  </span>
+                                );
+                              }
+                              if (effectiveStatus === "pending") {
+                                return (
+                                  <span
+                                    className="sg-badge inline-flex items-center gap-1 border border-orange-500/30 bg-orange-500/15 font-mono text-orange-300"
+                                    title={`Atualização v${latestVersion} enviada — aguardando confirmação do agente`}
+                                  >
+                                    v{h.agent_version}
+                                    <ArrowUp size={13} className="text-orange-400" strokeWidth={2.5} />
+                                  </span>
+                                );
+                              }
+                              if (effectiveStatus === "outdated") {
+                                return (
+                                  <span
+                                    className="sg-badge inline-flex items-center gap-1 border border-rose-500/30 bg-rose-500/15 font-mono text-rose-300"
+                                    title={`Versão ultrapassada — precisa atualizar para v${latestVersion}`}
+                                  >
+                                    v{h.agent_version}
+                                    <ArrowDown size={13} className="text-rose-400" strokeWidth={2.5} />
+                                  </span>
+                                );
+                              }
+                              return (
+                                <span className="sg-badge bg-slate-800 font-mono text-slate-300" title={h.agent_version}>
+                                  v{h.agent_version}
+                                </span>
+                              );
+                            })()}
+                          </td>
+                        );
+                      if (key === "mac")
+                        return (
+                          <td key={key} className="px-3 py-2.5 font-mono text-slate-400">
+                            {h.mac_address || "—"}
+                          </td>
+                        );
+                      if (key === "domain")
+                        return (
+                          <td key={key} className="px-3 py-2.5 text-slate-300">
+                            {h.domain || "—"}
+                          </td>
+                        );
+                      if (key === "user")
+                        return (
+                          <td key={key} className="px-3 py-2.5 text-slate-300">
+                            {h.logged_user || "—"}
+                          </td>
+                        );
+                      if (key === "patrimonio")
+                        return (
+                          <td key={key} className="px-3 py-2.5 text-slate-300">
+                            {h.patrimonio || "—"}
+                          </td>
+                        );
+                      if (key === "serial")
+                        return (
+                          <td key={key} className="px-3 py-2.5 font-mono text-slate-400">
+                            {h.serial_number || "—"}
+                          </td>
+                        );
+                      if (key === "cpu")
+                        return (
+                          <td key={key} className="px-3 py-2.5 font-mono text-slate-300">
+                            {h.last_cpu_pct != null ? `${h.last_cpu_pct}%` : "—"}
+                          </td>
+                        );
+                      if (key === "ram")
+                        return (
+                          <td key={key} className="px-3 py-2.5 font-mono text-slate-300">
+                            {h.last_ram_pct != null ? `${h.last_ram_pct}%` : "—"}
+                          </td>
+                        );
+                      if (key === "disk")
+                        return (
+                          <td key={key} className="px-3 py-2.5 font-mono text-slate-300">
+                            {h.last_disk_pct != null ? `${h.last_disk_pct}%` : "—"}
+                          </td>
+                        );
+                      if (key === "acoes")
+                        return (
+                          <td key={key} className="no-print px-3 py-2.5 text-right whitespace-nowrap">
+                            <div className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                className="sg-btn sg-btn-sm"
+                                title="Editar host"
+                                onClick={() => openEditModal(h)}
                               >
-                                v{h.agent_version}
-                                <ArrowUp size={13} className="text-emerald-400" strokeWidth={2.5} />
-                              </span>
-                            );
-                          }
-                          if (effectiveStatus === "pending") {
-                            return (
-                              <span
-                                className="sg-badge inline-flex items-center gap-1 border border-orange-500/30 bg-orange-500/15 font-mono text-orange-300"
-                                title={`Atualização v${latestVersion} enviada — aguardando confirmação do agente`}
+                                <Pencil size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                className="sg-btn sg-btn-sm border-rose-500/30 text-rose-300 hover:bg-rose-500/15"
+                                title="Excluir host"
+                                disabled={deletingId === h.id}
+                                onClick={() => handleDeleteHost(h)}
                               >
-                                v{h.agent_version}
-                                <ArrowUp size={13} className="text-orange-400" strokeWidth={2.5} />
-                              </span>
-                            );
-                          }
-                          if (effectiveStatus === "outdated") {
-                            return (
-                              <span
-                                className="sg-badge inline-flex items-center gap-1 border border-rose-500/30 bg-rose-500/15 font-mono text-rose-300"
-                                title={`Versão ultrapassada — precisa atualizar para v${latestVersion}`}
-                              >
-                                v{h.agent_version}
-                                <ArrowDown size={13} className="text-rose-400" strokeWidth={2.5} />
-                              </span>
-                            );
-                          }
-                          return (
-                            <span className="sg-badge bg-slate-800 font-mono text-slate-300" title={h.agent_version}>
-                              v{h.agent_version}
-                            </span>
-                          );
-                        })()}
-                      </td>
-                    )}
-                    {colVis.isVisible("mac") && (
-                      <td className="px-3 py-2.5 font-mono text-slate-400">{h.mac_address || "—"}</td>
-                    )}
-                    {colVis.isVisible("domain") && (
-                      <td className="px-3 py-2.5 text-slate-300">{h.domain || "—"}</td>
-                    )}
-                    {colVis.isVisible("user") && (
-                      <td className="px-3 py-2.5 text-slate-300">{h.logged_user || "—"}</td>
-                    )}
-                    {colVis.isVisible("patrimonio") && (
-                      <td className="px-3 py-2.5 text-slate-300">{h.patrimonio || "—"}</td>
-                    )}
-                    {colVis.isVisible("serial") && (
-                      <td className="px-3 py-2.5 font-mono text-slate-400">{h.serial_number || "—"}</td>
-                    )}
-                    {colVis.isVisible("cpu") && (
-                      <td className="px-3 py-2.5 font-mono text-slate-300">
-                        {h.last_cpu_pct != null ? `${h.last_cpu_pct}%` : "—"}
-                      </td>
-                    )}
-                    {colVis.isVisible("ram") && (
-                      <td className="px-3 py-2.5 font-mono text-slate-300">
-                        {h.last_ram_pct != null ? `${h.last_ram_pct}%` : "—"}
-                      </td>
-                    )}
-                    {colVis.isVisible("disk") && (
-                      <td className="px-3 py-2.5 font-mono text-slate-300">
-                        {h.last_disk_pct != null ? `${h.last_disk_pct}%` : "—"}
-                      </td>
-                    )}
-                    {colVis.isVisible("acoes") && (
-                      <td className="no-print px-3 py-2.5 text-right whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          type="button"
-                          className="sg-btn sg-btn-sm"
-                          title="Editar host"
-                          onClick={() => openEditModal(h)}
-                        >
-                          <Pencil size={13} />
-                        </button>
-                        <button
-                          type="button"
-                          className="sg-btn sg-btn-sm border-rose-500/30 text-rose-300 hover:bg-rose-500/15"
-                          title="Excluir host"
-                          disabled={deletingId === h.id}
-                          onClick={() => handleDeleteHost(h)}
-                        >
-                          <Trash2 size={13} />
-                        </button>
-                      </div>
-                    </td>
-                    )}
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          </td>
+                        );
+                      return null;
+                    })}
                   </tr>
                 ))
               )}
