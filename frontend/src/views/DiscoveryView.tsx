@@ -175,6 +175,13 @@ export function DiscoveryView({
           ["group", r.group_location || ""],
           ["subnet", r.subnet || ""],
           ["mac", r.mac_address || ""],
+          ["latency", r.latency_ms != null ? `${r.latency_ms} ms` : ""],
+          ["ports", (r.open_ports || []).join(", ")],
+          ["http", r.http_title || ""],
+          ["created", r.first_discovered_at ? formatTime(r.first_discovered_at) : ""],
+          ["direct", r.last_direct_scan ? formatTime(r.last_direct_scan) : ""],
+          ["indirect", r.last_indirect_scan || r.discovered_at ? formatTime(r.last_indirect_scan || r.discovered_at!) : ""],
+          ["agent", r.has_agent ? `online ${r.agent_hostname || ""}` : "sem agente"],
         ];
         for (const [k, val] of checks) {
           const q = (colFilter[k] || "").trim().toLowerCase();
@@ -646,7 +653,7 @@ export function DiscoveryView({
               {isV2 && (
                 <tr className="border-t border-slate-800/80 bg-slate-950/60 normal-case">
                   <th />
-                  {["ip", "type", "hostname", "vendor", "model", "domain", "group", "subnet", "mac"].map((key) =>
+                  {["ip", "type", "hostname", "vendor", "model", "domain", "group", "subnet", "mac", "latency", "ports", "http", "created", "direct", "indirect", "agent"].map((key) =>
                     colVis.isVisible(key) ? (
                       <th key={key} className="px-2 py-1.5 font-normal">
                         <div className="relative">
@@ -665,13 +672,6 @@ export function DiscoveryView({
                       </th>
                     ) : null,
                   )}
-                  {colVis.isVisible("latency") && <th />}
-                  {colVis.isVisible("ports") && <th />}
-                  {colVis.isVisible("http") && <th />}
-                  {colVis.isVisible("created") && <th />}
-                  {colVis.isVisible("direct") && <th />}
-                  {colVis.isVisible("indirect") && <th />}
-                  {colVis.isVisible("agent") && <th />}
                 </tr>
               )}
             </thead>

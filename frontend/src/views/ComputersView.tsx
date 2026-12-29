@@ -173,19 +173,26 @@ export function ComputersView({
       if (selectedSituacoes.size > 0 && !selectedSituacoes.has(sit)) return false;
 
       const checks: [string, string][] = [
+        ["situacao", sit],
         ["nome", h.alias || h.hostname || ""],
         ["classe", h.classe || "DESKTOP"],
+        ["performance", h.performance_label || ""],
+        ["last_seen", h.last_seen ? formatTime(h.last_seen) : ""],
         ["local", local],
         ["ip", h.ip_address || ""],
         ["manufacturer", h.manufacturer || ""],
         ["model", h.model || ""],
         ["os", h.os_name || ""],
+        ["agent", h.has_agent ? (h.status === "online" ? "online" : "offline") : "sem agente"],
         ["version", h.has_agent ? (h.agent_version || "") : ""],
         ["mac", h.mac_address || ""],
         ["domain", h.domain || ""],
         ["user", h.logged_user || ""],
         ["patrimonio", h.patrimonio || ""],
         ["serial", h.serial_number || ""],
+        ["cpu", h.last_cpu_pct != null ? `${h.last_cpu_pct}%` : ""],
+        ["ram", h.last_ram_pct != null ? `${h.last_ram_pct}%` : ""],
+        ["disk", h.last_disk_pct != null ? `${h.last_disk_pct}%` : ""],
       ];
       for (const [k, val] of checks) {
         const f = (colFilters[k] || "").trim().toLowerCase();
@@ -193,7 +200,7 @@ export function ComputersView({
       }
       return true;
     });
-  }, [hosts, filterLocal, selectedSituacoes, colFilters]);
+  }, [hosts, filterLocal, selectedSituacoes, colFilters, softwareFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
   const safePage = Math.min(currentPage, totalPages);
@@ -485,7 +492,16 @@ export function ComputersView({
               </tr>
               <tr className="bg-slate-950/60 normal-case">
                 <th />
-                {colVis.isVisible("situacao") && <th />}
+                {colVis.isVisible("situacao") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="Situação"
+                      value={colFilters.situacao || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, situacao: e.target.value })}
+                    />
+                  </th>
+                )}
                 {colVis.isVisible("nome") && (
                   <th className="p-1.5">
                     <input
@@ -506,8 +522,26 @@ export function ComputersView({
                     />
                   </th>
                 )}
-                {colVis.isVisible("performance") && <th />}
-                {colVis.isVisible("last_seen") && <th />}
+                {colVis.isVisible("performance") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="Performance"
+                      value={colFilters.performance || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, performance: e.target.value })}
+                    />
+                  </th>
+                )}
+                {colVis.isVisible("last_seen") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="Data/hora"
+                      value={colFilters.last_seen || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, last_seen: e.target.value })}
+                    />
+                  </th>
+                )}
                 {colVis.isVisible("local") && (
                   <th className="p-1.5">
                     <input
@@ -558,7 +592,16 @@ export function ComputersView({
                     />
                   </th>
                 )}
-                {colVis.isVisible("agent") && <th />}
+                {colVis.isVisible("agent") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="Agente"
+                      value={colFilters.agent || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, agent: e.target.value })}
+                    />
+                  </th>
+                )}
                 {colVis.isVisible("version") && (
                   <th className="p-1.5">
                     <input
@@ -619,9 +662,36 @@ export function ComputersView({
                     />
                   </th>
                 )}
-                {colVis.isVisible("cpu") && <th />}
-                {colVis.isVisible("ram") && <th />}
-                {colVis.isVisible("disk") && <th />}
+                {colVis.isVisible("cpu") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="CPU %"
+                      value={colFilters.cpu || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, cpu: e.target.value })}
+                    />
+                  </th>
+                )}
+                {colVis.isVisible("ram") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="RAM %"
+                      value={colFilters.ram || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, ram: e.target.value })}
+                    />
+                  </th>
+                )}
+                {colVis.isVisible("disk") && (
+                  <th className="p-1.5">
+                    <input
+                      className="sg-input py-1 text-[11px]"
+                      placeholder="Disco %"
+                      value={colFilters.disk || ""}
+                      onChange={(e) => setColFilters({ ...colFilters, disk: e.target.value })}
+                    />
+                  </th>
+                )}
                 {colVis.isVisible("acoes") && <th className="no-print" />}
               </tr>
             </thead>
