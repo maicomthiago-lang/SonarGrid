@@ -135,21 +135,33 @@ export function SoftwareView({
           <button
             type="button"
             className="sg-btn sg-btn-sm"
-            onClick={() => exportRowsExcel("sonargrid_softwares.xls", "Softwares", exportHeaders, buildRows())}
+            onClick={() => {
+              if (window.confirm(`Deseja baixar o relatório de Softwares (${filtered.length} registro(s)) em Excel (.xls)?`)) {
+                exportRowsExcel("sonargrid_softwares.xls", "Softwares", exportHeaders, buildRows());
+              }
+            }}
           >
             <Download size={13} /> Excel (.xls)
           </button>
           <button
             type="button"
             className="sg-btn sg-btn-sm"
-            onClick={() => exportRowsCsv("sonargrid_softwares.csv", exportHeaders, buildRows())}
+            onClick={() => {
+              if (window.confirm(`Deseja baixar o relatório de Softwares (${filtered.length} registro(s)) em CSV?`)) {
+                exportRowsCsv("sonargrid_softwares.csv", exportHeaders, buildRows());
+              }
+            }}
           >
             <Download size={13} /> CSV
           </button>
           <button
             type="button"
             className="sg-btn sg-btn-sm"
-            onClick={() => exportRowsXml("sonargrid_softwares.xml", "softwares", "software", exportHeaders, buildRows())}
+            onClick={() => {
+              if (window.confirm(`Deseja baixar o relatório de Softwares (${filtered.length} registro(s)) em XML?`)) {
+                exportRowsXml("sonargrid_softwares.xml", "softwares", "software", exportHeaders, buildRows());
+              }
+            }}
           >
             <Download size={13} /> XML
           </button>

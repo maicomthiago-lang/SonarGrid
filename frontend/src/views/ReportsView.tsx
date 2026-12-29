@@ -440,35 +440,49 @@ export function ReportsView({
             <button
               type="button"
               className="sg-btn sg-btn-sm"
-              onClick={() => exportRowsExcel(`${safeFile}.xls`, name || "Report", exportHeaders, exportMatrix())}
+              onClick={() => {
+                if (window.confirm(`Deseja baixar o relatório "${name.trim() || source}" (${filteredRows.length} registro(s)) em Excel (.xls)?`)) {
+                  exportRowsExcel(`${safeFile}.xls`, name || "Report", exportHeaders, exportMatrix());
+                }
+              }}
             >
               <Download size={13} /> Excel (.xls)
             </button>
             <button
               type="button"
               className="sg-btn sg-btn-sm"
-              onClick={() => exportRowsCsv(`${safeFile}.csv`, exportHeaders, exportMatrix())}
+              onClick={() => {
+                if (window.confirm(`Deseja baixar o relatório "${name.trim() || source}" (${filteredRows.length} registro(s)) em CSV?`)) {
+                  exportRowsCsv(`${safeFile}.csv`, exportHeaders, exportMatrix());
+                }
+              }}
             >
               <Download size={13} /> CSV
             </button>
             <button
               type="button"
               className="sg-btn sg-btn-sm"
-              onClick={() => exportRowsXml(`${safeFile}.xml`, "report", "item", exportHeaders, exportMatrix())}
+              onClick={() => {
+                if (window.confirm(`Deseja baixar o relatório "${name.trim() || source}" (${filteredRows.length} registro(s)) em XML?`)) {
+                  exportRowsXml(`${safeFile}.xml`, "report", "item", exportHeaders, exportMatrix());
+                }
+              }}
             >
               <Download size={13} /> XML
             </button>
             <button
               type="button"
               className="sg-btn sg-btn-sm"
-              onClick={() =>
-                exportRowsJson(
-                  `${safeFile}.json`,
-                  filteredRows.map((row) =>
-                    Object.fromEntries(visibleCols.map((c) => [c.label, c.getValue(row)])),
-                  ),
-                )
-              }
+              onClick={() => {
+                if (window.confirm(`Deseja baixar o relatório "${name.trim() || source}" (${filteredRows.length} registro(s)) em JSON?`)) {
+                  exportRowsJson(
+                    `${safeFile}.json`,
+                    filteredRows.map((row) =>
+                      Object.fromEntries(visibleCols.map((c) => [c.label, c.getValue(row)])),
+                    ),
+                  );
+                }
+              }}
             >
               <Download size={13} /> JSON
             </button>

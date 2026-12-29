@@ -258,6 +258,9 @@ export function App() {
 
   const handleDiscoveryExport = (fmt: "xls" | "csv" | "xml") => {
     const list = discovery?.results || [];
+    if (!window.confirm(`Deseja baixar o relatório de Descoberta de Rede (${list.length} dispositivo(s)) em formato ${fmt.toUpperCase()}?`)) {
+      return;
+    }
     const headers = ["IP", "Tipo", "Hostname", "Fabricante", "Modelo", "Dominio", "Grupo_Local", "Subrede", "MAC", "Latencia_ms", "Agente", "Problema"];
     const rows = list.map((r) => [
       r.ip_address,

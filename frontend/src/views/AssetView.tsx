@@ -50,8 +50,24 @@ export function AssetView({
   const [occTipo, setOccTipo] = useState("Informação");
   const [occTitulo, setOccTitulo] = useState("");
   const [occDesc, setOccDesc] = useState("");
-  const [showAllAdapters, setShowAllAdapters] = useState(false);
-  const [showAllPrinters, setShowAllPrinters] = useState(false);
+  const [adapterPickerOpen, setAdapterPickerOpen] = useState(false);
+  const [printerPickerOpen, setPrinterPickerOpen] = useState(false);
+  const [monitoredAdapters, setMonitoredAdapters] = useState<string[] | null>(() => {
+    try {
+      const raw = window.localStorage.getItem(`sg_mon_ifaces_${hostId}`);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
+  const [monitoredPrinters, setMonitoredPrinters] = useState<string[] | null>(() => {
+    try {
+      const raw = window.localStorage.getItem(`sg_mon_printers_${hostId}`);
+      return raw ? JSON.parse(raw) : null;
+    } catch {
+      return null;
+    }
+  });
   const [hostSearch, setHostSearch] = useState("");
   const [checkingWarranty, setCheckingWarranty] = useState(false);
 
@@ -995,6 +1011,8 @@ export function AssetView({
         const physDisks = inv.physical_disks || [];
         const disksList = inv.disks || [];
         const rawIfacesList = inv.interfaces || [];
+        const ifaceKey = (ifc: { name?: string; mac?: string; ip?: string }) =>
+          `${ifc.name || ""}|${ifc.mac || ifc.ip || ""}`;
         const isVirtualOrInactive = (ifc: { name?: string; ip?: string }) => {
           const name = String(ifc.name || "").toLowerCase();
           const ip = String(ifc.ip || "").trim();
@@ -1012,9 +1030,20 @@ export function AssetView({
           }
           return false;
         };
-        const activeIfacesList = rawIfacesList.filter((ifc) => !isVirtualOrInactive(ifc));
-        const ifacesList = showAllAdapters || activeIfacesList.length === 0 ? rawIfacesList : activeIfacesList;
-        const hiddenIfacesCount = Math.max(0, rawIfacesList.length - activeIfacesList.length);
+        const activeIfacesDefaultKeys = rawIfacesList
+          .filter((ifc) => !isVirtualOrInactive(ifc))
+          .map(ifaceKey);
+        const effectiveIfaceKeys = monitoredAdapters ?? activeIfacesDefaultKeys;
+        const toggleMonitoredAdapter = (k: string) => {
+          const next = effectiveIfaceKeys.includes(k)
+            ? effectiveIfaceKeys.filter((x) => x !== k)
+            : [...effectiveIfaceKeys, k];
+          setMonitoredAdapters(next);
+          try {
+            window.localStorage.setItem(`sg_mon_ifaces_${hostId}`, JSON.stringify(next));
+          } catch {}
+        };
+        const ifacesList = rawIfacesList.filter((ifc) => effectiveIfaceKeys.includes(ifaceKey(ifc)));
         const fixMojibake = (s: string) =>
           s
             .replace(/Usu\uFFFDrio/gi, "Usuário")
@@ -1025,8 +1054,19 @@ export function AssetView({
           privilege: fixMojibake(String(p.privilege || "")),
         }));
         const printersList = inv.printers || [];
-        const visiblePrintersList = showAllPrinters ? printersList : printersList.slice(0, 2);
-        const hiddenPrintersCount = Math.max(0, printersList.length - 2);
+        const printerKey = (p: { name?: string; port?: string }) => `${p.name || ""}|${p.port || ""}`;
+        const defaultPrinterKeys = printersList.slice(0, 2).map(printerKey);
+        const effectivePrinterKeys = monitoredPrinters ?? defaultPrinterKeys;
+        const toggleMonitoredPrinter = (k: string) => {
+          const next = effectivePrinterKeys.includes(k)
+            ? effectivePrinterKeys.filter((x) => x !== k)
+            : [...effectivePrinterKeys, k];
+          setMonitoredPrinters(next);
+          try {
+            window.localStorage.setItem(`sg_mon_printers_${hostId}`, JSON.stringify(next));
+          } catch {}
+        };
+        const visiblePrintersList = printersList.filter((p) => effectivePrinterKeys.includes(printerKey(p)));
         const audioList = (inv.audio_devices || []).map((a) => fixMojibake(String(a || "")));
         const gpusList = inv.gpus || [];
         const monitorsList = inv.monitors || [];
@@ -1066,13 +1106,6 @@ export function AssetView({
                 />
                 Incluir processos ({procsList.length})
               </label>
-              <button
-                type="button"
-                className="sg-btn sg-btn-primary sg-btn-sm ml-auto"
-                onClick={() => window.print()}
-              >
-                <Printer size={13} /> Imprimir Dossiê
-              </button>
             </div>
 
             <div className="sg-panel space-y-5 p-6">
@@ -1204,26 +1237,57 @@ export function AssetView({
               <div className="space-y-1.5 text-xs">
                 <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-1">
                   <h4 className="font-semibold uppercase tracking-wide text-emerald-400">
-                    Adaptadores de Rede ({ifacesList.length}
-                    {hiddenIfacesCount > 0 && !showAllAdapters ? ` ativos · ${hiddenIfacesCount} ocultos` : ""})
+                    Adaptadores de Rede Monitorados ({ifacesList.length}/{rawIfacesList.length})
                   </h4>
-                  {hiddenIfacesCount > 0 && (
+                  {rawIfacesList.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => setShowAllAdapters((v) => !v)}
+                      onClick={() => setAdapterPickerOpen((v) => !v)}
                       className="no-print text-[11px] font-medium text-sky-400 hover:underline"
                     >
-                      {showAllAdapters ? "Ocultar virtuais / inativos" : `Mostrar todos (${rawIfacesList.length})`}
+                      {adapterPickerOpen ? "Fechar seleção" : "+ Adicionar / Monitorar"}
                     </button>
                   )}
                 </div>
+                {adapterPickerOpen && (
+                  <div className="no-print rounded-lg border border-slate-700/80 bg-slate-900/80 p-2.5">
+                    <div className="mb-1.5 text-[11px] text-slate-400">
+                      Selecione quais adaptadores deseja monitorar neste ativo:
+                    </div>
+                    <div className="grid gap-1 sm:grid-cols-2">
+                      {rawIfacesList.map((ifc, i) => {
+                        const k = ifaceKey(ifc);
+                        const checked = effectiveIfaceKeys.includes(k);
+                        return (
+                          <label
+                            key={i}
+                            className={`flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-[11px] ${
+                              checked ? "bg-emerald-500/10 text-emerald-200" : "text-slate-400 hover:bg-slate-800/60"
+                            }`}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={checked}
+                              onChange={() => toggleMonitoredAdapter(k)}
+                              className="accent-emerald-500"
+                            />
+                            <span className="truncate">{ifc.name || "—"}</span>
+                            <span className="ml-auto shrink-0 font-mono text-[10px] text-slate-500">
+                              {ifc.ip || "—"}
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
                 <div className="overflow-x-auto">
                   <table className="w-full text-left">
                     <thead className="border-b border-slate-800 text-slate-400">
                       <tr><th className="py-1.5 pr-3">Adaptador</th><th className="py-1.5 pr-3">MAC</th><th className="py-1.5">TCP/IP</th></tr>
                     </thead>
                     <tbody className="divide-y divide-slate-800/70">
-                      {!ifacesList.length ? <tr><td colSpan={3} className="py-2 text-slate-500">Sem adaptadores registrados.</td></tr> : ifacesList.map((ifc, i) => (
+                      {!ifacesList.length ? <tr><td colSpan={3} className="py-2 text-slate-500">Nenhum adaptador selecionado para monitorar.</td></tr> : ifacesList.map((ifc, i) => (
                         <tr key={i}><td className="py-1.5 pr-3 text-white">{ifc.name || "—"}</td><td className="py-1.5 pr-3 font-mono">{ifc.mac || "—"}</td><td className="py-1.5 font-mono">{ifc.ip || "0.0.0.0"}</td></tr>
                       ))}
                     </tbody>
@@ -1247,22 +1311,54 @@ export function AssetView({
                 <div className="space-y-1.5 text-xs">
                   <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-1">
                     <h4 className="font-semibold uppercase tracking-wide text-emerald-400">
-                      Impressoras ({printersList.length})
+                      Impressoras Monitoradas ({visiblePrintersList.length}/{printersList.length})
                     </h4>
-                    {hiddenPrintersCount > 0 && (
+                    {printersList.length > 0 && (
                       <button
                         type="button"
-                        onClick={() => setShowAllPrinters((v) => !v)}
+                        onClick={() => setPrinterPickerOpen((v) => !v)}
                         className="no-print text-[11px] font-medium text-sky-400 hover:underline"
                       >
-                        {showAllPrinters ? "Mostrar menos" : `+ Mostrar mais (${hiddenPrintersCount})`}
+                        {printerPickerOpen ? "Fechar seleção" : "+ Adicionar / Monitorar"}
                       </button>
                     )}
                   </div>
+                  {printerPickerOpen && (
+                    <div className="no-print rounded-lg border border-slate-700/80 bg-slate-900/80 p-2.5">
+                      <div className="mb-1.5 text-[11px] text-slate-400">
+                        Selecione quais impressoras deseja monitorar:
+                      </div>
+                      <div className="space-y-1">
+                        {printersList.map((p, i) => {
+                          const k = printerKey(p);
+                          const checked = effectivePrinterKeys.includes(k);
+                          return (
+                            <label
+                              key={i}
+                              className={`flex cursor-pointer items-center gap-2 rounded px-2 py-1 text-[11px] ${
+                                checked ? "bg-emerald-500/10 text-emerald-200" : "text-slate-400 hover:bg-slate-800/60"
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={() => toggleMonitoredPrinter(k)}
+                                className="accent-emerald-500"
+                              />
+                              <span className="truncate">{p.name}</span>
+                              <span className="ml-auto shrink-0 font-mono text-[10px] text-slate-500">
+                                {p.port || "—"}
+                              </span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
                   <table className="w-full text-left">
                     <thead className="border-b border-slate-800 text-slate-400"><tr><th className="py-1">Impressora</th><th className="py-1">Porta</th></tr></thead>
                     <tbody className="divide-y divide-slate-800/70">
-                      {!visiblePrintersList.length ? <tr><td colSpan={2} className="py-2 text-slate-500">Nenhuma impressora.</td></tr> : visiblePrintersList.map((p, i) => (
+                      {!visiblePrintersList.length ? <tr><td colSpan={2} className="py-2 text-slate-500">Nenhuma impressora selecionada.</td></tr> : visiblePrintersList.map((p, i) => (
                         <tr key={i}><td className="py-1 text-white">{p.name}</td><td className="py-1 font-mono">{p.port || "—"}</td></tr>
                       ))}
                     </tbody>
