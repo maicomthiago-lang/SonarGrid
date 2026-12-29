@@ -1,17 +1,44 @@
+import { useState } from "react";
 import {
   BarChart3,
   Building2,
+  ChevronDown,
+  ChevronRight,
   Download,
+  FileSpreadsheet,
   Globe,
   KeyRound,
   LayoutGrid,
   LogOut,
   Monitor,
+  Package,
+  Plus,
+  RotateCcw,
   ShieldAlert,
+  Sparkles,
   Terminal,
+  Trash2,
+  Zap,
 } from "lucide-react";
 import sonargridIcon from "../assets/sonargrid-icon.svg";
-import type { ViewId } from "../types";
+import type {
+  CustomReportTemplate,
+  DiscoveryIssueFilter,
+  DiscoveryStatusFilter,
+  SoftwareCategoryFilter,
+  ViewId,
+} from "../types";
+
+export interface DiscoveryCounts {
+  all: number;
+  last7d: number;
+  last24h: number;
+  never_scanned_os: number;
+  dns_error: number;
+  access_denied: number;
+  offline_firewall: number;
+  other_issue: number;
+}
 
 interface SidebarProps {
   currentView: ViewId;
@@ -25,7 +52,35 @@ interface SidebarProps {
   username?: string;
   onOpenPasswordModal?: () => void;
   onLogout?: () => void;
+  // Nova Interface toggle
+  uiMode: "classic" | "v2";
+  onToggleUiMode: () => void;
+  // v2 props
+  softwareCategory?: SoftwareCategoryFilter;
+  onSelectSoftwareCategory?: (cat: SoftwareCategoryFilter) => void;
+  discoveryCounts?: DiscoveryCounts;
+  discoveryStatusFilter?: DiscoveryStatusFilter;
+  discoveryIssueFilter?: DiscoveryIssueFilter;
+  onSelectDiscoveryStatus?: (s: DiscoveryStatusFilter) => void;
+  onSelectDiscoveryIssue?: (issue: DiscoveryIssueFilter) => void;
+  onDiscoveryPing?: () => void;
+  onDiscoveryExport?: (fmt: "xls" | "csv" | "xml") => void;
+  reportTemplates?: CustomReportTemplate[];
+  selectedReportId?: string | null;
+  onSelectReport?: (id: string | null) => void;
+  onDeleteReport?: (id: string, name: string) => void;
 }
+
+const SW_CATS: { id: SoftwareCategoryFilter; label: string }[] = [
+  { id: "all", label: "Todos os softwares" },
+  { id: "windows", label: "Softwares Windows" },
+  { id: "linux", label: "Softwares Linux" },
+  { id: "mac", label: "Softwares Apple Mac" },
+  { id: "android", label: "Apps Android" },
+  { id: "antivirus", label: "Antivírus detectados" },
+  { id: "os", label: "Sistemas Operacionais" },
+  { id: "sql", label: "Servidores SQL" },
+];
 
 export function Sidebar({
   currentView,
@@ -39,7 +94,30 @@ export function Sidebar({
   username,
   onOpenPasswordModal,
   onLogout,
+  uiMode,
+  onToggleUiMode,
+  softwareCategory = "all",
+  onSelectSoftwareCategory,
+  discoveryCounts,
+  discoveryStatusFilter = "all",
+  discoveryIssueFilter = "",
+  onSelectDiscoveryStatus,
+  onSelectDiscoveryIssue,
+  onDiscoveryPing,
+  onDiscoveryExport,
+  reportTemplates = [],
+  selectedReportId = null,
+  onSelectReport,
+  onDeleteReport,
 }: SidebarProps) {
+  const [openComputers, setOpenComputers] = useState(true);
+  const [openSoftware, setOpenSoftware] = useState(true);
+  const [openDiscovery, setOpenDiscovery] = useState(true);
+  const [openDiscReportOpts, setOpenDiscReportOpts] = useState(true);
+  const [openDiscStatus, setOpenDiscStatus] = useState(true);
+  const [openDiscIssues, setOpenDiscIssues] = useState(true);
+  const [openReports, setOpenReports] = useState(true);
+
   const items: { id: ViewId; label: string; icon: typeof LayoutGrid; hidden?: boolean }[] = [
     { id: "overview", label: "Visão Geral", icon: LayoutGrid },
     { id: "dashboard", label: "Dashboard", icon: BarChart3 },
@@ -50,9 +128,19 @@ export function Sidebar({
     { id: "admin", label: "Administração", icon: Building2, hidden: !isSuperadmin },
   ];
 
+  const isActive = (id: ViewId) =>
+    currentView === id || (currentView === "asset" && id === "hosts");
+
+  const btnCls = (active: boolean) =>
+    `relative flex w-full items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition text-left ${
+      active
+        ? "border border-emerald-500/25 bg-emerald-500/12 font-semibold text-emerald-400 before:absolute before:bottom-1.5 before:left-0 before:top-1.5 before:w-[3px] before:rounded-r before:bg-emerald-500"
+        : "border border-transparent text-slate-400 hover:bg-sg-surface hover:text-slate-100"
+    }`;
+
   return (
-    <aside className="no-print flex flex-col border-b border-slate-800/80 bg-sg-sidebar p-4 lg:sticky lg:top-0 lg:h-screen lg:w-64 lg:shrink-0 lg:border-b-0 lg:border-r">
-      <div className="mb-6 flex items-center gap-3 px-1">
+    <aside className="no-print flex flex-col border-b border-slate-800/80 bg-sg-sidebar p-4 lg:sticky lg:top-0 lg:h-screen lg:w-68 lg:shrink-0 lg:overflow-y-auto lg:border-b-0 lg:border-r">
+      <div className="mb-4 flex items-center gap-3 px-1">
         <div className="h-10 w-10 shrink-0 overflow-hidden rounded-xl shadow-[0_4px_14px_rgba(2,8,20,0.5)]">
           <img src={sonargridIcon} alt="SonarGrid" width={40} height={40} className="block h-10 w-10" />
         </div>
@@ -66,29 +154,356 @@ export function Sidebar({
         </div>
       </div>
 
-      <nav className="flex flex-1 flex-row flex-wrap gap-1 lg:flex-col">
-        {items
-          .filter((i) => !i.hidden)
-          .map((item) => {
-            const Icon = item.icon;
-            const active =
-              currentView === item.id || (currentView === "asset" && item.id === "hosts");
-            return (
+      {/* Toggle Button: Nova Interface / Interface Clássica */}
+      <button
+        type="button"
+        onClick={onToggleUiMode}
+        className={`mb-4 flex w-full items-center justify-center gap-2 rounded-lg border px-3 py-2 text-xs font-semibold transition ${
+          uiMode === "v2"
+            ? "border-amber-500/40 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20"
+            : "border-emerald-500/40 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+        }`}
+      >
+        {uiMode === "v2" ? (
+          <>
+            <RotateCcw size={14} /> Voltar à Interface Clássica
+          </>
+        ) : (
+          <>
+            <Sparkles size={14} /> Nova Interface (Beta)
+          </>
+        )}
+      </button>
+
+      <nav className="flex flex-1 flex-row flex-wrap gap-1 lg:flex-col lg:flex-nowrap">
+        {uiMode === "classic" ? (
+          items
+            .filter((i) => !i.hidden)
+            .map((item) => {
+              const Icon = item.icon;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => onSelect(item.id)}
+                  className={btnCls(isActive(item.id))}
+                >
+                  <Icon size={17} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })
+        ) : (
+          <>
+            <button type="button" onClick={() => onSelect("overview")} className={btnCls(isActive("overview"))}>
+              <LayoutGrid size={17} />
+              <span>Visão Geral</span>
+            </button>
+
+            <button type="button" onClick={() => onSelect("dashboard")} className={btnCls(isActive("dashboard"))}>
+              <BarChart3 size={17} />
+              <span className="flex-1">Dashboard</span>
+              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10px] text-emerald-300">Editável</span>
+            </button>
+
+            {/* COMPUTADORES com SOFTWARE dentro (1 clique expand/collapse) */}
+            <div className="w-full">
               <button
-                key={item.id}
                 type="button"
-                onClick={() => onSelect(item.id)}
-                className={`relative flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm font-medium transition ${
-                  active
-                    ? "border border-emerald-500/25 bg-emerald-500/12 font-semibold text-emerald-400 before:absolute before:bottom-1.5 before:left-0 before:top-1.5 before:w-[3px] before:rounded-r before:bg-emerald-500"
-                    : "border border-transparent text-slate-400 hover:bg-sg-surface hover:text-slate-100"
-                }`}
+                onClick={() => {
+                  onSelect("hosts");
+                  setOpenComputers((v) => !v);
+                }}
+                className={btnCls(currentView === "hosts" || currentView === "asset" || currentView === "software")}
               >
-                <Icon size={17} />
-                <span>{item.label}</span>
+                <Monitor size={17} />
+                <span className="flex-1">Computadores</span>
+                {openComputers ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
               </button>
-            );
-          })}
+              {openComputers && (
+                <div className="ml-3 mt-1 space-y-1 border-l border-slate-800 pl-2.5">
+                  <button
+                    type="button"
+                    onClick={() => onSelect("hosts")}
+                    className={`flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition ${
+                      currentView === "hosts" || currentView === "asset"
+                        ? "bg-slate-800/80 font-semibold text-white"
+                        : "text-slate-400 hover:bg-slate-800/40 hover:text-slate-100"
+                    }`}
+                  >
+                    <Monitor size={13} />
+                    <span>Ativos / Computadores</span>
+                  </button>
+
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSelect("software");
+                        setOpenSoftware((v) => !v);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs font-medium transition ${
+                        currentView === "software"
+                          ? "bg-emerald-500/12 text-emerald-300"
+                          : "text-slate-400 hover:bg-slate-800/40 hover:text-slate-100"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <Package size={13} /> Software
+                      </span>
+                      {openSoftware ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    </button>
+                    {openSoftware && (
+                      <div className="ml-2 mt-0.5 space-y-0.5 border-l border-slate-800/80 pl-2">
+                        {SW_CATS.map((cat) => (
+                          <button
+                            key={cat.id}
+                            type="button"
+                            onClick={() => {
+                              onSelectSoftwareCategory?.(cat.id);
+                              onSelect("software");
+                            }}
+                            className={`block w-full rounded px-2 py-1 text-left text-[11px] transition ${
+                              currentView === "software" && softwareCategory === cat.id
+                                ? "bg-emerald-500/15 font-semibold text-emerald-300"
+                                : "text-slate-400 hover:bg-slate-800/40 hover:text-slate-200"
+                            }`}
+                          >
+                            {cat.label}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* DESCOBERTA DE REDE com os 3 grupos recolhíveis em 1 clique */}
+            <div className="w-full">
+              <button
+                type="button"
+                onClick={() => {
+                  onSelect("discovery");
+                  setOpenDiscovery((v) => !v);
+                }}
+                className={btnCls(isActive("discovery"))}
+              >
+                <Globe size={17} />
+                <span className="flex-1">Descoberta de Rede</span>
+                {openDiscovery ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              </button>
+              {openDiscovery && (
+                <div className="ml-3 mt-1 space-y-1.5 border-l border-slate-800 pl-2.5 text-[11px]">
+                  {/* Grupo 1: Opções de Relatório */}
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setOpenDiscReportOpts((v) => !v)}
+                      className="flex w-full items-center justify-between px-1.5 py-1 font-semibold uppercase tracking-wide text-slate-300 hover:text-white"
+                    >
+                      <span>Opções de Relatório</span>
+                      {openDiscReportOpts ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    </button>
+                    {openDiscReportOpts && (
+                      <div className="mt-0.5 space-y-0.5 pl-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onSelect("discovery");
+                            onDiscoveryPing?.();
+                          }}
+                          className="flex w-full items-center justify-between rounded px-2 py-1 text-slate-400 hover:bg-slate-800/50 hover:text-emerald-300"
+                        >
+                          <span className="flex items-center gap-1.5">
+                            <Zap size={12} /> Ping nos ativos
+                          </span>
+                          <span className="text-[10px] text-emerald-400">Testar</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDiscoveryExport?.("xls")}
+                          className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-slate-400 hover:bg-slate-800/50 hover:text-slate-100"
+                        >
+                          <Download size={12} /> Exportar Excel (.xls)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDiscoveryExport?.("csv")}
+                          className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-slate-400 hover:bg-slate-800/50 hover:text-slate-100"
+                        >
+                          <Download size={12} /> Exportar CSV (.csv)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDiscoveryExport?.("xml")}
+                          className="flex w-full items-center gap-1.5 rounded px-2 py-1 text-slate-400 hover:bg-slate-800/50 hover:text-slate-100"
+                        >
+                          <Download size={12} /> Exportar XML (.xml)
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Grupo 2: Status de Varredura */}
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setOpenDiscStatus((v) => !v)}
+                      className="flex w-full items-center justify-between px-1.5 py-1 font-semibold uppercase tracking-wide text-slate-300 hover:text-white"
+                    >
+                      <span>Status de Varredura</span>
+                      {openDiscStatus ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    </button>
+                    {openDiscStatus && (
+                      <div className="mt-0.5 space-y-0.5 pl-1">
+                        {([
+                          ["all", "Todos os dispositivos", discoveryCounts?.all ?? 0],
+                          ["7d", "Varredos últimos 7 dias", discoveryCounts?.last7d ?? 0],
+                          ["24h", "Varredos últimas 24h", discoveryCounts?.last24h ?? 0],
+                        ] as [DiscoveryStatusFilter, string, number][]).map(([id, label, count]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => {
+                              onSelectDiscoveryStatus?.(id);
+                              onSelectDiscoveryIssue?.("");
+                              onSelect("discovery");
+                            }}
+                            className={`flex w-full items-center justify-between rounded px-2 py-1 transition ${
+                              currentView === "discovery" && discoveryStatusFilter === id && !discoveryIssueFilter
+                                ? "bg-emerald-500/15 font-semibold text-emerald-300"
+                                : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-100"
+                            }`}
+                          >
+                            <span>{label}</span>
+                            <span className="font-mono text-[10px] text-slate-300">{count}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Grupo 3: Problemas de Varredura */}
+                  <div>
+                    <button
+                      type="button"
+                      onClick={() => setOpenDiscIssues((v) => !v)}
+                      className="flex w-full items-center justify-between px-1.5 py-1 font-semibold uppercase tracking-wide text-slate-300 hover:text-white"
+                    >
+                      <span>Problemas de Varredura</span>
+                      {openDiscIssues ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                    </button>
+                    {openDiscIssues && (
+                      <div className="mt-0.5 space-y-0.5 pl-1">
+                        {([
+                          ["never_scanned_os", "Sem Agente / SO não ident.", discoveryCounts?.never_scanned_os ?? 0],
+                          ["dns_error", "Erros de DNS (sem nome)", discoveryCounts?.dns_error ?? 0],
+                          ["access_denied", "Acesso negado (SNMP/WinRM)", discoveryCounts?.access_denied ?? 0],
+                          ["offline_firewall", "Offline ou Firewall", discoveryCounts?.offline_firewall ?? 0],
+                          ["other_issue", "Outros problemas de scan", discoveryCounts?.other_issue ?? 0],
+                        ] as [DiscoveryIssueFilter, string, number][]).map(([id, label, count]) => (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() => {
+                              onSelectDiscoveryIssue?.(id);
+                              onSelectDiscoveryStatus?.("all");
+                              onSelect("discovery");
+                            }}
+                            className={`flex w-full items-center justify-between gap-1 rounded px-2 py-1 text-left transition ${
+                              currentView === "discovery" && discoveryIssueFilter === id
+                                ? "bg-rose-500/15 font-semibold text-rose-300"
+                                : "text-slate-400 hover:bg-slate-800/50 hover:text-slate-100"
+                            }`}
+                          >
+                            <span className="truncate">{label}</span>
+                            <span className="font-mono text-[10px] text-rose-300">{count}</span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* REPORTS (Criador de Tabelas e Relatórios Personalizados) */}
+            <div className="w-full">
+              <button
+                type="button"
+                onClick={() => {
+                  onSelect("reports");
+                  setOpenReports((v) => !v);
+                }}
+                className={btnCls(isActive("reports"))}
+              >
+                <FileSpreadsheet size={17} />
+                <span className="flex-1">Reports</span>
+                {openReports ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              </button>
+              {openReports && (
+                <div className="ml-3 mt-1 space-y-1 border-l border-slate-800 pl-2.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelectReport?.(null);
+                      onSelect("reports");
+                    }}
+                    className="flex w-full items-center gap-1.5 rounded px-2 py-1 font-medium text-emerald-300 hover:bg-emerald-500/10"
+                  >
+                    <Plus size={12} /> Criar Nova Tabela / Report
+                  </button>
+                  {reportTemplates.map((tpl) => (
+                    <div key={tpl.id} className="group flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onSelectReport?.(tpl.id);
+                          onSelect("reports");
+                        }}
+                        className={`flex-1 truncate rounded px-2 py-1 text-left transition ${
+                          currentView === "reports" && selectedReportId === tpl.id
+                            ? "bg-emerald-500/15 font-semibold text-emerald-300"
+                            : "text-slate-400 hover:bg-slate-800/40 hover:text-slate-100"
+                        }`}
+                      >
+                        {tpl.name}
+                      </button>
+                      {onDeleteReport && (
+                        <button
+                          type="button"
+                          onClick={() => onDeleteReport(tpl.id, tpl.name)}
+                          title="Excluir relatório"
+                          className="rounded p-1 text-slate-500 opacity-70 hover:bg-rose-500/15 hover:text-rose-300 hover:opacity-100"
+                        >
+                          <Trash2 size={11} />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {showTasks && (
+              <button type="button" onClick={() => onSelect("tasks")} className={btnCls(isActive("tasks"))}>
+                <Terminal size={17} />
+                <span>Tarefas & Deploy</span>
+              </button>
+            )}
+            <button type="button" onClick={() => onSelect("agent")} className={btnCls(isActive("agent"))}>
+              <Download size={17} />
+              <span>Agente (MSI / APK)</span>
+            </button>
+            {isSuperadmin && (
+              <button type="button" onClick={() => onSelect("admin")} className={btnCls(isActive("admin"))}>
+                <Building2 size={17} />
+                <span>Administração</span>
+              </button>
+            )}
+          </>
+        )}
       </nav>
 
       <div className="mt-4 hidden space-y-2 lg:block">

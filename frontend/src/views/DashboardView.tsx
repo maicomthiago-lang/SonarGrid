@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { Printer } from "lucide-react";
 import { MetricBar, SvgDonut } from "../components/Charts";
-import type { Host, OverviewStats } from "../types";
+import { DashboardCustomPanel } from "../components/DashboardCustomPanel";
+import type { DashboardCustomConfig, Host, OverviewStats } from "../types";
 import { colorForPct } from "../utils";
 
 const PALETTE = ["#2997ff", "#06d6c7", "#38bdf8", "#f59e0b", "#f43f5e", "#14b8a6", "#94a9c4"];
@@ -10,11 +11,18 @@ export function DashboardView({
   hosts: allHosts,
   overview,
   onOpenHost,
+  customConfig,
+  onCustomConfigChange,
+  onToast,
 }: {
   hosts: Host[];
   overview: OverviewStats | null;
   onOpenHost: (id: string) => void;
+  customConfig?: DashboardCustomConfig | null;
+  onCustomConfigChange?: (next: DashboardCustomConfig) => void;
+  onToast?: (msg: string) => void;
 }) {
+  const [editingCustom, setEditingCustom] = useState(false);
   const [group, setGroup] = useState("all");
 
   const groups = useMemo(
@@ -124,25 +132,35 @@ export function DashboardView({
         </button>
       </div>
 
+      {customConfig && onCustomConfigChange && onToast && (
+        <DashboardCustomPanel
+          config={customConfig}
+          onConfigChange={onCustomConfigChange}
+          onToast={onToast}
+          isEditing={editingCustom}
+          onToggleEdit={() => setEditingCustom((v) => !v)}
+        />
+      )}
+
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
         {[
           {
-            title: "Total de Ativos",
+            title: customConfig?.kpiLabels?.online || "Total de Ativos",
             value: total,
             sub: `${withAgent.length} agente · ${discOnly.length} desc.`,
             pct: covPct,
             color: "#2997ff",
           },
           {
-            title: "Disponibilidade",
+            title: customConfig?.kpiLabels?.availability || "Disponibilidade",
             value: `${availPct}%`,
             sub: `${onlineAgent.length} de ${withAgent.length} online`,
             pct: availPct,
-            color: availPct >= 80 ? "#06d6c7" : availPct >= 50 ? "#f59e0b" : "#f43f5e",
+            color: availPct >= (customConfig?.availabilityGoalPct ?? 80) ? "#06d6c7" : availPct >= 50 ? "#f59e0b" : "#f43f5e",
           },
-          { title: "CPU Média", value: `${avgCpu}%`, sub: "Hosts com agente", pct: avgCpu, color: colorForPct(avgCpu) },
-          { title: "RAM Média", value: `${avgRam}%`, sub: "Hosts com agente", pct: avgRam, color: colorForPct(avgRam) },
-          { title: "Disco Médio", value: `${avgDisk}%`, sub: "Capacidade usada", pct: avgDisk, color: colorForPct(avgDisk) },
+          { title: customConfig?.kpiLabels?.cpu || "CPU Média", value: `${avgCpu}%`, sub: "Hosts com agente", pct: avgCpu, color: colorForPct(avgCpu) },
+          { title: customConfig?.kpiLabels?.ram || "RAM Média", value: `${avgRam}%`, sub: "Hosts com agente", pct: avgRam, color: colorForPct(avgRam) },
+          { title: customConfig?.kpiLabels?.disk || "Disco Médio", value: `${avgDisk}%`, sub: "Capacidade usada", pct: avgDisk, color: colorForPct(avgDisk) },
           {
             title: "Alertas Ativos",
             value: alertsCount,

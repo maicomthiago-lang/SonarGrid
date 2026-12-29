@@ -6,6 +6,7 @@ Inspirado no Zabbix, com foco em laboratórios/redes locais de alunos.
 import hmac
 import json
 import os
+import secrets
 import shutil
 import subprocess
 import threading
@@ -14,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -2344,6 +2345,136 @@ def api_admin_delegated_scan(tenant_id: str, payload: AdminDelegatedScanPayload,
         "target_tenant_name": target.get("name", target["id"]),
         "agent_name": host.get("alias") or host.get("hostname") or host["id"],
     }
+
+
+@app.post("/api/discovery/ping")
+def api_discovery_ping(request: Request, payload: Dict[str, Any] = Body(default={})):
+    """Dispara uma varredura rápida (ping) usando o agente online do tenant."""
+    role = getattr(request.state, "role", "superadmin")
+    tenant_id = getattr(request.state, "tenant_id", "default")
+    tenant_filter = None if role == "superadmin" else tenant_id
+    hosts = [h for h in db.list_hosts(tenant_id=tenant_filter) if h.get("has_agent")]
+    online = [h for h in hosts if h.get("status") == "online"]
+    chosen = online[0] if online else (hosts[0] if hosts else None)
+    if not chosen:
+        return {
+            "ok": False,
+            "message": "Nenhum agente online disponível neste tenant para executar o ping na LAN.",
+        }
+    subnet = str(payload.get("subnet") or "").strip() or _suggest_subnet_from_hosts(tenant_filter)
+    req = db.create_scan_request(
+        host_id=chosen["id"],
+        subnet=subnet,
+        scan_ports=False,
+        snmp_enabled=False,
+        requested_by="ping_quick",
+        target_tenant_id="" if role == "superadmin" else tenant_id,
+    )
+    return {
+        "ok": True,
+        "message": f"Ping/varredura rápida agendado via {chosen.get('alias') or chosen.get('hostname')} ({subnet}).",
+        "request": req,
+    }
+
+
+@app.get("/api/software")
+def api_software_catalog(request: Request):
+    """Lista o catálogo agregado de softwares instalados, SOs, antivírus e bancos SQL do tenant."""
+    role = getattr(request.state, "role", "superadmin")
+    tenant_filter = None if role == "superadmin" else getattr(request.state, "tenant_id", "default")
+    items = db.list_software_catalog(tenant_id=tenant_filter)
+    return {"items": items, "total": len(items)}
+
+
+def _dashboard_config_key(request: Request) -> str:
+    tid = (getattr(request.state, "tenant_id", "default") or "default").strip() or "default"
+    return f"dashboard_config_{tid}"
+
+
+@app.get("/api/dashboard/config")
+def api_get_dashboard_config(request: Request):
+    raw = db.get_setting(_dashboard_config_key(request), "")
+    if raw:
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                return {"config": data}
+        except Exception:
+            pass
+    return {"config": None}
+
+
+@app.post("/api/dashboard/config")
+def api_save_dashboard_config(request: Request, payload: Dict[str, Any] = Body(default={})):
+    cfg = payload.get("config")
+    if not isinstance(cfg, dict):
+        raise HTTPException(status_code=400, detail="Configuração inválida.")
+    db.set_setting(_dashboard_config_key(request), json.dumps(cfg, ensure_ascii=False))
+    return {"ok": True, "config": cfg}
+
+
+def _reports_templates_key(request: Request) -> str:
+    tid = (getattr(request.state, "tenant_id", "default") or "default").strip() or "default"
+    return f"custom_reports_{tid}"
+
+
+def _load_report_templates(request: Request) -> List[Dict[str, Any]]:
+    raw = db.get_setting(_reports_templates_key(request), "")
+    if raw:
+        try:
+            data = json.loads(raw)
+            if isinstance(data, list):
+                return [x for x in data if isinstance(x, dict)]
+        except Exception:
+            pass
+    return []
+
+
+@app.get("/api/reports/templates")
+def api_list_report_templates(request: Request):
+    templates = _load_report_templates(request)
+    return {"templates": templates}
+
+
+@app.post("/api/reports/templates")
+def api_save_report_template(request: Request, payload: Dict[str, Any] = Body(default={})):
+    name = str(payload.get("name") or "").strip()
+    if not name:
+        raise HTTPException(status_code=400, detail="Informe o nome do relatório.")
+    templates = _load_report_templates(request)
+    tid = str(payload.get("id") or "").strip() or f"rep_{secrets.token_hex(6)}"
+    now = time.time()
+    new_tpl = {
+        "id": tid,
+        "name": name[:120],
+        "description": str(payload.get("description") or "").strip()[:300],
+        "source": str(payload.get("source") or "hosts").strip(),
+        "columns": list(payload.get("columns") or []),
+        "rules": list(payload.get("rules") or []),
+        "updated_at": now,
+    }
+    replaced = False
+    for idx, cur in enumerate(templates):
+        if cur.get("id") == tid:
+            new_tpl["created_at"] = cur.get("created_at") or now
+            templates[idx] = new_tpl
+            replaced = True
+            break
+    if not replaced:
+        new_tpl["created_at"] = now
+        templates.insert(0, new_tpl)
+    db.set_setting(_reports_templates_key(request), json.dumps(templates, ensure_ascii=False))
+    return {"ok": True, "template": new_tpl, "templates": templates}
+
+
+@app.delete("/api/reports/templates/{template_id}")
+def api_delete_report_template(template_id: str, request: Request):
+    templates = _load_report_templates(request)
+    kept = [t for t in templates if str(t.get("id")) != template_id]
+    if len(kept) == len(templates):
+        raise HTTPException(status_code=404, detail="Relatório não encontrado.")
+    db.set_setting(_reports_templates_key(request), json.dumps(kept, ensure_ascii=False))
+    return {"ok": True, "templates": kept}
 
 
 @app.get("/api/health")

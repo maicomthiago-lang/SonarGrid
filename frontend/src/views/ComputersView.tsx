@@ -40,11 +40,17 @@ export function ComputersView({
   onOpenHost,
   onRefresh,
   onToast,
+  softwareFilter,
+  onClearSoftwareFilter,
+  onBackToSoftware,
 }: {
   hosts: Host[];
   onOpenHost: (id: string) => void;
   onRefresh: () => void;
   onToast: (msg: string) => void;
+  softwareFilter?: { name: string; version?: string; hostIds: string[] } | null;
+  onClearSoftwareFilter?: () => void;
+  onBackToSoftware?: () => void;
 }) {
   const [filterLocal, setFilterLocal] = useState("all");
   const [selectedSituacoes, setSelectedSituacoes] = useState<Set<string>>(new Set());
@@ -132,7 +138,9 @@ export function ComputersView({
   );
 
   const filtered = useMemo(() => {
+    const swHostSet = softwareFilter ? new Set(softwareFilter.hostIds) : null;
     return hosts.filter((h) => {
+      if (swHostSet && !swHostSet.has(h.id)) return false;
       const local = h.local_nome || h.group_name || "Geral";
       if (filterLocal !== "all" && local !== filterLocal) return false;
       const sit = h.situacao || "Novo";
@@ -284,6 +292,32 @@ export function ComputersView({
 
   return (
     <div className="space-y-3">
+      {softwareFilter && (
+        <div className="no-print flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-4 py-2.5 text-xs text-emerald-100">
+          <div>
+            Filtrando ativos com o software:{" "}
+            <strong className="text-white">{softwareFilter.name}</strong>
+            {softwareFilter.version ? ` (v${softwareFilter.version})` : ""} —{" "}
+            <strong>{softwareFilter.hostIds.length}</strong> host(s)
+          </div>
+          <div className="flex items-center gap-2">
+            {onBackToSoftware && (
+              <button type="button" className="sg-btn sg-btn-sm" onClick={onBackToSoftware}>
+                ← Voltar para Softwares
+              </button>
+            )}
+            {onClearSoftwareFilter && (
+              <button
+                type="button"
+                className="sg-btn sg-btn-sm border-emerald-500/40 text-emerald-200 hover:bg-emerald-500/20"
+                onClick={onClearSoftwareFilter}
+              >
+                <X size={13} /> Mostrar todos
+              </button>
+            )}
+          </div>
+        </div>
+      )}
       <div className="no-print flex flex-wrap items-center gap-2">
         <button type="button" className="sg-btn" onClick={onRefresh}>
           <RefreshCw size={14} /> Recarregar

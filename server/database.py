@@ -518,11 +518,14 @@ def init_db() -> None:
             ("device_type", "TEXT DEFAULT ''"),
             ("http_title", "TEXT DEFAULT ''"),
             ("tenant_id", "TEXT DEFAULT 'default'"),
+            ("first_discovered_at", "REAL"),
         ]
         for col_name, col_def in disc_migrations:
             if col_name not in existing_disc_cols:
+                pg_def = re.sub(r"\bREAL\b", "DOUBLE PRECISION", col_def) if USE_POSTGRES else col_def
                 add_clause = "ADD COLUMN IF NOT EXISTS" if USE_POSTGRES else "ADD COLUMN"
-                conn.execute(f"ALTER TABLE discovery_results {add_clause} {col_name} {col_def}")
+                conn.execute(f"ALTER TABLE discovery_results {add_clause} {col_name} {pg_def}")
+        conn.execute("UPDATE discovery_results SET first_discovered_at = discovered_at WHERE first_discovered_at IS NULL")
 
         existing_sr_cols = _get_table_columns(conn, "scan_requests")
         if "target_tenant_id" not in existing_sr_cols:
@@ -1550,8 +1553,8 @@ def upsert_discovery_results(
                 INSERT INTO discovery_results (
                     ip_address, hostname, mac_address, is_alive,
                     open_ports_json, latency_ms, subnet, reported_by_host_id,
-                    vendor, model, serial_number, device_type, http_title, tenant_id, discovered_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    vendor, model, serial_number, device_type, http_title, tenant_id, discovered_at, first_discovered_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(ip_address) DO UPDATE SET
                     hostname = COALESCE(NULLIF(excluded.hostname, ''), discovery_results.hostname),
                     mac_address = COALESCE(NULLIF(excluded.mac_address, ''), discovery_results.mac_address),
@@ -1566,7 +1569,8 @@ def upsert_discovery_results(
                     device_type = COALESCE(NULLIF(excluded.device_type, ''), discovery_results.device_type),
                     http_title = COALESCE(NULLIF(excluded.http_title, ''), discovery_results.http_title),
                     tenant_id = excluded.tenant_id,
-                    discovered_at = excluded.discovered_at
+                    discovered_at = excluded.discovered_at,
+                    first_discovered_at = COALESCE(discovery_results.first_discovered_at, excluded.first_discovered_at)
                 """,
                 (
                     item["ip_address"],
@@ -1583,6 +1587,7 @@ def upsert_discovery_results(
                     item.get("device_type") or "",
                     item.get("http_title") or "",
                     clean_tid,
+                    now,
                     now,
                 ),
             )
@@ -1756,20 +1761,179 @@ def list_discovery_results(tenant_id: Optional[str] = None) -> List[Dict[str, An
                 d["agent_status"] = matched_agent["status"]
                 d["agent_hostname"] = matched_agent.get("alias") or matched_agent.get("hostname")
                 d["asset_host_id"] = matched_agent["id"]
+                d["domain"] = matched_agent.get("domain") or ""
+                d["group_location"] = matched_agent.get("local_nome") or matched_agent.get("group_name") or ""
+                d["last_direct_scan"] = matched_agent.get("last_seen")
+                os_hint = matched_agent.get("os_name") or ""
             elif matched_disc:
                 d["has_agent"] = False
                 d["agent_host_id"] = None
                 d["agent_status"] = None
                 d["agent_hostname"] = None
                 d["asset_host_id"] = matched_disc["id"]
+                d["domain"] = matched_disc.get("domain") or ""
+                d["group_location"] = matched_disc.get("local_nome") or matched_disc.get("group_name") or ""
+                d["last_direct_scan"] = None
+                os_hint = matched_disc.get("os_name") or ""
             else:
                 d["has_agent"] = False
                 d["agent_host_id"] = None
                 d["agent_status"] = None
                 d["agent_hostname"] = None
                 d["asset_host_id"] = None
+                d["domain"] = ""
+                d["group_location"] = ""
+                d["last_direct_scan"] = None
+                os_hint = ""
+
+            d["first_discovered_at"] = d.get("first_discovered_at") or d.get("discovered_at")
+            d["last_indirect_scan"] = d.get("discovered_at")
+
+            hn_clean = (d.get("hostname") or "").strip()
+            ports = set(int(p) for p in (d.get("open_ports") or []) if str(p).isdigit())
+            if not d["is_alive"]:
+                d["scan_issue"] = "offline_firewall"
+            elif not d["has_agent"] and not os_hint:
+                d["scan_issue"] = "never_scanned_os"
+            elif not hn_clean or hn_clean == d["ip_address"]:
+                d["scan_issue"] = "dns_error"
+            elif not d["has_agent"] and bool(ports.intersection({161, 445, 5985, 5986})):
+                d["scan_issue"] = "access_denied"
+            elif d["has_agent"] and d.get("agent_status") != "online":
+                d["scan_issue"] = "other_issue"
+            else:
+                d["scan_issue"] = ""
+
             results.append(d)
         return results
+
+
+def _classify_software_platform(os_name: str, source: str = "") -> str:
+    low_os = (os_name or "").lower()
+    low_src = (source or "").lower()
+    if "android" in low_os or "android" in low_src:
+        return "android"
+    if "mac" in low_os or "darwin" in low_os or "osx" in low_os:
+        return "mac"
+    if any(k in low_os for k in ("linux", "ubuntu", "debian", "centos", "fedora", "rhel", "arch", "kali")):
+        return "linux"
+    if "win" in low_os:
+        return "windows"
+    return "windows"
+
+
+def list_software_catalog(tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Agrega todo o catálogo de softwares, SOs, antivírus e servidores SQL por tenant."""
+    hosts = list_hosts(tenant_id=tenant_id)
+    catalog: Dict[tuple, Dict[str, Any]] = {}
+
+    def _add_entry(
+        name: str,
+        version: str,
+        publisher: str,
+        sw_type: str,
+        category: str,
+        platform: str,
+        host_id: str,
+        host_label: str,
+    ) -> None:
+        clean_name = (name or "").strip()
+        if not clean_name:
+            return
+        clean_ver = (version or "").strip()
+        clean_pub = (publisher or "").strip()
+        key = (clean_name.lower(), clean_ver.lower(), clean_pub.lower(), sw_type)
+        entry = catalog.get(key)
+        if not entry:
+            entry = {
+                "key": f"{sw_type}|{clean_name}|{clean_ver}|{clean_pub}",
+                "name": clean_name,
+                "version": clean_ver,
+                "publisher": clean_pub,
+                "type": sw_type,
+                "category": category,
+                "platform": platform,
+                "host_ids": [],
+                "host_names": [],
+            }
+            catalog[key] = entry
+        if host_id not in entry["host_ids"]:
+            entry["host_ids"].append(host_id)
+            entry["host_names"].append(host_label)
+
+    sql_keywords = ("sql server", "postgresql", "mysql", "mariadb", "oracle database", "mongodb")
+    av_keywords = ("kaspersky", "defender", "bitdefender", "avast", "avg ", "eset", "symantec", "mcafee", "crowdstrike", "sentinelone", "malwarebytes", "norton", "sophos", "trend micro")
+
+    for h in hosts:
+        hid = h["id"]
+        hlabel = h.get("alias") or h.get("hostname") or hid
+        os_name = (h.get("os_name") or "").strip()
+        os_ver = (h.get("os_version") or "").strip()
+        platform = _classify_software_platform(os_name)
+        inv = h.get("inventory") or {}
+
+        # Sistema Operacional
+        if os_name:
+            _add_entry(
+                name=os_name,
+                version=os_ver,
+                publisher="Microsoft" if platform == "windows" else ("Apple" if platform == "mac" else ("Google" if platform == "android" else "Linux")),
+                sw_type="SO",
+                category="os",
+                platform=platform,
+                host_id=hid,
+                host_label=hlabel,
+            )
+
+        # Antivírus reportado no inventário de segurança
+        av_name = (inv.get("antivirus") or "").strip()
+        if av_name and av_name.lower() not in ("nenhum", "n/a", "desconhecido", "none"):
+            _add_entry(
+                name=av_name,
+                version=inv.get("antivirus_status") or "",
+                publisher="Segurança / Endpoint",
+                sw_type="Antivírus",
+                category="antivirus",
+                platform=platform,
+                host_id=hid,
+                host_label=hlabel,
+            )
+
+        # Softwares instalados
+        for sw in (inv.get("installed_software") or []):
+            if not isinstance(sw, dict):
+                continue
+            sw_name = (sw.get("name") or "").strip()
+            if not sw_name:
+                continue
+            sw_ver = str(sw.get("version") or "").strip()
+            sw_pub = str(sw.get("publisher") or "").strip()
+            sw_src = str(sw.get("source") or "").strip()
+            sw_plat = _classify_software_platform(os_name, sw_src)
+            low_name = sw_name.lower()
+            if any(k in low_name for k in sql_keywords):
+                sw_type, cat = "SQL Server", "sql"
+            elif any(k in low_name for k in av_keywords):
+                sw_type, cat = "Antivírus", "antivirus"
+            else:
+                sw_type, cat = "Aplicação", sw_plat
+            _add_entry(
+                name=sw_name,
+                version=sw_ver,
+                publisher=sw_pub,
+                sw_type=sw_type,
+                category=cat,
+                platform=sw_plat,
+                host_id=hid,
+                host_label=hlabel,
+            )
+
+    items = []
+    for entry in catalog.values():
+        entry["total"] = len(entry["host_ids"])
+        items.append(entry)
+    items.sort(key=lambda x: (-x["total"], x["name"].lower()))
+    return items
 
 
 def get_latest_discovery_scan() -> Optional[Dict[str, Any]]:

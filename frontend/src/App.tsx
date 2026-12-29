@@ -1,19 +1,27 @@
-import { useCallback, useEffect, useState } from "react";
-import { RefreshCw, ShieldAlert } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { RefreshCw, RotateCcw, ShieldAlert, Sparkles } from "lucide-react";
 import { ApiError, api } from "./api";
 import { type AuthStatus, LoginScreen, PasswordSetupModal } from "./components/AuthGate";
+import { DEFAULT_DASHBOARD_CONFIG } from "./components/DashboardCustomPanel";
 import { FloatingScrollbar } from "./components/FloatingScrollbar";
-import { Sidebar } from "./components/Sidebar";
+import { type DiscoveryCounts, Sidebar } from "./components/Sidebar";
 import type {
   AppConfig,
   BillingStatus,
+  CustomReportTemplate,
+  DashboardCustomConfig,
+  DiscoveryIssueFilter,
   DiscoveryState,
+  DiscoveryStatusFilter,
   Host,
   OverviewStats,
   SettingsData,
+  SoftwareCatalogItem,
+  SoftwareCategoryFilter,
   TaskItem,
   ViewId,
 } from "./types";
+import { exportRowsCsv, exportRowsExcel, exportRowsXml } from "./utils/exportData";
 import { AdminView } from "./views/AdminView";
 import { AgentView } from "./views/AgentView";
 import { AssetView } from "./views/AssetView";
@@ -22,16 +30,21 @@ import { ComputersView } from "./views/ComputersView";
 import { DashboardView } from "./views/DashboardView";
 import { DiscoveryView } from "./views/DiscoveryView";
 import { OverviewView } from "./views/OverviewView";
+import { ReportsView } from "./views/ReportsView";
+import { SoftwareView } from "./views/SoftwareView";
 import { TasksView } from "./views/TasksView";
 
 const AUTO_REFRESH_MS = 15 * 60 * 1000; // 15 minutos
+const UI_MODE_STORAGE_KEY = "sg_ui_mode";
 
 const VIEW_META: Record<ViewId, [string, string]> = {
   overview: ["Visão Geral", "Varredura inteligente e inventário completo da sua rede."],
   dashboard: ["Dashboard Executivo", "Indicadores, gráficos de saúde e conformidade em tempo real."],
   hosts: ["Computadores", "Enxergue cada ativo conectado à sua infraestrutura, com filtros e exportação."],
+  software: ["Software", "Catálogo consolidado de aplicativos, SOs, antivírus e servidores SQL."],
   asset: ["Computadores - Edição", "Ficha completa: cadastro, garantia, softwares, processos, performance e dossiê."],
   discovery: ["Descoberta de Rede", "Varredura ativa na LAN por pulsos ICMP/ARP/TCP e instalação remota."],
+  reports: ["Reports Personalizados", "Crie tabelas dinâmicas, aplique filtros, salve modelos e exporte em múltiplos formatos."],
   tasks: ["Tarefas & Deploy", "Histórico de comandos e automações remotas."],
   agent: ["Agente (MSI / APK)", "Baixe o instalador Windows (.msi), Android (.apk) ou copie os comandos."],
   admin: ["Administração (Dono do Software)", "Gestão de todos os tenants, onboarding de clientes, logins, tokens e assinaturas."],
@@ -39,6 +52,13 @@ const VIEW_META: Record<ViewId, [string, string]> = {
 };
 
 export function App() {
+  const [uiMode, setUiMode] = useState<"classic" | "v2">(() => {
+    try {
+      return window.localStorage.getItem(UI_MODE_STORAGE_KEY) === "v2" ? "v2" : "classic";
+    } catch {
+      return "classic";
+    }
+  });
   const [view, setView] = useState<ViewId>("overview");
   const [activeHostId, setActiveHostId] = useState<string | null>(null);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
@@ -56,12 +76,45 @@ export function App() {
   const [lastRefresh, setLastRefresh] = useState("Atualizado agora");
   const [toast, setToast] = useState<string | null>(null);
 
+  // Nova Interface (v2) states
+  const [softwareItems, setSoftwareItems] = useState<SoftwareCatalogItem[]>([]);
+  const [softwareLoading, setSoftwareLoading] = useState(false);
+  const [softwareCategory, setSoftwareCategory] = useState<SoftwareCategoryFilter>("all");
+  const [softwareHostFilter, setSoftwareHostFilter] = useState<{
+    name: string;
+    version?: string;
+    hostIds: string[];
+  } | null>(null);
+  const [discoveryStatusFilter, setDiscoveryStatusFilter] = useState<DiscoveryStatusFilter>("all");
+  const [discoveryIssueFilter, setDiscoveryIssueFilter] = useState<DiscoveryIssueFilter>("");
+  const [dashboardConfig, setDashboardConfig] = useState<DashboardCustomConfig>(DEFAULT_DASHBOARD_CONFIG);
+  const [reportTemplates, setReportTemplates] = useState<CustomReportTemplate[]>([]);
+  const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
+
   const showToast = useCallback((msg: string) => {
     setToast(msg);
     window.setTimeout(() => {
       setToast((cur) => (cur === msg ? null : cur));
     }, 3600);
   }, []);
+
+  const toggleUiMode = useCallback(() => {
+    setUiMode((prev) => {
+      const next = prev === "classic" ? "v2" : "classic";
+      try {
+        window.localStorage.setItem(UI_MODE_STORAGE_KEY, next);
+      } catch {}
+      if (next === "classic" && (view === "software" || view === "reports")) {
+        setView("overview");
+      }
+      showToast(
+        next === "v2"
+          ? "Nova Interface ativada! Você pode voltar à Clássica a qualquer momento."
+          : "Interface Clássica restaurada.",
+      );
+      return next;
+    });
+  }, [showToast, view]);
 
   const checkAuth = useCallback(async () => {
     try {
@@ -80,6 +133,32 @@ export function App() {
       const d = await api<DiscoveryState>("/api/discovery");
       setDiscovery(d);
     } catch {}
+  }, []);
+
+  const refreshV2Extras = useCallback(async () => {
+    setSoftwareLoading(true);
+    try {
+      const [swRes, dcRes, repRes] = await Promise.all([
+        api<{ items: SoftwareCatalogItem[] }>("/api/software").catch(() => ({ items: [] })),
+        api<{ config: DashboardCustomConfig | null }>("/api/dashboard/config").catch(() => ({ config: null })),
+        api<{ templates: CustomReportTemplate[] }>("/api/reports/templates").catch(() => ({ templates: [] })),
+      ]);
+      setSoftwareItems(swRes.items || []);
+      if (dcRes.config) {
+        setDashboardConfig({
+          ...DEFAULT_DASHBOARD_CONFIG,
+          ...dcRes.config,
+          kpiLabels: {
+            ...DEFAULT_DASHBOARD_CONFIG.kpiLabels,
+            ...(dcRes.config.kpiLabels || {}),
+          },
+          customFields: dcRes.config.customFields || [],
+        });
+      }
+      setReportTemplates(repRes.templates || []);
+    } finally {
+      setSoftwareLoading(false);
+    }
   }, []);
 
   const refreshAll = useCallback(async () => {
@@ -101,6 +180,7 @@ export function App() {
       if (bil) setBillingStatus(bil);
       setLastRefresh(`Atualizado às ${new Date().toLocaleTimeString("pt-BR")} · auto 15 min`);
       await refreshDiscovery();
+      await refreshV2Extras();
     } catch (e) {
       if (e instanceof ApiError && e.status === 402) {
         api<BillingStatus>("/api/billing/status")
@@ -115,7 +195,7 @@ export function App() {
     } finally {
       setRefreshing(false);
     }
-  }, [refreshDiscovery, showToast]);
+  }, [refreshDiscovery, refreshV2Extras, showToast]);
 
   useEffect(() => {
     const onAuthReq = () => {
@@ -137,6 +217,82 @@ export function App() {
       if (timerId) window.clearInterval(timerId);
     };
   }, [checkAuth, refreshAll]);
+
+  const discoveryCounts: DiscoveryCounts = useMemo(() => {
+    const list = discovery?.results || [];
+    const nowSec = Date.now() / 1000;
+    const c: DiscoveryCounts = {
+      all: list.length,
+      last7d: 0,
+      last24h: 0,
+      never_scanned_os: 0,
+      dns_error: 0,
+      access_denied: 0,
+      offline_firewall: 0,
+      other_issue: 0,
+    };
+    for (const r of list) {
+      const ts = Number(r.last_indirect_scan || r.discovered_at || 0);
+      if (ts && nowSec - ts <= 7 * 86400) c.last7d++;
+      if (ts && nowSec - ts <= 86400) c.last24h++;
+      if (r.scan_issue === "never_scanned_os") c.never_scanned_os++;
+      else if (r.scan_issue === "dns_error") c.dns_error++;
+      else if (r.scan_issue === "access_denied") c.access_denied++;
+      else if (r.scan_issue === "offline_firewall") c.offline_firewall++;
+      else if (r.scan_issue === "other_issue") c.other_issue++;
+    }
+    return c;
+  }, [discovery]);
+
+  const handleDiscoveryPing = async () => {
+    try {
+      const res = await api<{ ok: boolean; message: string }>("/api/discovery/ping", {
+        method: "POST",
+        body: JSON.stringify({ subnet: discovery?.default_subnet || "" }),
+      });
+      showToast(res.message || (res.ok ? "Ping agendado!" : "Não foi possível agendar o ping."));
+    } catch (e) {
+      showToast(`Erro no ping: ${(e as Error).message}`);
+    }
+  };
+
+  const handleDiscoveryExport = (fmt: "xls" | "csv" | "xml") => {
+    const list = discovery?.results || [];
+    const headers = ["IP", "Tipo", "Hostname", "Fabricante", "Modelo", "Dominio", "Grupo_Local", "Subrede", "MAC", "Latencia_ms", "Agente", "Problema"];
+    const rows = list.map((r) => [
+      r.ip_address,
+      r.device_type || "",
+      r.hostname || "",
+      r.vendor || "",
+      r.model || "",
+      r.domain || "",
+      r.group_location || "",
+      r.subnet || "",
+      r.mac_address || "",
+      r.latency_ms ?? "",
+      r.has_agent ? "Instalado" : "Sem agente",
+      r.scan_issue || "",
+    ]);
+    if (fmt === "xls") exportRowsExcel("sonargrid_descoberta.xls", "Descoberta", headers, rows);
+    else if (fmt === "csv") exportRowsCsv("sonargrid_descoberta.csv", headers, rows);
+    else exportRowsXml("sonargrid_descoberta.xml", "dispositivos", "dispositivo", headers, rows);
+    showToast(`Exportado ${rows.length} dispositivo(s) em ${fmt.toUpperCase()}.`);
+  };
+
+  const handleDeleteReportTemplate = async (id: string, name: string) => {
+    if (!window.confirm(`Deseja excluir o relatório "${name}"?`)) return;
+    try {
+      const res = await api<{ ok: boolean; templates: CustomReportTemplate[] }>(
+        `/api/reports/templates/${encodeURIComponent(id)}`,
+        { method: "DELETE" },
+      );
+      setReportTemplates(res.templates || []);
+      if (selectedReportId === id) setSelectedReportId(null);
+      showToast(`Relatório "${name}" excluído.`);
+    } catch (e) {
+      showToast(`Erro ao excluir relatório: ${(e as Error).message}`);
+    }
+  };
 
   const handleLogout = async () => {
     try {
@@ -172,7 +328,10 @@ export function App() {
   };
 
   const isSuperadmin = authStatus ? Boolean(authStatus.is_superadmin) : false;
-  const [title, subtitle] = VIEW_META[view];
+  const [defaultTitle, defaultSubtitle] = VIEW_META[view];
+  const title = uiMode === "v2" && view === "dashboard" ? dashboardConfig.title || defaultTitle : defaultTitle;
+  const subtitle =
+    uiMode === "v2" && view === "dashboard" ? dashboardConfig.subtitle || defaultSubtitle : defaultSubtitle;
   const activeHostObj = activeHostId ? hosts.find((h) => h.id === activeHostId) : null;
 
   return (
@@ -191,6 +350,21 @@ export function App() {
           setPasswordModalMode(authStatus?.setup_required ? "setup" : "change")
         }
         onLogout={authStatus?.enforced ? handleLogout : undefined}
+        uiMode={uiMode}
+        onToggleUiMode={toggleUiMode}
+        softwareCategory={softwareCategory}
+        onSelectSoftwareCategory={setSoftwareCategory}
+        discoveryCounts={discoveryCounts}
+        discoveryStatusFilter={discoveryStatusFilter}
+        discoveryIssueFilter={discoveryIssueFilter}
+        onSelectDiscoveryStatus={setDiscoveryStatusFilter}
+        onSelectDiscoveryIssue={setDiscoveryIssueFilter}
+        onDiscoveryPing={handleDiscoveryPing}
+        onDiscoveryExport={handleDiscoveryExport}
+        reportTemplates={reportTemplates}
+        selectedReportId={selectedReportId}
+        onSelectReport={setSelectedReportId}
+        onDeleteReport={handleDeleteReportTemplate}
       />
 
       <main className="min-w-0 flex-1 p-4 pb-12 lg:p-6">
@@ -245,10 +419,31 @@ export function App() {
             </h1>
             <p className="text-sm text-slate-400">{subtitle}</p>
           </div>
-          <button type="button" className="no-print sg-btn" disabled={refreshing} onClick={refreshAll}>
-            <RefreshCw size={14} className={refreshing ? "animate-spin" : ""} />{" "}
-            {refreshing ? "Atualizando..." : "Atualizar"}
-          </button>
+          <div className="no-print flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleUiMode}
+              className={`sg-btn ${
+                uiMode === "v2"
+                  ? "border-amber-500/40 text-amber-200 hover:bg-amber-500/15"
+                  : "border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/15"
+              }`}
+            >
+              {uiMode === "v2" ? (
+                <>
+                  <RotateCcw size={14} /> Interface Clássica
+                </>
+              ) : (
+                <>
+                  <Sparkles size={14} /> Nova Interface
+                </>
+              )}
+            </button>
+            <button type="button" className="sg-btn" disabled={refreshing} onClick={refreshAll}>
+              <RefreshCw size={14} className={refreshing ? "animate-spin" : ""} />{" "}
+              {refreshing ? "Atualizando..." : "Atualizar"}
+            </button>
+          </div>
         </header>
 
         {view === "overview" && (
@@ -259,9 +454,42 @@ export function App() {
             onOpenHost={openHost}
           />
         )}
-        {view === "dashboard" && <DashboardView hosts={hosts} overview={overview} onOpenHost={openHost} />}
+        {view === "dashboard" && (
+          <DashboardView
+            hosts={hosts}
+            overview={overview}
+            onOpenHost={openHost}
+            customConfig={uiMode === "v2" ? dashboardConfig : null}
+            onCustomConfigChange={uiMode === "v2" ? setDashboardConfig : undefined}
+            onToast={showToast}
+          />
+        )}
         {view === "hosts" && (
-          <ComputersView hosts={hosts} onOpenHost={openHost} onRefresh={refreshAll} onToast={showToast} />
+          <ComputersView
+            hosts={hosts}
+            onOpenHost={openHost}
+            onRefresh={refreshAll}
+            onToast={showToast}
+            softwareFilter={uiMode === "v2" ? softwareHostFilter : null}
+            onClearSoftwareFilter={() => setSoftwareHostFilter(null)}
+            onBackToSoftware={() => setView("software")}
+          />
+        )}
+        {view === "software" && uiMode === "v2" && (
+          <SoftwareView
+            items={softwareItems}
+            loading={softwareLoading}
+            category={softwareCategory}
+            onRefresh={refreshV2Extras}
+            onSelectSoftware={(item) => {
+              setSoftwareHostFilter({
+                name: item.name,
+                version: item.version,
+                hostIds: item.host_ids,
+              });
+              setView("hosts");
+            }}
+          />
         )}
         {view === "asset" && activeHostId && (
           <AssetView
@@ -277,6 +505,24 @@ export function App() {
             settings={settings}
             onRefresh={refreshDiscovery}
             onOpenHost={openHost}
+            onToast={showToast}
+            isV2={uiMode === "v2"}
+            statusFilter={discoveryStatusFilter}
+            issueFilter={discoveryIssueFilter}
+            onClearSidebarFilters={() => {
+              setDiscoveryStatusFilter("all");
+              setDiscoveryIssueFilter("");
+            }}
+          />
+        )}
+        {view === "reports" && uiMode === "v2" && (
+          <ReportsView
+            hosts={hosts}
+            software={softwareItems}
+            discovery={discovery?.results || []}
+            templates={reportTemplates}
+            selectedTemplateId={selectedReportId}
+            onTemplatesChange={setReportTemplates}
             onToast={showToast}
           />
         )}

@@ -1,8 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Copy, Download, Loader2, Radar, Send, Trash2, X } from "lucide-react";
+import { ChevronLeft, ChevronRight, Copy, Download, Loader2, Radar, Search, Send, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import { StatusBadge } from "../components/Charts";
-import type { DiscoveryState, Host, RemoteInstallResultItem, SettingsData } from "../types";
+import type {
+  DiscoveryIssueFilter,
+  DiscoveryState,
+  DiscoveryStatusFilter,
+  Host,
+  RemoteInstallResultItem,
+  SettingsData,
+} from "../types";
 import { downloadTextFile, formatTime } from "../utils";
 
 type ScanRequestItem = {
@@ -25,12 +32,20 @@ export function DiscoveryView({
   onRefresh,
   onOpenHost,
   onToast,
+  isV2 = false,
+  statusFilter = "all",
+  issueFilter = "",
+  onClearSidebarFilters,
 }: {
   discovery: DiscoveryState | null;
   settings: SettingsData | null;
   onRefresh: () => Promise<void>;
   onOpenHost: (id: string) => void;
   onToast: (msg: string) => void;
+  isV2?: boolean;
+  statusFilter?: DiscoveryStatusFilter;
+  issueFilter?: DiscoveryIssueFilter;
+  onClearSidebarFilters?: () => void;
 }) {
   const [subnet, setSubnet] = useState("");
   const [scanPorts, setScanPorts] = useState(true);
@@ -44,6 +59,9 @@ export function DiscoveryView({
   const [filterType, setFilterType] = useState("all");
   const [filterPort, setFilterPort] = useState("");
   const [selectedIps, setSelectedIps] = useState<Set<string>>(new Set());
+  const [colFilter, setColFilter] = useState<Record<string, string>>({});
+  const [pageSize, setPageSize] = useState(25);
+  const [page, setPage] = useState(1);
 
   // Modal instalação remota
   const [modalOpen, setModalOpen] = useState(false);
@@ -113,12 +131,43 @@ export function DiscoveryView({
   );
   const rows = useMemo(() => {
     const portNum = filterPort.trim();
+    const nowSec = Date.now() / 1000;
     return allRows.filter((r) => {
       if (filterType !== "all" && (r.device_type || "") !== filterType) return false;
       if (portNum && !(r.open_ports || []).some((p) => String(p) === portNum)) return false;
+      if (isV2 && statusFilter !== "all") {
+        const ts = Number(r.last_indirect_scan || r.discovered_at || 0);
+        const maxAge = statusFilter === "24h" ? 86400 : 7 * 86400;
+        if (!ts || nowSec - ts > maxAge) return false;
+      }
+      if (isV2 && issueFilter) {
+        if ((r.scan_issue || "") !== issueFilter) return false;
+      }
+      if (isV2) {
+        const checks: [string, string][] = [
+          ["ip", r.ip_address || ""],
+          ["type", r.device_type || ""],
+          ["hostname", r.hostname || ""],
+          ["vendor", r.vendor || ""],
+          ["model", r.model || ""],
+          ["domain", r.domain || ""],
+          ["group", r.group_location || ""],
+          ["subnet", r.subnet || ""],
+          ["mac", r.mac_address || ""],
+        ];
+        for (const [k, val] of checks) {
+          const q = (colFilter[k] || "").trim().toLowerCase();
+          if (q && !val.toLowerCase().includes(q)) return false;
+        }
+      }
       return true;
     });
-  }, [allRows, filterType, filterPort]);
+  }, [allRows, filterType, filterPort, isV2, statusFilter, issueFilter, colFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(rows.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const startIdx = (safePage - 1) * pageSize;
+  const visibleRows = isV2 ? rows.slice(startIdx, startIdx + pageSize) : rows;
 
   const exportDelimited = (sep: string, ext: string) => {
     const header = ["IP", "Tipo", "Hostname", "Fabricante", "Modelo", "MAC", "Latência (ms)", "Portas", "Web/Título", "Agente"].join(sep);
@@ -464,8 +513,79 @@ export function DiscoveryView({
             <span className="sg-badge bg-sky-500/15 text-sky-400">{rows.length} dispositivos</span>
           </div>
         </div>
+        {isV2 && (statusFilter !== "all" || issueFilter) && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-emerald-500/25 bg-emerald-500/10 px-4 py-2 text-xs text-emerald-100">
+            <span>
+              Filtro lateral ativo:{" "}
+              <strong>
+                {statusFilter === "24h"
+                  ? "Varredos nas últimas 24h"
+                  : statusFilter === "7d"
+                    ? "Varredos nos últimos 7 dias"
+                    : ""}
+                {statusFilter !== "all" && issueFilter ? " · " : ""}
+                {issueFilter || ""}
+              </strong>
+            </span>
+            {onClearSidebarFilters && (
+              <button type="button" className="sg-btn sg-btn-sm" onClick={onClearSidebarFilters}>
+                <X size={12} /> Limpar filtro lateral
+              </button>
+            )}
+          </div>
+        )}
+        {isV2 && (
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 px-4 py-2 text-xs text-slate-400">
+            <div>
+              Exibindo{" "}
+              <strong className="text-slate-200">
+                {rows.length === 0 ? 0 : startIdx + 1}-{Math.min(startIdx + pageSize, rows.length)}
+              </strong>{" "}
+              de <strong className="text-slate-200">{rows.length}</strong> dispositivos
+            </div>
+            <div className="flex items-center gap-2">
+              <label className="flex items-center gap-1.5">
+                <span>Exibir:</span>
+                <select
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                  className="sg-input py-1 px-2 text-xs w-20"
+                >
+                  <option value={10}>10</option>
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                  <option value={250}>250</option>
+                </select>
+              </label>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  className="sg-btn sg-btn-sm px-2"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  <ChevronLeft size={14} /> Anterior
+                </button>
+                <span className="px-2 font-mono text-slate-300">
+                  {safePage}/{totalPages}
+                </span>
+                <button
+                  type="button"
+                  className="sg-btn sg-btn-sm px-2"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  Próxima <ChevronRight size={14} />
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
         <div className="sg-table-wrap overflow-x-auto">
-          <table className="w-full min-w-[1150px] text-left text-xs">
+          <table className={`w-full ${isV2 ? "min-w-[1650px]" : "min-w-[1150px]"} text-left text-xs`}>
             <thead className="border-b border-slate-800 bg-slate-900/70 uppercase text-slate-400">
               <tr>
                 <th className="w-9 px-3 py-2.5">
@@ -482,22 +602,52 @@ export function DiscoveryView({
                 <th className="px-3 py-2.5">Tipo</th>
                 <th className="px-3 py-2.5">Hostname</th>
                 <th className="px-3 py-2.5">Fabricante</th>
+                {isV2 && <th className="px-3 py-2.5">Modelo</th>}
+                {isV2 && <th className="px-3 py-2.5">Domínio</th>}
+                {isV2 && <th className="px-3 py-2.5">Grupo / Local</th>}
+                {isV2 && <th className="px-3 py-2.5">Sub-rede</th>}
                 <th className="px-3 py-2.5">MAC</th>
                 <th className="px-3 py-2.5">Latência</th>
                 <th className="px-3 py-2.5">Portas</th>
                 <th className="px-3 py-2.5">Serviço / Web</th>
+                {isV2 && <th className="px-3 py-2.5">Criado em</th>}
+                {isV2 && <th className="px-3 py-2.5">Últ. Scan Direto</th>}
+                {isV2 && <th className="px-3 py-2.5">Últ. Scan LAN</th>}
                 <th className="px-3 py-2.5">Agente SonarGrid</th>
               </tr>
+              {isV2 && (
+                <tr className="border-t border-slate-800/80 bg-slate-950/60 normal-case">
+                  <th />
+                  {["ip", "type", "hostname", "vendor", "model", "domain", "group", "subnet", "mac"].map((key) => (
+                    <th key={key} className="px-2 py-1.5 font-normal">
+                      <div className="relative">
+                        <Search size={11} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-500" />
+                        <input
+                          type="text"
+                          value={colFilter[key] || ""}
+                          onChange={(e) => {
+                            setColFilter((f) => ({ ...f, [key]: e.target.value }));
+                            setPage(1);
+                          }}
+                          placeholder="Filtrar..."
+                          className="w-full min-w-[76px] rounded border border-slate-800 bg-sg-bg py-1 pl-5 pr-1.5 text-[11px] text-slate-200 placeholder:text-slate-600 focus:border-emerald-500/60 focus:outline-none"
+                        />
+                      </div>
+                    </th>
+                  ))}
+                  <th colSpan={7} />
+                </tr>
+              )}
             </thead>
             <tbody className="divide-y divide-slate-800/70">
-              {!rows.length ? (
+              {!visibleRows.length ? (
                 <tr>
-                  <td colSpan={10} className="px-4 py-8 text-center text-slate-500">
-                    Nenhum dispositivo descoberto ainda.
+                  <td colSpan={isV2 ? 17 : 10} className="px-4 py-8 text-center text-slate-500">
+                    Nenhum dispositivo encontrado para os filtros aplicados.
                   </td>
                 </tr>
               ) : (
-                rows.map((r) => (
+                visibleRows.map((r) => (
                   <tr key={r.ip_address} className="hover:bg-slate-800/40">
                     <td className="px-3 py-2.5">
                       <input
@@ -522,6 +672,10 @@ export function DiscoveryView({
                     </td>
                     <td className="px-3 py-2.5 text-slate-200">{r.hostname || "—"}</td>
                     <td className="px-3 py-2.5 text-slate-300">{r.vendor || "—"}</td>
+                    {isV2 && <td className="px-3 py-2.5 text-slate-300">{r.model || "—"}</td>}
+                    {isV2 && <td className="px-3 py-2.5 text-slate-300">{r.domain || "—"}</td>}
+                    {isV2 && <td className="px-3 py-2.5 text-slate-300">{r.group_location || "—"}</td>}
+                    {isV2 && <td className="px-3 py-2.5 font-mono text-slate-400">{r.subnet || "—"}</td>}
                     <td className="px-3 py-2.5 font-mono text-slate-400">{r.mac_address || "—"}</td>
                     <td className="px-3 py-2.5 text-slate-300">
                       {r.latency_ms != null ? `${r.latency_ms} ms` : "—"}
@@ -540,6 +694,23 @@ export function DiscoveryView({
                     <td className="max-w-[180px] truncate px-3 py-2.5 text-slate-400" title={r.http_title || ""}>
                       {r.http_title || "—"}
                     </td>
+                    {isV2 && (
+                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-400">
+                        {r.first_discovered_at ? formatTime(r.first_discovered_at) : "—"}
+                      </td>
+                    )}
+                    {isV2 && (
+                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-400">
+                        {r.last_direct_scan ? formatTime(r.last_direct_scan) : "—"}
+                      </td>
+                    )}
+                    {isV2 && (
+                      <td className="whitespace-nowrap px-3 py-2.5 text-slate-400">
+                        {r.last_indirect_scan || r.discovered_at
+                          ? formatTime(r.last_indirect_scan || r.discovered_at!)
+                          : "—"}
+                      </td>
+                    )}
                     <td className="px-3 py-2.5">
                       {r.has_agent && r.agent_host_id ? (
                         <div className="flex flex-wrap items-center gap-1.5">

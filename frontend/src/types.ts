@@ -2,8 +2,10 @@ export type ViewId =
   | "overview"
   | "dashboard"
   | "hosts"
+  | "software"
   | "asset"
   | "discovery"
+  | "reports"
   | "tasks"
   | "agent"
   | "admin"
@@ -216,6 +218,14 @@ export interface DiscoveryResult {
   serial_number?: string;
   device_type?: string;
   http_title?: string;
+  subnet?: string;
+  domain?: string;
+  group_location?: string;
+  first_discovered_at?: number | null;
+  last_direct_scan?: number | null;
+  last_indirect_scan?: number | null;
+  discovered_at?: number | null;
+  scan_issue?: string;
   is_alive: boolean;
   open_ports: number[];
   latency_ms?: number | null;
@@ -225,6 +235,90 @@ export interface DiscoveryResult {
   agent_status?: string | null;
   agent_hostname?: string | null;
   asset_host_id?: string | null;
+}
+
+export type DiscoveryStatusFilter = "all" | "7d" | "24h";
+export type DiscoveryIssueFilter =
+  | ""
+  | "never_scanned_os"
+  | "dns_error"
+  | "access_denied"
+  | "offline_firewall"
+  | "other_issue";
+
+export type SoftwareCategoryFilter =
+  | "all"
+  | "windows"
+  | "linux"
+  | "mac"
+  | "android"
+  | "antivirus"
+  | "os"
+  | "sql";
+
+export interface SoftwareCatalogItem {
+  key: string;
+  name: string;
+  version: string;
+  publisher: string;
+  type: string;
+  category: string;
+  platform: string;
+  total: number;
+  host_ids: string[];
+  host_names: string[];
+}
+
+export interface DashboardCustomField {
+  id: string;
+  label: string;
+  value: string;
+  hint?: string;
+  color?: "emerald" | "sky" | "amber" | "rose" | "slate";
+}
+
+export interface DashboardCustomConfig {
+  title: string;
+  subtitle: string;
+  showKpis: boolean;
+  showCharts: boolean;
+  showAlerts: boolean;
+  showNotes: boolean;
+  notesTitle: string;
+  notesBody: string;
+  availabilityGoalPct: number;
+  cpuAlertPct: number;
+  ramAlertPct: number;
+  diskAlertPct: number;
+  kpiLabels: {
+    online: string;
+    availability: string;
+    cpu: string;
+    ram: string;
+    disk: string;
+  };
+  customFields: DashboardCustomField[];
+}
+
+export type ReportSource = "hosts" | "software" | "discovery";
+export type ReportRuleOp = "contains" | "eq" | "neq" | "gt" | "lt";
+
+export interface ReportFilterRule {
+  id: string;
+  field: string;
+  op: ReportRuleOp;
+  value: string;
+}
+
+export interface CustomReportTemplate {
+  id: string;
+  name: string;
+  description?: string;
+  source: ReportSource;
+  columns: string[];
+  rules: ReportFilterRule[];
+  created_at?: number;
+  updated_at?: number;
 }
 
 export interface DiscoveryState {
