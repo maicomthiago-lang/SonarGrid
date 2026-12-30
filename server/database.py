@@ -1836,7 +1836,6 @@ def _classify_software_platform(os_name: str, source: str = "") -> str:
 
 def list_software_catalog(tenant_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """Agrega todo o catálogo de softwares, SOs, antivírus e servidores SQL por tenant."""
-    hosts = list_hosts(tenant_id=tenant_id)
     catalog: Dict[tuple, Dict[str, Any]] = {}
 
     def _add_entry(
@@ -1876,13 +1875,71 @@ def list_software_catalog(tenant_id: Optional[str] = None) -> List[Dict[str, Any
     sql_keywords = ("sql server", "postgresql", "mysql", "mariadb", "oracle database", "mongodb")
     av_keywords = ("kaspersky", "defender", "bitdefender", "avast", "avg ", "eset", "symantec", "mcafee", "crowdstrike", "sentinelone", "malwarebytes", "norton", "sophos", "trend micro")
 
-    for h in hosts:
-        hid = h["id"]
+    with get_conn() as conn:
+        if tenant_id:
+            host_rows = conn.execute(
+                """
+                SELECT id, hostname, alias, os_name, os_version, software_count
+                FROM hosts
+                WHERE COALESCE(tenant_id, 'default') = ?
+                ORDER BY hostname ASC
+                """,
+                (tenant_id,),
+            ).fetchall()
+        else:
+            host_rows = conn.execute(
+                """
+                SELECT id, hostname, alias, os_name, os_version, software_count
+                FROM hosts
+                ORDER BY hostname ASC
+                """
+            ).fetchall()
+
+        host_info: Dict[str, Dict[str, Any]] = {}
+        for r in host_rows:
+            rd = dict(r)
+            host_info[rd["id"]] = rd
+
+        host_ids = list(host_info.keys())
+        meta_by_host: Dict[str, List[Dict[str, Any]]] = {}
+        if host_ids:
+            placeholders = ",".join("?" for _ in host_ids)
+            sw_rows = conn.execute(
+                f"""
+                SELECT host_id, software_name, version, publisher, classe
+                FROM host_software_meta
+                WHERE host_id IN ({placeholders})
+                """,
+                tuple(host_ids),
+            ).fetchall()
+            for sr in sw_rows:
+                srd = dict(sr)
+                meta_by_host.setdefault(srd["host_id"], []).append(srd)
+
+        # Fallback: carrega inventory_json para hosts sem registros em host_software_meta
+        # (ou para capturar antivírus/softwares ainda não sincronizados).
+        inv_by_host: Dict[str, Dict[str, Any]] = {}
+        missing_meta_ids = [hid for hid in host_ids if not meta_by_host.get(hid)]
+        if missing_meta_ids:
+            placeholders = ",".join("?" for _ in missing_meta_ids)
+            inv_rows = conn.execute(
+                f"SELECT id, inventory_json FROM hosts WHERE id IN ({placeholders})",
+                tuple(missing_meta_ids),
+            ).fetchall()
+            for ir in inv_rows:
+                raw_inv = ir["inventory_json"] or "{}"
+                try:
+                    parsed = json.loads(raw_inv)
+                    inv_by_host[ir["id"]] = parsed if isinstance(parsed, dict) else {}
+                except Exception:
+                    inv_by_host[ir["id"]] = {}
+
+    for hid, h in host_info.items():
         hlabel = h.get("alias") or h.get("hostname") or hid
         os_name = (h.get("os_name") or "").strip()
         os_ver = (h.get("os_version") or "").strip()
         platform = _classify_software_platform(os_name)
-        inv = h.get("inventory") or {}
+        inv = inv_by_host.get(hid) or {}
 
         # Sistema Operacional
         if os_name:
@@ -1911,34 +1968,60 @@ def list_software_catalog(tenant_id: Optional[str] = None) -> List[Dict[str, Any
                 host_label=hlabel,
             )
 
-        # Softwares instalados
-        for sw in (inv.get("installed_software") or []):
-            if not isinstance(sw, dict):
-                continue
-            sw_name = (sw.get("name") or "").strip()
-            if not sw_name:
-                continue
-            sw_ver = str(sw.get("version") or "").strip()
-            sw_pub = str(sw.get("publisher") or "").strip()
-            sw_src = str(sw.get("source") or "").strip()
-            sw_plat = _classify_software_platform(os_name, sw_src)
-            low_name = sw_name.lower()
-            if any(k in low_name for k in sql_keywords):
-                sw_type, cat = "SQL Server", "sql"
-            elif any(k in low_name for k in av_keywords):
-                sw_type, cat = "Antivírus", "antivirus"
-            else:
-                sw_type, cat = "Aplicação", sw_plat
-            _add_entry(
-                name=sw_name,
-                version=sw_ver,
-                publisher=sw_pub,
-                sw_type=sw_type,
-                category=cat,
-                platform=sw_plat,
-                host_id=hid,
-                host_label=hlabel,
-            )
+        # Softwares instalados (preferência: host_software_meta; fallback: inventory_json)
+        host_meta_sw = meta_by_host.get(hid) or []
+        if host_meta_sw:
+            for sw in host_meta_sw:
+                sw_name = str(sw.get("software_name") or "").strip()
+                if not sw_name:
+                    continue
+                sw_ver = str(sw.get("version") or "").strip()
+                sw_pub = str(sw.get("publisher") or "").strip()
+                low_name = sw_name.lower()
+                if any(k in low_name for k in sql_keywords):
+                    sw_type, cat = "SQL Server", "sql"
+                elif any(k in low_name for k in av_keywords):
+                    sw_type, cat = "Antivírus", "antivirus"
+                else:
+                    sw_type, cat = "Aplicação", platform
+                _add_entry(
+                    name=sw_name,
+                    version=sw_ver,
+                    publisher=sw_pub,
+                    sw_type=sw_type,
+                    category=cat,
+                    platform=platform,
+                    host_id=hid,
+                    host_label=hlabel,
+                )
+        else:
+            for sw in (inv.get("installed_software") or []):
+                if not isinstance(sw, dict):
+                    continue
+                sw_name = (sw.get("name") or "").strip()
+                if not sw_name:
+                    continue
+                sw_ver = str(sw.get("version") or "").strip()
+                sw_pub = str(sw.get("publisher") or "").strip()
+                sw_src = str(sw.get("source") or "").strip()
+                sw_plat = _classify_software_platform(os_name, sw_src)
+                low_name = sw_name.lower()
+                if any(k in low_name for k in sql_keywords):
+                    sw_type, cat = "SQL Server", "sql"
+                elif any(k in low_name for k in av_keywords):
+                    sw_type, cat = "Antivírus", "antivirus"
+                else:
+                    sw_type, cat = "Aplicação", sw_plat
+                _add_entry(
+                    name=sw_name,
+                    version=sw_ver,
+                    publisher=sw_pub,
+                    sw_type=sw_type,
+                    category=cat,
+                    platform=sw_plat,
+                    host_id=hid,
+                    host_label=hlabel,
+                )
 
     items = []
     for entry in catalog.values():
