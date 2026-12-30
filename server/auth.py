@@ -117,42 +117,52 @@ def _session_secret() -> bytes:
         return _secret_cache
     env_secret = (os.environ.get("SONARGRID_SECRET_KEY") or "").strip()
     if env_secret:
-        _secret_cache = env_secret.encode("utf-8")
+        raw = env_secret.encode("utf-8")
+        _secret_cache = raw if len(raw) >= 64 else hashlib.sha512(raw).digest()
         return _secret_cache
     stored = db.get_setting("session_secret", "") or ""
     if not stored:
-        stored = secrets.token_hex(32)
+        stored = secrets.token_hex(64)
         db.set_setting("session_secret", stored)
         # Relê para evitar corrida entre instâncias (a última gravação vence para todos)
         stored = db.get_setting("session_secret", stored) or stored
-    _secret_cache = stored.encode("utf-8")
+    raw = stored.encode("utf-8")
+    _secret_cache = raw if len(raw) >= 64 else hashlib.sha512(raw).digest()
     return _secret_cache
 
 
 def _password_version() -> str:
-    """Muda quando a senha muda, invalidando sessões antigas."""
+    """Muda quando a senha muda, invalidando sessões antigas (hash SHA-512 resistente a colisões)."""
     pwd_hash, _ = _cached_admin_cfg()
     src = _env_password() or pwd_hash
-    return hashlib.sha256(src.encode("utf-8")).hexdigest()[:12]
+    return hashlib.sha512(src.encode("utf-8")).hexdigest()[:16]
 
 
 def create_session_token(username: str, role: str = "superadmin", tenant_id: str = "default") -> str:
     exp = int(time.time()) + SESSION_TTL_SECONDS
     pwd_ver = _password_version() if role == "superadmin" else "tu"
     payload = f"{username}|{exp}|{pwd_ver}|{role}|{tenant_id}"
-    sig = hmac.new(_session_secret(), payload.encode("utf-8"), hashlib.sha256).digest()
-    return f"{_b64e(payload.encode('utf-8'))}.{_b64e(sig)}"
+    sig = hmac.new(_session_secret(), payload.encode("utf-8"), hashlib.sha512).digest()
+    return f"hs512.{_b64e(payload.encode('utf-8'))}.{_b64e(sig)}"
 
 
 def validate_session_info(token: Optional[str]) -> Optional[Dict[str, str]]:
     if not token or "." not in token:
         return None
     try:
-        payload_b64, sig_b64 = token.split(".", 1)
-        payload = _b64d(payload_b64)
-        expected = hmac.new(_session_secret(), payload, hashlib.sha256).digest()
-        if not hmac.compare_digest(expected, _b64d(sig_b64)):
-            return None
+        if token.startswith("hs512."):
+            _, payload_b64, sig_b64 = token.split(".", 2)
+            payload = _b64d(payload_b64)
+            expected = hmac.new(_session_secret(), payload, hashlib.sha512).digest()
+            if not hmac.compare_digest(expected, _b64d(sig_b64)):
+                return None
+        else:
+            # Backward compatibility for legacy HS256 sessions during rollout
+            payload_b64, sig_b64 = token.split(".", 1)
+            payload = _b64d(payload_b64)
+            expected = hmac.new(_session_secret(), payload, hashlib.sha256).digest()
+            if not hmac.compare_digest(expected, _b64d(sig_b64)):
+                return None
         parts = payload.decode("utf-8").split("|")
         if len(parts) < 3:
             return None

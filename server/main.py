@@ -170,6 +170,38 @@ async def security_middleware(request: Request, call_next):
     return response
 
 
+@app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    path = request.url.path
+    if request.method != "OPTIONS" and path.startswith("/api/"):
+        import ratelimit as rl
+
+        fallback_host = request.client.host if request.client else "unknown"
+        client_ip = rl.extract_client_ip(request.headers, fallback_host=fallback_host)
+        allowed, limit, remaining, retry_after, tier = rl.check_rate_limit(path, client_ip)
+        if not allowed:
+            return JSONResponse(
+                status_code=429,
+                content={
+                    "detail": "Muitas requisições. Tente novamente em instantes.",
+                    "code": "RATE_LIMITED",
+                    "tier": tier,
+                    "retry_after": retry_after,
+                },
+                headers={
+                    "X-RateLimit-Limit": str(limit),
+                    "X-RateLimit-Remaining": "0",
+                    "Retry-After": str(retry_after),
+                },
+            )
+        response = await call_next(request)
+        if tier != "exempt":
+            response.headers.setdefault("X-RateLimit-Limit", str(limit))
+            response.headers.setdefault("X-RateLimit-Remaining", str(remaining))
+        return response
+    return await call_next(request)
+
+
 # Estado em memória para acompanhar scan ativo
 _scan_lock = threading.Lock()
 _scan_running = False
