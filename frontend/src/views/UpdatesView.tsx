@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  ArrowLeft,
   ArrowUpCircle,
   CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   ExternalLink,
   FolderSync,
   Globe,
@@ -65,12 +68,11 @@ interface UpdatesOverviewResponse {
 
 const UPDATE_COLUMNS: ColumnOption[] = [
   { key: "name", label: "Software", defaultVisible: true },
-  { key: "hosts", label: "Equipamentos", defaultVisible: true },
   { key: "version", label: "Versão Atual", defaultVisible: true },
   { key: "latest_version", label: "Última Versão", defaultVisible: true },
-  { key: "package_id", label: "Pacote / Fabricante", defaultVisible: true },
+  { key: "publisher", label: "Fabricante / Pacote", defaultVisible: true },
   { key: "status", label: "Status", defaultVisible: true },
-  { key: "actions", label: "Ações", defaultVisible: true },
+  { key: "total", label: "Total Hosts", defaultVisible: true },
 ];
 
 const STATUS_BADGE: Record<UpdateItem["update_status"], { label: string; cls: string }> = {
@@ -91,12 +93,19 @@ export function UpdatesView({
   const [data, setData] = useState<UpdatesOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
   const [checking, setChecking] = useState(false);
-  const [applyingKey, setApplyingKey] = useState<string | null>(null);
+  const [applying, setApplying] = useState(false);
   const [savingCfg, setSavingCfg] = useState(false);
   const [showFileServerCfg, setShowFileServerCfg] = useState(false);
-  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [onlyOutdated, setOnlyOutdated] = useState(true);
   const [colFilter, setColFilter] = useState<Record<string, string>>({});
-  const colVis = useColumnVisibility("sg_cols_updates", UPDATE_COLUMNS);
+  const [pageSize, setPageSize] = useState(25);
+  const [page, setPage] = useState(1);
+  const colVis = useColumnVisibility("sg_cols_updates_v2", UPDATE_COLUMNS);
+
+  // Drill-down: software selecionado -> lista de hosts para escolher quais atualizar
+  const [selectedSoftwareKey, setSelectedSoftwareKey] = useState<string | null>(null);
+  const [selectedHostIds, setSelectedHostIds] = useState<Set<string>>(new Set());
+  const [hostSearch, setHostSearch] = useState("");
 
   const [cfgDraft, setCfgDraft] = useState<UpdatesConfig>({
     mode: "vendor",
@@ -112,16 +121,33 @@ export function UpdatesView({
       const res = await api<UpdatesOverviewResponse>("/api/updates");
       setData(res);
       setCfgDraft(res.config);
+      // Se ainda não houver softwares desatualizados detectados, mostra todos para não parecer vazio
+      if ((res.summary?.outdated || 0) === 0 && onlyOutdated) {
+        setOnlyOutdated(false);
+      }
     } catch (e) {
       onToast(`Erro ao carregar updates: ${(e as Error).message}`);
     } finally {
       setLoading(false);
     }
-  }, [onToast]);
+  }, [onToast, onlyOutdated]);
 
   useEffect(() => {
     loadUpdates();
-  }, [loadUpdates]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const selectedSoftware = useMemo(() => {
+    if (!selectedSoftwareKey) return null;
+    return (data?.items || []).find((i) => i.key === selectedSoftwareKey) || null;
+  }, [data, selectedSoftwareKey]);
+
+  const openSoftwareHosts = (item: UpdateItem) => {
+    setSelectedSoftwareKey(item.key);
+    setHostSearch("");
+    // Pré-seleciona os hosts que possuem agente instalado
+    setSelectedHostIds(new Set(item.hosts.filter((h) => h.has_agent).map((h) => h.id)));
+  };
 
   const saveConfig = async (nextCfg: UpdatesConfig) => {
     setSavingCfg(true);
@@ -156,23 +182,31 @@ export function UpdatesView({
     }
   };
 
-  const handleApplyUpdate = async (item: UpdateItem) => {
-    const modeLabel = cfgDraft.mode === "fileserver" ? "File Server Local" : "Site do Fabricante (winget/APT)";
+  const handleApplyToSelectedHosts = async () => {
+    if (!selectedSoftware) return;
+    const hostIds = Array.from(selectedHostIds);
+    if (!hostIds.length) {
+      onToast("Selecione pelo menos um computador para atualizar.");
+      return;
+    }
+    const modeLabel =
+      cfgDraft.mode === "fileserver" ? "File Server Local" : "Site do Fabricante (winget/APT)";
     const ok = window.confirm(
-      `Confirmar update de "${item.name}" em ${item.hosts.length} equipamento(s) usando: ${modeLabel}?`,
+      `Confirmar update de "${selectedSoftware.name}" em ${hostIds.length} computador(es) selecionado(s) usando: ${modeLabel}?`,
     );
     if (!ok) return;
-    setApplyingKey(item.key);
+
+    setApplying(true);
     try {
       const res = await api<{ ok: boolean; message: string }>("/api/updates/apply", {
         method: "POST",
         body: JSON.stringify({
-          software_name: item.name,
-          host_ids: item.host_ids,
+          software_name: selectedSoftware.name,
+          host_ids: hostIds,
           source: cfgDraft.mode,
-          winget_id: item.winget_id,
-          apt_pkg: item.apt_pkg,
-          local_file: item.local_file,
+          winget_id: selectedSoftware.winget_id,
+          apt_pkg: selectedSoftware.apt_pkg,
+          local_file: selectedSoftware.local_file,
           file_server_url: cfgDraft.file_server_url,
         }),
       });
@@ -181,47 +215,22 @@ export function UpdatesView({
     } catch (e) {
       onToast(`Erro ao agendar update: ${(e as Error).message}`);
     } finally {
-      setApplyingKey(null);
+      setApplying(false);
     }
-  };
-
-  const handleBulkUpdate = async () => {
-    const list = (data?.items || []).filter((i) => selectedKeys.has(i.key));
-    if (!list.length) return;
-    const modeLabel = cfgDraft.mode === "fileserver" ? "File Server Local" : "Site do Fabricante";
-    if (!window.confirm(`Agendar update de ${list.length} software(s) via ${modeLabel}?`)) return;
-    let count = 0;
-    for (const item of list) {
-      try {
-        await api("/api/updates/apply", {
-          method: "POST",
-          body: JSON.stringify({
-            software_name: item.name,
-            host_ids: item.host_ids,
-            source: cfgDraft.mode,
-            winget_id: item.winget_id,
-            apt_pkg: item.apt_pkg,
-            local_file: item.local_file,
-            file_server_url: cfgDraft.file_server_url,
-          }),
-        });
-        count++;
-      } catch {}
-    }
-    setSelectedKeys(new Set());
-    onToast(`Update agendado para ${count} software(s).`);
-    await loadUpdates();
   };
 
   const filteredItems = useMemo(() => {
     return (data?.items || []).filter((item) => {
+      if (onlyOutdated && item.update_status !== "outdated" && item.update_status !== "updating") {
+        return false;
+      }
       const checks: [string, string][] = [
         ["name", item.name],
-        ["hosts", item.hosts.map((h) => h.name).join(", ")],
         ["version", item.version],
         ["latest_version", item.latest_version],
-        ["package_id", `${item.winget_id} ${item.apt_pkg} ${item.publisher}`],
+        ["publisher", `${item.publisher} ${item.winget_id} ${item.apt_pkg}`],
         ["status", STATUS_BADGE[item.update_status]?.label || item.update_status],
+        ["total", String(item.total)],
       ];
       for (const [k, val] of checks) {
         const q = (colFilter[k] || "").trim().toLowerCase();
@@ -229,9 +238,27 @@ export function UpdatesView({
       }
       return true;
     });
-  }, [data, colFilter]);
+  }, [data, onlyOutdated, colFilter]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredItems.length / pageSize));
+  const safePage = Math.min(page, totalPages);
+  const startIdx = (safePage - 1) * pageSize;
+  const pageItems = filteredItems.slice(startIdx, startIdx + pageSize);
 
   const summary = data?.summary || { total: 0, outdated: 0, tracked: 0, up_to_date: 0, updating: 0 };
+
+  const visibleHostsForSelected = useMemo(() => {
+    if (!selectedSoftware) return [];
+    const q = hostSearch.trim().toLowerCase();
+    if (!q) return selectedSoftware.hosts;
+    return selectedSoftware.hosts.filter((h) =>
+      `${h.name} ${h.os_name} ${h.status}`.toLowerCase().includes(q),
+    );
+  }, [selectedSoftware, hostSearch]);
+
+  const selectableHosts = visibleHostsForSelected.filter((h) => h.has_agent);
+  const allSelectableChecked =
+    selectableHosts.length > 0 && selectableHosts.every((h) => selectedHostIds.has(h.id));
 
   return (
     <div className="space-y-4">
@@ -241,21 +268,21 @@ export function UpdatesView({
           <div className="text-[11px] font-semibold uppercase text-slate-400">Softwares Inventariados</div>
           <div className="mt-1 text-2xl font-bold text-white">{summary.total}</div>
         </div>
-        <div className="sg-panel p-3.5 border-rose-500/25">
+        <div className="sg-panel border-rose-500/25 p-3.5">
           <div className="text-[11px] font-semibold uppercase text-rose-400">Desatualizados</div>
           <div className="mt-1 text-2xl font-bold text-rose-300">{summary.outdated}</div>
         </div>
-        <div className="sg-panel p-3.5 border-sky-500/25">
+        <div className="sg-panel border-sky-500/25 p-3.5">
           <div className="text-[11px] font-semibold uppercase text-sky-400">Rastreados (Fabricante)</div>
           <div className="mt-1 text-2xl font-bold text-sky-300">{summary.tracked}</div>
         </div>
-        <div className="sg-panel p-3.5 border-amber-500/25">
+        <div className="sg-panel border-amber-500/25 p-3.5">
           <div className="text-[11px] font-semibold uppercase text-amber-400">Atualizando</div>
           <div className="mt-1 text-2xl font-bold text-amber-300">{summary.updating}</div>
         </div>
       </div>
 
-      {/* Mode Selector + Actions */}
+      {/* Mode Selector + File Server */}
       <div className="sg-card space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -308,27 +335,13 @@ export function UpdatesView({
               onClick={handleCheckUpdates}
             >
               <RefreshCw size={13} className={checking ? "animate-spin" : ""} />{" "}
-              {checking ? "Agendando..." : "Verificar Atualizações"}
+              {checking ? "Verificando..." : "Verificar Atualizações"}
             </button>
-            {selectedKeys.size > 0 && (
-              <button type="button" className="sg-btn-primary sg-btn-sm" onClick={handleBulkUpdate}>
-                <ArrowUpCircle size={13} /> Atualizar Selecionados ({selectedKeys.size})
-              </button>
-            )}
-            <ColumnPicker
-              options={UPDATE_COLUMNS}
-              order={colVis.order}
-              visibleKeys={colVis.visibleKeys}
-              defaultOrder={colVis.defaultOrder}
-              defaultVisible={colVis.defaultVisible}
-              onSave={colVis.saveConfig}
-            />
           </div>
         </div>
 
-        {/* File Server Configuration Drawer */}
         {showFileServerCfg && (
-          <div className="rounded-xl border border-sky-500/30 bg-slate-900/70 p-3.5 space-y-3">
+          <div className="space-y-3 rounded-xl border border-sky-500/30 bg-slate-900/70 p-3.5">
             <div className="text-xs font-semibold text-sky-300">
               Configuração do File Server Local (Atualização Offline / LAN)
             </div>
@@ -340,7 +353,7 @@ export function UpdatesView({
                   value={cfgDraft.file_server_url}
                   onChange={(e) => setCfgDraft({ ...cfgDraft, file_server_url: e.target.value })}
                   placeholder="\\SERVIDOR\Updates ou http://192.168.1.10/updates"
-                  className="sg-input w-full text-xs font-mono"
+                  className="sg-input w-full font-mono text-xs"
                 />
               </label>
               <label className="text-xs">
@@ -350,7 +363,7 @@ export function UpdatesView({
                   value={cfgDraft.file_server_path_pattern}
                   onChange={(e) => setCfgDraft({ ...cfgDraft, file_server_path_pattern: e.target.value })}
                   placeholder="{software}/{software}.exe"
-                  className="sg-input w-full text-xs font-mono"
+                  className="sg-input w-full font-mono text-xs"
                 />
               </label>
               <label className="text-xs">
@@ -366,7 +379,7 @@ export function UpdatesView({
             </div>
             <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
               <span>
-                Quando <strong className="text-sky-300">File Server Local</strong> estiver ativo, os agentes baixarão e instalarão silenciosamente os pacotes (<code>.msi</code> / <code>.exe</code> / <code>.deb</code>) direto desse endereço interno.
+                Com <strong className="text-sky-300">File Server Local</strong> ativo, os agentes baixarão e instalarão silenciosamente (<code>.msi</code> / <code>.exe</code> / <code>.deb</code>) direto desse servidor interno.
               </span>
               <button
                 type="button"
@@ -381,187 +394,393 @@ export function UpdatesView({
         )}
       </div>
 
-      {/* Software Update Table */}
-      <div className="sg-card p-0 overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead className="bg-slate-900/70 text-slate-300">
-              <tr className="border-b border-slate-800">
-                <th className="w-9 px-3 py-2.5">
-                  <input
-                    type="checkbox"
-                    checked={filteredItems.length > 0 && selectedKeys.size === filteredItems.length}
-                    onChange={(e) =>
-                      setSelectedKeys(e.target.checked ? new Set(filteredItems.map((i) => i.key)) : new Set())
-                    }
-                    className="accent-emerald-500"
-                  />
-                </th>
-                {colVis.visibleKeys.map((key) => {
-                  const labels: Record<string, string> = {
-                    name: "Software",
-                    hosts: "Equipamentos",
-                    version: "Versão Atual",
-                    latest_version: "Última Versão",
-                    package_id: "Pacote / Fabricante",
-                    status: "Status",
-                    actions: "Ações",
-                  };
-                  return (
-                    <th key={key} className={`px-3 py-2.5 font-semibold ${key === "actions" ? "text-right" : ""}`}>
-                      {labels[key] || key}
-                    </th>
-                  );
-                })}
-              </tr>
-              <tr className="border-b border-slate-800/80 bg-slate-950/60">
-                <th />
-                {colVis.visibleKeys.map((key) => {
-                  if (key === "actions") return <th key={key} />;
-                  return (
+      {/* ================================================================= */}
+      {/* PASSO 2: LISTA DE COMPUTADORES DO SOFTWARE SELECIONADO            */}
+      {/* ================================================================= */}
+      {selectedSoftware ? (
+        <div className="sg-card space-y-3 p-0 overflow-hidden">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 bg-slate-900/60 px-4 py-3">
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                className="sg-btn sg-btn-sm"
+                onClick={() => {
+                  setSelectedSoftwareKey(null);
+                  setSelectedHostIds(new Set());
+                }}
+              >
+                <ArrowLeft size={13} /> Voltar para Softwares
+              </button>
+              <div>
+                <div className="flex flex-wrap items-center gap-2 text-sm font-semibold text-white">
+                  <span>{selectedSoftware.name}</span>
+                  <span
+                    className={`inline-flex rounded border px-2 py-0.5 text-[10px] ${
+                      (STATUS_BADGE[selectedSoftware.update_status] || STATUS_BADGE.unknown).cls
+                    }`}
+                  >
+                    {(STATUS_BADGE[selectedSoftware.update_status] || STATUS_BADGE.unknown).label}
+                  </span>
+                </div>
+                <div className="text-xs text-slate-400">
+                  Versão atual: <span className="font-mono text-slate-200">{selectedSoftware.version || "—"}</span>
+                  {selectedSoftware.latest_version && (
+                    <>
+                      {" "}→ Última versão:{" "}
+                      <span className="font-mono text-emerald-300">{selectedSoftware.latest_version}</span>
+                    </>
+                  )}
+                  {selectedSoftware.vendor_url && (
+                    <>
+                      {" "}·{" "}
+                      <a
+                        href={selectedSoftware.vendor_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-sky-400 hover:underline"
+                      >
+                        Site do fabricante <ExternalLink size={11} />
+                      </a>
+                    </>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              className="sg-btn-primary sg-btn-sm"
+              disabled={applying || selectedHostIds.size === 0}
+              onClick={handleApplyToSelectedHosts}
+            >
+              <ArrowUpCircle size={14} />{" "}
+              {applying
+                ? "Enviando update..."
+                : `Fazer Update (${selectedHostIds.size} host${selectedHostIds.size === 1 ? "" : "s"})`}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-1 text-xs">
+            <div className="relative w-full max-w-xs">
+              <Search size={12} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-500" />
+              <input
+                type="text"
+                value={hostSearch}
+                onChange={(e) => setHostSearch(e.target.value)}
+                placeholder="Filtrar computador ou sistema..."
+                className="sg-input h-8 w-full pl-7 pr-2 text-xs"
+              />
+            </div>
+            <div className="text-slate-400">
+              Selecione os equipamentos abaixo e clique em <strong className="text-emerald-300">Fazer Update</strong>.
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="border-y border-slate-800 bg-slate-900/50 text-slate-300">
+                <tr>
+                  <th className="w-10 px-4 py-2.5">
+                    <input
+                      type="checkbox"
+                      checked={allSelectableChecked}
+                      onChange={(e) => {
+                        if (e.target.checked) {
+                          setSelectedHostIds(new Set(selectableHosts.map((h) => h.id)));
+                        } else {
+                          setSelectedHostIds(new Set());
+                        }
+                      }}
+                      className="accent-emerald-500"
+                    />
+                  </th>
+                  <th className="px-3 py-2.5 font-semibold">Computador / Host</th>
+                  <th className="px-3 py-2.5 font-semibold">Sistema Operacional</th>
+                  <th className="px-3 py-2.5 font-semibold">Status Agente</th>
+                  <th className="px-3 py-2.5 font-semibold">Versão Instalada</th>
+                  <th className="px-4 py-2.5 text-right font-semibold">Ficha</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60">
+                {visibleHostsForSelected.length === 0 ? (
+                  <tr>
+                    <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                      Nenhum computador encontrado para este filtro.
+                    </td>
+                  </tr>
+                ) : (
+                  visibleHostsForSelected.map((h) => {
+                    const checked = selectedHostIds.has(h.id);
+                    return (
+                      <tr
+                        key={h.id}
+                        className={`transition ${
+                          checked ? "bg-emerald-500/8" : "hover:bg-slate-800/35"
+                        }`}
+                      >
+                        <td className="px-4 py-2.5">
+                          <input
+                            type="checkbox"
+                            disabled={!h.has_agent}
+                            checked={checked}
+                            onChange={(e) => {
+                              const next = new Set(selectedHostIds);
+                              if (e.target.checked) next.add(h.id);
+                              else next.delete(h.id);
+                              setSelectedHostIds(next);
+                            }}
+                            className="accent-emerald-500 disabled:opacity-40"
+                          />
+                        </td>
+                        <td className="px-3 py-2.5 font-medium text-white">{h.name}</td>
+                        <td className="px-3 py-2.5 text-slate-300">{h.os_name || "—"}</td>
+                        <td className="px-3 py-2.5">
+                          {!h.has_agent ? (
+                            <span className="sg-badge bg-slate-800 text-slate-400">Sem agente</span>
+                          ) : h.status === "online" ? (
+                            <span className="sg-badge bg-emerald-500/15 text-emerald-300">Online</span>
+                          ) : (
+                            <span className="sg-badge bg-rose-500/15 text-rose-300">Offline</span>
+                          )}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-slate-300">
+                          {selectedSoftware.version || "—"}
+                        </td>
+                        <td className="px-4 py-2.5 text-right">
+                          <button
+                            type="button"
+                            className="sg-btn sg-btn-sm"
+                            onClick={() => onOpenHost(h.id)}
+                          >
+                            Abrir ativo
+                          </button>
+                        </td>
+                      </tr>
+                    );
+                  })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      ) : (
+        /* ================================================================= */
+        /* PASSO 1: LISTA DE SOFTWARES (IGUAL A COMPUTADORES > SOFTWARE)     */
+        /* ================================================================= */
+        <div className="sg-card overflow-hidden p-0">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 px-4 py-2.5 text-xs text-slate-400">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setOnlyOutdated(true);
+                  setPage(1);
+                }}
+                className={`sg-btn sg-btn-sm ${
+                  onlyOutdated ? "border-rose-500/40 bg-rose-500/15 text-rose-300" : ""
+                }`}
+              >
+                Somente desatualizados ({summary.outdated})
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setOnlyOutdated(false);
+                  setPage(1);
+                }}
+                className={`sg-btn sg-btn-sm ${
+                  !onlyOutdated ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300" : ""
+                }`}
+              >
+                Todos os softwares ({summary.total})
+              </button>
+              <span className="ml-1 hidden text-[11px] text-slate-500 sm:inline">
+                Clique em um software para listar os computadores e escolher quais atualizar.
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <ColumnPicker
+                options={UPDATE_COLUMNS}
+                order={colVis.order}
+                visibleKeys={colVis.visibleKeys}
+                defaultOrder={colVis.defaultOrder}
+                defaultVisible={colVis.defaultVisible}
+                onSave={colVis.saveConfig}
+              />
+              <label className="flex items-center gap-1.5">
+                <span>Exibir:</span>
+                <select
+                  value={pageSize}
+                  onChange={(e) => {
+                    setPageSize(Number(e.target.value));
+                    setPage(1);
+                  }}
+                  className="sg-input w-20 px-2 py-1 text-xs"
+                >
+                  <option value={10}>10</option>
+                  <option value={25}>25</option>
+                  <option value={50}>50</option>
+                  <option value={250}>250</option>
+                </select>
+              </label>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  className="sg-btn sg-btn-sm px-2"
+                  disabled={safePage <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  <ChevronLeft size={14} /> Anterior
+                </button>
+                <span className="px-2 font-mono text-slate-300">
+                  {safePage}/{totalPages}
+                </span>
+                <button
+                  type="button"
+                  className="sg-btn sg-btn-sm px-2"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                >
+                  Próxima <ChevronRight size={14} />
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="bg-slate-900/70 text-slate-300">
+                <tr className="border-b border-slate-800">
+                  {colVis.visibleKeys.map((key) => {
+                    const labels: Record<string, string> = {
+                      name: "Software",
+                      version: "Versão Atual",
+                      latest_version: "Última Versão",
+                      publisher: "Fabricante / Pacote",
+                      status: "Status",
+                      total: "Total Hosts",
+                    };
+                    return (
+                      <th
+                        key={key}
+                        className={`px-4 py-2.5 font-semibold ${key === "total" ? "text-right" : ""}`}
+                      >
+                        {labels[key] || key}
+                      </th>
+                    );
+                  })}
+                </tr>
+                <tr className="border-b border-slate-800/80 bg-slate-950/60">
+                  {colVis.visibleKeys.map((key) => (
                     <th key={key} className="px-2 py-1.5 font-normal">
                       <div className="relative">
                         <Search size={11} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-500" />
                         <input
                           type="text"
                           value={colFilter[key] || ""}
-                          onChange={(e) => setColFilter((f) => ({ ...f, [key]: e.target.value }))}
+                          onChange={(e) => {
+                            setColFilter((f) => ({ ...f, [key]: e.target.value }));
+                            setPage(1);
+                          }}
                           placeholder="Filtrar..."
                           className="w-full min-w-[78px] rounded border border-slate-800 bg-sg-bg py-1 pl-5 pr-1.5 text-[11px] text-slate-200 placeholder:text-slate-600 focus:border-emerald-500/60 focus:outline-none"
                         />
                       </div>
                     </th>
-                  );
-                })}
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/60">
-              {loading && (
-                <tr>
-                  <td colSpan={colVis.visibleKeys.length + 1} className="px-4 py-8 text-center text-slate-400">
-                    Carregando softwares e status de atualização...
-                  </td>
+                  ))}
                 </tr>
-              )}
-              {!loading && filteredItems.length === 0 && (
-                <tr>
-                  <td colSpan={colVis.visibleKeys.length + 1} className="px-4 py-8 text-center text-slate-400">
-                    Nenhum software encontrado. Clique em <strong>Verificar Atualizações</strong> para consultar os agentes.
-                  </td>
-                </tr>
-              )}
-              {!loading &&
-                filteredItems.map((item) => {
-                  const st = STATUS_BADGE[item.update_status] || STATUS_BADGE.unknown;
-                  return (
-                    <tr key={item.key} className="hover:bg-slate-800/35">
-                      <td className="px-3 py-2.5">
-                        <input
-                          type="checkbox"
-                          checked={selectedKeys.has(item.key)}
-                          onChange={(e) => {
-                            const next = new Set(selectedKeys);
-                            if (e.target.checked) next.add(item.key);
-                            else next.delete(item.key);
-                            setSelectedKeys(next);
-                          }}
-                          className="accent-emerald-500"
-                        />
-                      </td>
-                      {colVis.visibleKeys.map((key) => {
-                        if (key === "name")
-                          return (
-                            <td key={key} className="px-3 py-2.5 font-medium text-white">
-                              <div>{item.name}</div>
-                              {item.publisher && (
-                                <div className="text-[11px] text-slate-400">{item.publisher}</div>
-                              )}
-                            </td>
-                          );
-                        if (key === "hosts")
-                          return (
-                            <td key={key} className="px-3 py-2.5">
-                              <div className="flex flex-wrap gap-1">
-                                {item.hosts.slice(0, 3).map((h) => (
-                                  <button
-                                    key={h.id}
-                                    type="button"
-                                    onClick={() => onOpenHost(h.id)}
-                                    className="rounded border border-slate-700/80 bg-slate-800/70 px-1.5 py-0.5 text-[10px] text-emerald-300 hover:bg-emerald-500/15"
-                                  >
-                                    {h.name}
-                                  </button>
-                                ))}
-                                {item.hosts.length > 3 && (
-                                  <span className="text-[10px] text-slate-400">+{item.hosts.length - 3}</span>
-                                )}
-                              </div>
-                            </td>
-                          );
-                        if (key === "version")
-                          return (
-                            <td key={key} className="px-3 py-2.5 font-mono text-slate-300">
-                              {item.version || "—"}
-                            </td>
-                          );
-                        if (key === "latest_version")
-                          return (
-                            <td key={key} className="px-3 py-2.5 font-mono text-emerald-300">
-                              {item.latest_version || "—"}
-                            </td>
-                          );
-                        if (key === "package_id")
-                          return (
-                            <td key={key} className="px-3 py-2.5">
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-mono text-[11px] text-slate-300">
-                                  {item.winget_id || item.apt_pkg || "Auto"}
+              </thead>
+              <tbody className="divide-y divide-slate-800/60">
+                {loading && (
+                  <tr>
+                    <td colSpan={colVis.visibleKeys.length} className="px-4 py-8 text-center text-slate-400">
+                      Carregando softwares...
+                    </td>
+                  </tr>
+                )}
+                {!loading && pageItems.length === 0 && (
+                  <tr>
+                    <td colSpan={colVis.visibleKeys.length} className="px-4 py-8 text-center text-slate-400">
+                      {onlyOutdated
+                        ? "Nenhum software desatualizado detectado ainda. Clique em 'Verificar Atualizações' ou alterne para 'Todos os softwares'."
+                        : "Nenhum software encontrado para os filtros aplicados."}
+                    </td>
+                  </tr>
+                )}
+                {!loading &&
+                  pageItems.map((item) => {
+                    const st = STATUS_BADGE[item.update_status] || STATUS_BADGE.unknown;
+                    return (
+                      <tr
+                        key={item.key}
+                        onClick={() => openSoftwareHosts(item)}
+                        className="cursor-pointer transition hover:bg-emerald-500/10"
+                        title={`Clique para selecionar quais dos ${item.total} host(s) atualizar`}
+                      >
+                        {colVis.visibleKeys.map((key) => {
+                          if (key === "name")
+                            return (
+                              <td key={key} className="px-4 py-2.5 font-medium text-emerald-300 hover:underline">
+                                {item.name}
+                              </td>
+                            );
+                          if (key === "version")
+                            return (
+                              <td key={key} className="px-4 py-2.5 font-mono text-slate-300">
+                                {item.version || "—"}
+                              </td>
+                            );
+                          if (key === "latest_version")
+                            return (
+                              <td key={key} className="px-4 py-2.5 font-mono text-emerald-300">
+                                {item.latest_version || "—"}
+                              </td>
+                            );
+                          if (key === "publisher")
+                            return (
+                              <td key={key} className="px-4 py-2.5">
+                                <div className="flex items-center gap-1.5 text-slate-300">
+                                  <span>{item.publisher || item.winget_id || item.apt_pkg || "—"}</span>
+                                  {item.vendor_url && (
+                                    <a
+                                      href={item.vendor_url}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      onClick={(e) => e.stopPropagation()}
+                                      title="Abrir site oficial do fabricante"
+                                      className="text-sky-400 hover:text-sky-300"
+                                    >
+                                      <ExternalLink size={12} />
+                                    </a>
+                                  )}
+                                </div>
+                              </td>
+                            );
+                          if (key === "status")
+                            return (
+                              <td key={key} className="px-4 py-2.5">
+                                <span className={`inline-flex rounded border px-2 py-0.5 text-[11px] ${st.cls}`}>
+                                  {st.label}
                                 </span>
-                                {item.vendor_url && (
-                                  <a
-                                    href={item.vendor_url}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    title="Abrir site oficial do fabricante"
-                                    className="text-sky-400 hover:text-sky-300"
-                                  >
-                                    <ExternalLink size={12} />
-                                  </a>
-                                )}
-                              </div>
-                            </td>
-                          );
-                        if (key === "status")
-                          return (
-                            <td key={key} className="px-3 py-2.5">
-                              <span className={`inline-flex rounded border px-2 py-0.5 text-[11px] ${st.cls}`}>
-                                {st.label}
-                              </span>
-                            </td>
-                          );
-                        if (key === "actions")
-                          return (
-                            <td key={key} className="px-3 py-2.5 text-right whitespace-nowrap">
-                              <button
-                                type="button"
-                                className="sg-btn-primary sg-btn-sm"
-                                disabled={applyingKey === item.key}
-                                onClick={() => handleApplyUpdate(item)}
-                              >
-                                <ArrowUpCircle size={13} />{" "}
-                                {applyingKey === item.key ? "Agendando..." : "Fazer Update"}
-                              </button>
-                            </td>
-                          );
-                        return null;
-                      })}
-                    </tr>
-                  );
-                })}
-            </tbody>
-          </table>
+                              </td>
+                            );
+                          if (key === "total")
+                            return (
+                              <td key={key} className="px-4 py-2.5 text-right font-mono font-bold text-white">
+                                {item.total}
+                              </td>
+                            );
+                          return null;
+                        })}
+                      </tr>
+                    );
+                  })}
+              </tbody>
+            </table>
+          </div>
         </div>
-      </div>
+      )}
 
       {/* Recent Update Tasks */}
       <div className="sg-card">
