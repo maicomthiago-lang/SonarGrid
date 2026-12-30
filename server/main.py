@@ -26,6 +26,7 @@ import billing
 import database as db
 import discovery
 import tenant_db
+import vendor_versions
 
 BASE_DIR = Path(__file__).parent
 STATIC_DIR = BASE_DIR / "static"
@@ -1126,7 +1127,7 @@ def api_list_hosts(request: Request, refresh: bool = False):
     hosts = db.list_hosts(tenant_id=tenant_filter)
     latest_ver = ""
     try:
-        force_rel = bool(refresh and (time.time() - float(_RELEASE_CACHE.get("fetched_at") or 0.0)) > 15.0)
+        force_rel = bool(refresh and (time.time() - float(_RELEASE_CACHE.get("ts") or 0.0)) > 15.0)
         rel = _fetch_latest_release(force=force_rel)
         latest_ver = str(rel.get("version") or "").strip()
         latest_t = _parse_semver(latest_ver) if latest_ver else (0, 0, 0)
@@ -1316,23 +1317,41 @@ def api_host_softwares(host_id: str, request: Request):
     has_host_check = host_check_task is not None
     update_checked_at = host_check_task.get("finished_at") or host_check_task.get("created_at") if host_check_task else None
 
+    sw_names = [str(s.get("software_name") or "") for s in softwares]
+    vendor_cache = vendor_versions.fetch_latest_versions(sw_names, force=False, db_module=db)
+    vendor_keys = list(vendor_cache.keys())
+
     for s in softwares:
         sw_name = str(s.get("software_name") or "")
         inst_ver = str(s.get("version") or "")
         meta = _lookup_vendor_meta(sw_name, overrides)
         up = detected.get(meta["winget_id"].lower()) or detected.get(sw_name.lower())
+        vkey = vendor_versions.match_vendor_key(sw_name, vendor_keys)
+        v_entry = vendor_cache.get(vkey) if vkey else None
+
         if up and up.get("available"):
             s["latest_version"] = up["available"]
-            s["update_available"] = up["available"] != inst_ver
+            cmp_res = vendor_versions.compare_versions(inst_ver, up["available"])
+            s["update_available"] = (cmp_res == -1) if cmp_res is not None else (up["available"] != inst_ver)
+            s["version_source"] = "winget"
+        elif v_entry and v_entry.get("version"):
+            latest_v = str(v_entry["version"])
+            s["latest_version"] = latest_v
+            cmp_res = vendor_versions.compare_versions(inst_ver, latest_v)
+            s["update_available"] = (cmp_res == -1) if cmp_res is not None else (latest_v != inst_ver)
+            s["version_source"] = str(v_entry.get("source") or "vendor")
         elif has_host_check and inst_ver:
             # Host already checked against vendor/winget and no upgrade was pending:
             # display BOTH Versão Instalada and Versão Atual with the current version.
             s["latest_version"] = inst_ver
             s["update_available"] = False
+            s["version_source"] = "winget"
         else:
             s["latest_version"] = ""
             s["update_available"] = False
+            s["version_source"] = ""
         s["vendor_url"] = meta["vendor_url"]
+        s["winget_id"] = meta["winget_id"]
 
     return {"softwares": softwares, "update_checked_at": update_checked_at}
 
@@ -2469,10 +2488,24 @@ def api_software_catalog(request: Request):
             parsed = _parse_winget_upgrades(str(t.get("stdout") or ""))
             for k, v in parsed.items():
                 detected.setdefault(k, v)
+    vendor_cache = vendor_versions.fetch_latest_versions(
+        [sw["name"] for sw in items], force=False, db_module=db
+    )
+    vendor_keys = list(vendor_cache.keys())
     for sw in items:
         meta = _lookup_vendor_meta(sw["name"], overrides)
         up = detected.get(meta["winget_id"].lower()) or detected.get(sw["name"].lower())
-        sw["latest_version"] = up["available"] if up else ""
+        vkey = vendor_versions.match_vendor_key(sw["name"], vendor_keys)
+        v_entry = vendor_cache.get(vkey) if vkey else None
+        if up and up.get("available"):
+            sw["latest_version"] = up["available"]
+            sw["version_source"] = "winget"
+        elif v_entry and v_entry.get("version"):
+            sw["latest_version"] = str(v_entry["version"])
+            sw["version_source"] = str(v_entry.get("source") or "vendor")
+        else:
+            sw["latest_version"] = ""
+            sw["version_source"] = ""
     return {"items": items, "total": len(items)}
 
 
@@ -2592,6 +2625,8 @@ _VENDOR_PACKAGE_MAP: List[Dict[str, str]] = [
     {"match": "brave", "winget_id": "Brave.Brave", "apt_pkg": "brave-browser", "vendor_url": "https://brave.com/download/"},
     {"match": "postgresql", "winget_id": "PostgreSQL.PostgreSQL", "apt_pkg": "postgresql", "vendor_url": "https://www.postgresql.org/download/"},
     {"match": "java", "winget_id": "EclipseAdoptium.Temurin.21.JRE", "apt_pkg": "default-jre", "vendor_url": "https://adoptium.net/"},
+    {"match": "dbeaver", "winget_id": "DBeaver.DBeaver.Community", "apt_pkg": "dbeaver-ce", "vendor_url": "https://dbeaver.io/download/"},
+    {"match": "wireshark", "winget_id": "WiresharkFoundation.Wireshark", "apt_pkg": "wireshark", "vendor_url": "https://www.wireshark.org/download.html"},
 ]
 
 
@@ -2630,10 +2665,12 @@ def _lookup_vendor_meta(name: str, overrides: Dict[str, Any]) -> Dict[str, str]:
     low = (name or "").strip().lower()
     ov = overrides.get(low) if isinstance(overrides.get(low), dict) else {}
     found = {"winget_id": "", "apt_pkg": "", "vendor_url": "", "local_file": ""}
-    for row in _VENDOR_PACKAGE_MAP:
-        if row["match"] in low:
-            found.update(row)
-            break
+    matched_key = vendor_versions.match_vendor_key(low, [r["match"] for r in _VENDOR_PACKAGE_MAP])
+    if matched_key:
+        for row in _VENDOR_PACKAGE_MAP:
+            if row["match"] == matched_key:
+                found.update(row)
+                break
     for k in ("winget_id", "apt_pkg", "vendor_url", "local_file"):
         if ov.get(k):
             found[k] = str(ov[k]).strip()
@@ -2736,6 +2773,10 @@ def api_list_updates(request: Request):
                 active_sw_status[sw_part] = str(t.get("status") or "pending")
 
     catalog = db.list_software_catalog(tenant_id=tenant_filter)
+    vendor_cache = vendor_versions.fetch_latest_versions(
+        [sw["name"] for sw in catalog], force=False, db_module=db
+    )
+    vendor_keys = list(vendor_cache.keys())
     items = []
     for sw in catalog:
         sw_name = sw["name"]
@@ -2746,12 +2787,30 @@ def api_list_updates(request: Request):
             continue
         meta = _lookup_vendor_meta(sw_name, overrides)
         up = detected_upgrades.get(meta["winget_id"].lower()) or detected_upgrades.get(low)
-        latest_ver = up["available"] if up else ""
+        vkey = vendor_versions.match_vendor_key(sw_name, vendor_keys)
+        v_entry = vendor_cache.get(vkey) if vkey else None
+        inst_ver = str(sw.get("version") or "")
+        version_source = ""
+        if up and up.get("available"):
+            latest_ver = str(up["available"])
+            version_source = "winget"
+        elif v_entry and v_entry.get("version"):
+            latest_ver = str(v_entry["version"])
+            version_source = str(v_entry.get("source") or "vendor")
+        else:
+            latest_ver = ""
+
         status = "unknown"
         if low in active_sw_status and active_sw_status[low] in ("pending", "running"):
             status = "updating"
         elif latest_ver:
-            status = "outdated" if latest_ver != (sw.get("version") or "") else "up_to_date"
+            cmp_res = vendor_versions.compare_versions(inst_ver, latest_ver)
+            if cmp_res == -1:
+                status = "outdated"
+            elif cmp_res is not None:
+                status = "up_to_date"
+            else:
+                status = "outdated" if latest_ver != inst_ver else "up_to_date"
         elif meta["winget_id"] or meta["apt_pkg"] or meta["vendor_url"]:
             status = "tracked"
 
@@ -2770,7 +2829,7 @@ def api_list_updates(request: Request):
         items.append({
             "key": sw["key"],
             "name": sw_name,
-            "version": sw.get("version") or "",
+            "version": inst_ver,
             "publisher": sw.get("publisher") or "",
             "type": sw.get("type") or "",
             "platform": sw.get("platform") or "",
@@ -2780,6 +2839,7 @@ def api_list_updates(request: Request):
             "vendor_url": meta["vendor_url"],
             "local_file": meta["local_file"],
             "latest_version": latest_ver,
+            "version_source": version_source,
             "update_status": status,
             "hosts": sw_hosts,
             "host_ids": [h["id"] for h in sw_hosts],
@@ -2805,10 +2865,19 @@ def api_list_updates(request: Request):
 
 @app.post("/api/updates/check")
 def api_updates_check(request: Request, payload: Dict[str, Any] = Body(default={})):
-    """Agenda verificação real de atualizações nos agentes online do tenant (winget / apt)."""
+    """Consulta versões oficiais nos sites dos fabricantes e agenda winget/apt nos agentes online."""
     role = getattr(request.state, "role", "superadmin")
     tenant_filter = None if role == "superadmin" else getattr(request.state, "tenant_id", "default")
     requested_host_ids = payload.get("host_ids") or []
+
+    # 1. Verificação imediata nos sites/APIs oficiais dos fabricantes (servidor)
+    catalog = db.list_software_catalog(tenant_id=tenant_filter)
+    vendor_cache = vendor_versions.fetch_latest_versions(
+        [sw["name"] for sw in catalog], force=True, db_module=db
+    )
+    vendor_count = sum(1 for v in vendor_cache.values() if v.get("version"))
+
+    # 2. Verificação complementar nos agentes online (winget / apt)
     hosts = [
         h for h in db.list_hosts(tenant_id=tenant_filter)
         if h.get("has_agent") and "android" not in (h.get("os_name") or "").lower()
@@ -2818,12 +2887,6 @@ def api_updates_check(request: Request, payload: Dict[str, Any] = Body(default={
         hosts = [h for h in hosts if h["id"] in target_set]
     online_hosts = [h for h in hosts if h.get("status") == "online"]
     targets = online_hosts if online_hosts else hosts[:10]
-    if not targets:
-        return {
-            "ok": False,
-            "queued": 0,
-            "message": "Nenhum agente Windows/Linux disponível neste tenant para verificar atualizações (Android não suporta winget/APT).",
-        }
 
     queued = 0
     for h in targets:
@@ -2831,7 +2894,7 @@ def api_updates_check(request: Request, payload: Dict[str, Any] = Body(default={
         task_id = f"updchk_{secrets.token_hex(6)}"
         if "win" in os_low:
             shell = "powershell"
-            cmd = "winget upgrade --accept-source-agreements --disable-interactivity"
+            cmd = vendor_versions.build_winget_check_ps()
         else:
             shell = "bash"
             cmd = "apt list --upgradable 2>/dev/null || true"
@@ -2845,10 +2908,16 @@ def api_updates_check(request: Request, payload: Dict[str, Any] = Body(default={
             created_by=getattr(request.state, "user", "dashboard"),
         )
         queued += 1
+
+    if queued > 0:
+        msg = f"{vendor_count} versão(ões) consultada(s) nos fabricantes e verificação winget/APT agendada em {queued} equipamento(s)."
+    else:
+        msg = f"{vendor_count} versão(ões) atualizada(s) direto dos fabricantes (nenhum agente Windows/Linux disponível para winget/APT)."
     return {
         "ok": True,
         "queued": queued,
-        "message": f"Verificação de atualizações agendada em {queued} equipamento(s). Os resultados aparecerão no próximo heartbeat.",
+        "vendor_checked": vendor_count,
+        "message": msg,
     }
 
 
@@ -2931,10 +3000,7 @@ def api_updates_apply(request: Request, payload: Dict[str, Any] = Body(default={
         else:
             if "win" in os_low:
                 shell = "powershell"
-                if winget_id:
-                    cmd = f"winget upgrade --id '{winget_id}' --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
-                else:
-                    cmd = f"winget upgrade --name '{safe_name_ps}' --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
+                cmd = vendor_versions.build_silent_winget_upgrade_ps(winget_id, safe_name_ps)
             else:
                 shell = "bash"
                 if apt_pkg:

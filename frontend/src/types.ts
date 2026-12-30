@@ -344,6 +344,8 @@ export interface SoftwareItem {
   version?: string;
   latest_version?: string;
   update_available?: boolean;
+  version_source?: string;
+  winget_id?: string;
   vendor_url?: string;
   publisher?: string;
   classe?: string;

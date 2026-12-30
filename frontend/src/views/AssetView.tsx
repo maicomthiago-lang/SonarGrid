@@ -671,6 +671,8 @@ export function AssetView({
                     body: JSON.stringify({ host_ids: [host.id] }),
                   });
                   onToast(res.message);
+                  const swRes = await api<{ softwares: SoftwareItem[] }>(`/api/hosts/${encodeURIComponent(host.id)}/softwares`);
+                  setSoftwares(swRes.softwares || []);
                 } catch (e) {
                   onToast(`Erro ao verificar versões: ${(e as Error).message}`);
                 }
@@ -773,15 +775,42 @@ export function AssetView({
                         <td className="px-3 py-2 font-mono text-slate-300">{s.version || "—"}</td>
                         <td className="px-3 py-2 font-mono">
                           {s.latest_version ? (
-                            <span
-                              className={
-                                s.update_available
-                                  ? "font-semibold text-amber-300"
-                                  : "text-emerald-300"
-                              }
-                            >
-                              {s.latest_version}
-                            </span>
+                            <div className="flex items-center gap-2">
+                              <span
+                                title={s.version_source ? `Fonte: ${s.version_source}` : undefined}
+                                className={
+                                  s.update_available
+                                    ? "font-semibold text-amber-300"
+                                    : "text-emerald-300"
+                                }
+                              >
+                                {s.latest_version}
+                              </span>
+                              {s.update_available && host.has_agent && (
+                                <button
+                                  type="button"
+                                  className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 font-sans text-[10px] font-medium text-emerald-300 hover:bg-emerald-500/25"
+                                  title="Executar atualização silenciosa neste equipamento"
+                                  onClick={async () => {
+                                    try {
+                                      const res = await api<{ ok: boolean; message: string }>("/api/updates/apply", {
+                                        method: "POST",
+                                        body: JSON.stringify({
+                                          software_name: s.software_name,
+                                          winget_id: s.winget_id || "",
+                                          host_ids: [host.id],
+                                        }),
+                                      });
+                                      onToast(res.message);
+                                    } catch (e) {
+                                      onToast(`Erro ao atualizar: ${(e as Error).message}`);
+                                    }
+                                  }}
+                                >
+                                  Update
+                                </button>
+                              )}
+                            </div>
                           ) : (
                             <span className="text-slate-500">—</span>
                           )}
