@@ -938,15 +938,14 @@ def agent_report_discovery(payload: AgentDiscoveryPayload, request: Request):
 
 @app.get("/api/agent/tasks/{host_id}", dependencies=[Depends(verify_agent_token)])
 def agent_poll_tasks(host_id: str):
-    if not ENABLE_REMOTE_TASKS:
-        return {"ok": True, "tasks": [], "mode": "inventory"}
-    tasks = db.fetch_pending_tasks_for_host(host_id)
-    return {"ok": True, "tasks": tasks}
+    tasks = db.fetch_pending_tasks_for_host(host_id, only_update_tasks=not ENABLE_REMOTE_TASKS)
+    return {"ok": True, "tasks": tasks, "mode": "full" if ENABLE_REMOTE_TASKS else "inventory"}
 
 
 @app.post("/api/agent/tasks/{task_id}/result", dependencies=[Depends(verify_agent_token)])
 def agent_submit_task_result(task_id: str, payload: TaskResultPayload):
-    if not ENABLE_REMOTE_TASKS:
+    is_update_task = str(task_id or "").startswith(("upd_", "updchk_"))
+    if not ENABLE_REMOTE_TASKS and not is_update_task:
         raise HTTPException(status_code=403, detail="Execução remota desabilitada no modo inventário (v1).")
     updated = db.complete_task(
         task_id=task_id,
@@ -2741,6 +2740,10 @@ def api_list_updates(request: Request):
     for sw in catalog:
         sw_name = sw["name"]
         low = sw_name.lower()
+        if str(sw.get("type") or "").upper() == "SO":
+            continue
+        if low in ("sem agente", "desconhecido", "n/a", "windows", "android", "linux"):
+            continue
         meta = _lookup_vendor_meta(sw_name, overrides)
         up = detected_upgrades.get(meta["winget_id"].lower()) or detected_upgrades.get(low)
         latest_ver = up["available"] if up else ""
@@ -2806,14 +2809,21 @@ def api_updates_check(request: Request, payload: Dict[str, Any] = Body(default={
     role = getattr(request.state, "role", "superadmin")
     tenant_filter = None if role == "superadmin" else getattr(request.state, "tenant_id", "default")
     requested_host_ids = payload.get("host_ids") or []
-    hosts = [h for h in db.list_hosts(tenant_id=tenant_filter) if h.get("has_agent")]
+    hosts = [
+        h for h in db.list_hosts(tenant_id=tenant_filter)
+        if h.get("has_agent") and "android" not in (h.get("os_name") or "").lower()
+    ]
     if requested_host_ids:
         target_set = set(requested_host_ids)
         hosts = [h for h in hosts if h["id"] in target_set]
     online_hosts = [h for h in hosts if h.get("status") == "online"]
     targets = online_hosts if online_hosts else hosts[:10]
     if not targets:
-        return {"ok": False, "queued": 0, "message": "Nenhum agente disponível neste tenant para verificar atualizações."}
+        return {
+            "ok": False,
+            "queued": 0,
+            "message": "Nenhum agente Windows/Linux disponível neste tenant para verificar atualizações (Android não suporta winget/APT).",
+        }
 
     queued = 0
     for h in targets:

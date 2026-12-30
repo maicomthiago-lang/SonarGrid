@@ -1441,18 +1441,30 @@ def create_task(
         return dict(row)
 
 
-def fetch_pending_tasks_for_host(host_id: str) -> List[Dict[str, Any]]:
+def fetch_pending_tasks_for_host(host_id: str, only_update_tasks: bool = False) -> List[Dict[str, Any]]:
     now = time.time()
     with get_conn() as conn:
-        rows = conn.execute(
-            """
-            SELECT * FROM tasks
-            WHERE host_id = ? AND status = 'pending'
-            ORDER BY created_at ASC
-            LIMIT 10
-            """,
-            (host_id,),
-        ).fetchall()
+        if only_update_tasks:
+            rows = conn.execute(
+                """
+                SELECT * FROM tasks
+                WHERE host_id = ? AND status = 'pending'
+                  AND (id LIKE 'upd_%' OR id LIKE 'updchk_%')
+                ORDER BY created_at ASC
+                LIMIT 10
+                """,
+                (host_id,),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT * FROM tasks
+                WHERE host_id = ? AND status = 'pending'
+                ORDER BY created_at ASC
+                LIMIT 10
+                """,
+                (host_id,),
+            ).fetchall()
         result = []
         for r in rows:
             conn.execute(

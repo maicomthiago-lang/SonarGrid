@@ -1763,12 +1763,16 @@ def main() -> None:
                 last_scan_ts = time.time()
                 _safe_print(f"[SonarGrid] Scan LAN enviado: {subnet} ({len(devices)} dispositivos)")
 
-            if allow_remote:
+            try:
                 res = http_json("GET", f"{server_url}/api/agent/tasks/{host_id}", token)
                 for task in (res.get("tasks") or []):
-                    tid = task["id"]
+                    tid = str(task.get("id") or "")
+                    if not allow_remote and not tid.startswith(("upd_", "updchk_")):
+                        continue
                     outcome = execute_task(task)
                     http_json("POST", f"{server_url}/api/agent/tasks/{tid}/result", token, body=outcome, timeout=30)
+            except Exception:
+                pass
         except urllib.error.HTTPError as e:
             _safe_print(f"[SonarGrid] Erro HTTP {e.code}: {e.reason}", is_error=True)
         except Exception as e:
