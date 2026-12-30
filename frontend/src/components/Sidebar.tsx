@@ -110,13 +110,13 @@ export function Sidebar({
   onSelectReport,
   onDeleteReport,
 }: SidebarProps) {
-  const [openComputers, setOpenComputers] = useState(true);
-  const [openSoftware, setOpenSoftware] = useState(true);
-  const [openDiscovery, setOpenDiscovery] = useState(true);
-  const [openDiscReportOpts, setOpenDiscReportOpts] = useState(true);
-  const [openDiscStatus, setOpenDiscStatus] = useState(true);
-  const [openDiscIssues, setOpenDiscIssues] = useState(true);
-  const [openReports, setOpenReports] = useState(true);
+  const [openComputers, setOpenComputers] = useState(false);
+  const [openSoftware, setOpenSoftware] = useState(false);
+  const [openDiscovery, setOpenDiscovery] = useState(false);
+  const [openDiscReportOpts, setOpenDiscReportOpts] = useState(false);
+  const [openDiscStatus, setOpenDiscStatus] = useState(false);
+  const [openDiscIssues, setOpenDiscIssues] = useState(false);
+  const [openReports, setOpenReports] = useState(false);
 
   const items: { id: ViewId; label: string; icon: typeof LayoutGrid; hidden?: boolean }[] = [
     { id: "overview", label: "Visão Geral", icon: LayoutGrid },
