@@ -342,6 +342,9 @@ export interface DiscoveryState {
 export interface SoftwareItem {
   software_name: string;
   version?: string;
+  latest_version?: string;
+  update_available?: boolean;
+  vendor_url?: string;
   publisher?: string;
   classe?: string;
   classificacao?: string;

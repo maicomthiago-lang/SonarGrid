@@ -664,11 +664,28 @@ export function AssetView({
             <button
               type="button"
               className="sg-btn sg-btn-sm"
+              onClick={async () => {
+                try {
+                  const res = await api<{ ok: boolean; message: string }>("/api/updates/check", {
+                    method: "POST",
+                    body: JSON.stringify({ host_ids: [host.id] }),
+                  });
+                  onToast(res.message);
+                } catch (e) {
+                  onToast(`Erro ao verificar versões: ${(e as Error).message}`);
+                }
+              }}
+            >
+              Verificar Versões
+            </button>
+            <button
+              type="button"
+              className="sg-btn sg-btn-sm"
               onClick={() => {
-                const lines = ["Software;Versão;Classificação;Data instalação;Licenciado;PKey;PID"];
+                const lines = ["Software;Versão Instalada;Versão Atual;Classificação;Data instalação;Licenciado;PKey;PID"];
                 filteredSoftwares.forEach((s) =>
                   lines.push(
-                    [s.software_name, s.version || "", s.classificacao || "", s.data_instalacao || "", s.licenciado ? "Sim" : "Não", s.pkey || "", s.pid || ""]
+                    [s.software_name, s.version || "", s.latest_version || "", s.classificacao || "", s.data_instalacao || "", s.licenciado ? "Sim" : "Não", s.pkey || "", s.pid || ""]
                       .map((v) => `"${String(v).replace(/"/g, '""')}"`)
                       .join(";")
                   )
@@ -683,7 +700,7 @@ export function AssetView({
               className="sg-btn sg-btn-sm"
               onClick={async () => {
                 const lines = filteredSoftwares.map((s) =>
-                  [s.software_name, s.classe || "", s.classificacao || "", s.data_instalacao || "", s.primeiro_inventario || "", s.data_utilizacao || "", s.nivel_uso || "", s.ultimo_processo || "", s.licenciado ? "Sim" : "Não", s.pkey || "", s.pid || ""].join("\t")
+                  [s.software_name, s.version || "", s.latest_version || "", s.classe || "", s.classificacao || "", s.data_instalacao || "", s.primeiro_inventario || "", s.data_utilizacao || "", s.nivel_uso || "", s.ultimo_processo || "", s.licenciado ? "Sim" : "Não", s.pkey || "", s.pid || ""].join("\t")
                 );
                 try {
                   await navigator.clipboard.writeText(lines.join("\n"));
@@ -708,11 +725,12 @@ export function AssetView({
           </div>
           <div className="sg-panel">
             <div className="sg-table-wrap overflow-x-auto">
-              <table className="w-full min-w-[1200px] text-left text-xs">
+              <table className="w-full min-w-[1320px] text-left text-xs">
                 <thead className="border-b border-slate-800 bg-slate-900/70 uppercase text-slate-400">
                   <tr>
                     <th className="px-3 py-2.5">Software</th>
-                    <th className="px-3 py-2.5">Versão</th>
+                    <th className="px-3 py-2.5">Versão Instalada</th>
+                    <th className="px-3 py-2.5">Versão Atual</th>
                     <th className="px-3 py-2.5">Classe</th>
                     <th className="px-3 py-2.5">Classificação</th>
                     <th className="px-3 py-2.5">Data instalação</th>
@@ -728,7 +746,7 @@ export function AssetView({
                 <tbody className="divide-y divide-slate-800/70">
                   {!filteredSoftwares.length ? (
                     <tr>
-                      <td colSpan={12} className="px-4 py-8 text-center text-slate-500">
+                      <td colSpan={13} className="px-4 py-8 text-center text-slate-500">
                         Nenhum software encontrado.
                       </td>
                     </tr>
@@ -736,10 +754,38 @@ export function AssetView({
                     filteredSoftwares.map((s) => (
                       <tr key={s.software_name} className="hover:bg-slate-800/40">
                         <td className="px-3 py-2 font-medium text-white">
-                          {s.software_name}
+                          <div className="flex items-center gap-1.5">
+                            <span>{s.software_name}</span>
+                            {s.vendor_url && (
+                              <a
+                                href={s.vendor_url}
+                                target="_blank"
+                                rel="noreferrer"
+                                title="Site oficial do fabricante"
+                                className="text-[10px] text-sky-400 hover:underline"
+                              >
+                                ↗
+                              </a>
+                            )}
+                          </div>
                           {s.publisher && <div className="text-[11px] font-normal text-slate-500">{s.publisher}</div>}
                         </td>
-                        <td className="px-3 py-2 font-mono text-slate-400">{s.version || "—"}</td>
+                        <td className="px-3 py-2 font-mono text-slate-300">{s.version || "—"}</td>
+                        <td className="px-3 py-2 font-mono">
+                          {s.latest_version ? (
+                            <span
+                              className={
+                                s.update_available
+                                  ? "font-semibold text-amber-300"
+                                  : "text-emerald-300"
+                              }
+                            >
+                              {s.latest_version}
+                            </span>
+                          ) : (
+                            <span className="text-slate-500">—</span>
+                          )}
+                        </td>
                         <td className="px-3 py-2 text-slate-400">{s.classe || "—"}</td>
                         <td className="px-3 py-2">
                           <select

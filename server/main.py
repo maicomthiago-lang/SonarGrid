@@ -1300,7 +1300,42 @@ def api_create_occurrences(payload: OccurrencePayload, request: Request):
 @app.get("/api/hosts/{host_id}/softwares")
 def api_host_softwares(host_id: str, request: Request):
     _assert_host_access(request, host_id)
-    return {"softwares": db.get_host_software_enriched(host_id)}
+    softwares = db.get_host_software_enriched(host_id)
+    cfg = _load_updates_config(request)
+    overrides = cfg.get("package_overrides") or {}
+    host_tasks = db.list_tasks(host_id=host_id, limit=50)
+    host_check_task = next(
+        (
+            t for t in host_tasks
+            if str(t.get("title") or "").startswith("[Check Update]") and t.get("status") == "success"
+        ),
+        None,
+    )
+    detected: Dict[str, Dict[str, str]] = {}
+    if host_check_task:
+        detected = _parse_winget_upgrades(str(host_check_task.get("stdout") or ""))
+    has_host_check = host_check_task is not None
+    update_checked_at = host_check_task.get("finished_at") or host_check_task.get("created_at") if host_check_task else None
+
+    for s in softwares:
+        sw_name = str(s.get("software_name") or "")
+        inst_ver = str(s.get("version") or "")
+        meta = _lookup_vendor_meta(sw_name, overrides)
+        up = detected.get(meta["winget_id"].lower()) or detected.get(sw_name.lower())
+        if up and up.get("available"):
+            s["latest_version"] = up["available"]
+            s["update_available"] = up["available"] != inst_ver
+        elif has_host_check and inst_ver:
+            # Host already checked against vendor/winget and no upgrade was pending:
+            # display BOTH Versão Instalada and Versão Atual with the current version.
+            s["latest_version"] = inst_ver
+            s["update_available"] = False
+        else:
+            s["latest_version"] = ""
+            s["update_available"] = False
+        s["vendor_url"] = meta["vendor_url"]
+
+    return {"softwares": softwares, "update_checked_at": update_checked_at}
 
 
 @app.patch("/api/hosts/{host_id}/softwares/{software_name:path}")
