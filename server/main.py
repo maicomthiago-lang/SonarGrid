@@ -3033,13 +3033,17 @@ def api_updates_apply(request: Request, payload: Dict[str, Any] = Body(default={
         raise HTTPException(status_code=400, detail="Configure a URL/caminho do File Server Local antes de atualizar por ele.")
 
     requested_host_ids = payload.get("host_ids") or []
-    host_map = {h["id"]: h for h in db.list_hosts(tenant_id=tenant_filter) if h.get("has_agent")}
+    all_agent_hosts = [h for h in db.list_hosts(tenant_id=tenant_filter) if h.get("has_agent")]
+    desktop_map = {h["id"]: h for h in all_agent_hosts if "android" not in (h.get("os_name") or "").lower()}
     if requested_host_ids:
-        targets = [host_map[hid] for hid in requested_host_ids if hid in host_map]
+        targets = [desktop_map[hid] for hid in requested_host_ids if hid in desktop_map]
     else:
-        targets = list(host_map.values())
+        targets = list(desktop_map.values())
     if not targets:
-        raise HTTPException(status_code=400, detail="Nenhum equipamento com agente disponível para atualização.")
+        raise HTTPException(
+            status_code=400,
+            detail="Atualização remota silenciosa está disponível apenas para Windows e Linux (apps Android são atualizados pela Google Play Store).",
+        )
 
     meta = _lookup_vendor_meta(software_name, overrides)
     winget_id = _safe_pkg_token(str(payload.get("winget_id") or meta["winget_id"]))

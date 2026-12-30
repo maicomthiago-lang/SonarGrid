@@ -312,7 +312,7 @@ def build_winget_check_ps() -> str:
     """SYSTEM-safe PowerShell command to list upgradable packages via winget."""
     return (
         _ps_winget_resolver()
-        + "& $wg upgrade --accept-source-agreements --disable-interactivity"
+        + "& $wg upgrade --source winget --accept-source-agreements --disable-interactivity"
     )
 
 
@@ -324,7 +324,7 @@ def build_silent_winget_upgrade_ps(winget_id: str, safe_name_ps: str) -> str:
         selector = f"--name '{safe_name_ps}'"
     return (
         _ps_winget_resolver()
-        + f"& $wg upgrade {selector} --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
+        + f"& $wg upgrade {selector} --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
     )
 
 

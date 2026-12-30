@@ -108,6 +108,7 @@ export function UpdatesView({
   const [selectedSoftwareKey, setSelectedSoftwareKey] = useState<string | null>(null);
   const [selectedHostIds, setSelectedHostIds] = useState<Set<string>>(new Set());
   const [hostSearch, setHostSearch] = useState("");
+  const [expandedTaskId, setExpandedTaskId] = useState<string | null>(null);
 
   const [cfgDraft, setCfgDraft] = useState<UpdatesConfig>({
     mode: "vendor",
@@ -819,7 +820,26 @@ export function UpdatesView({
                                 {item.total}
                               </td>
                             );
-                          if (key === "action")
+                          if (key === "action") {
+                            const isAndroidOnly =
+                              item.platform === "android" ||
+                              (item.hosts.length > 0 && item.hosts.every((h) => h.os_name.toLowerCase().includes("android")));
+                            if (isAndroidOnly && item.vendor_url) {
+                              return (
+                                <td key={key} className="px-4 py-2.5 text-right whitespace-nowrap">
+                                  <a
+                                    href={item.vendor_url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    onClick={(e) => e.stopPropagation()}
+                                    className="sg-btn sg-btn-sm inline-flex items-center gap-1"
+                                    title="Abrir app na Google Play Store"
+                                  >
+                                    <ExternalLink size={12} /> Play Store
+                                  </a>
+                                </td>
+                              );
+                            }
                             return (
                               <td key={key} className="px-4 py-2.5 text-right whitespace-nowrap">
                                 <button
@@ -837,6 +857,7 @@ export function UpdatesView({
                                 </button>
                               </td>
                             );
+                          }
                           return null;
                         })}
                       </tr>
@@ -850,9 +871,14 @@ export function UpdatesView({
 
       {/* Recent Update Tasks */}
       <div className="sg-card">
-        <div className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-300">
-          <CheckCircle2 size={14} className="text-emerald-400" />
-          <span>Histórico de Tarefas de Update ({data?.tasks?.length || 0})</span>
+        <div className="mb-2 flex items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wide text-slate-300">
+          <div className="flex items-center gap-2">
+            <CheckCircle2 size={14} className="text-emerald-400" />
+            <span>Histórico de Tarefas de Update ({data?.tasks?.length || 0})</span>
+          </div>
+          <span className="text-[10px] font-normal normal-case text-slate-500">
+            Clique em uma tarefa para ver a saída / erro
+          </span>
         </div>
         {!data?.tasks?.length ? (
           <div className="text-xs text-slate-500">Nenhuma verificação ou atualização executada ainda.</div>
@@ -868,26 +894,64 @@ export function UpdatesView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60">
-                {data.tasks.slice(0, 15).map((t) => (
-                  <tr key={t.id}>
-                    <td className="py-1.5 pr-3 text-slate-200">{t.title}</td>
-                    <td className="py-1.5 pr-3 text-slate-300">{t.host_name || t.host_id}</td>
-                    <td className="py-1.5 pr-3">
-                      <span
-                        className={`sg-badge ${
-                          t.status === "success"
-                            ? "bg-emerald-500/15 text-emerald-300"
-                            : t.status === "failed" || t.status === "timeout"
-                              ? "bg-rose-500/15 text-rose-300"
-                              : "bg-amber-500/15 text-amber-300"
-                        }`}
-                      >
-                        {t.status}
-                      </span>
-                    </td>
-                    <td className="py-1.5 text-slate-400">{formatTime(t.created_at)}</td>
-                  </tr>
-                ))}
+                {data.tasks.slice(0, 15).flatMap((t) => {
+                  const isOpen = expandedTaskId === t.id;
+                  const row = (
+                    <tr
+                      key={t.id}
+                      onClick={() => setExpandedTaskId(isOpen ? null : t.id)}
+                      className="cursor-pointer transition hover:bg-slate-800/40"
+                    >
+                      <td className="py-1.5 pr-3 text-slate-200">{t.title}</td>
+                      <td className="py-1.5 pr-3 text-slate-300">{t.host_name || t.host_id}</td>
+                      <td className="py-1.5 pr-3">
+                        <span
+                          className={`sg-badge ${
+                            t.status === "success"
+                              ? "bg-emerald-500/15 text-emerald-300"
+                              : t.status === "failed" || t.status === "timeout"
+                                ? "bg-rose-500/15 text-rose-300"
+                                : "bg-amber-500/15 text-amber-300"
+                          }`}
+                        >
+                          {t.status}
+                        </span>
+                      </td>
+                      <td className="py-1.5 text-slate-400">{formatTime(t.created_at)}</td>
+                    </tr>
+                  );
+                  if (!isOpen) return [row];
+                  return [
+                    row,
+                    <tr key={`${t.id}-detail`} className="bg-slate-950/60">
+                      <td colSpan={4} className="space-y-1.5 px-3 py-2.5 text-[11px]">
+                        <div className="flex flex-wrap gap-3 text-slate-400">
+                          <span>ID: <code className="text-slate-300">{t.id}</code></span>
+                          {t.exit_code !== null && t.exit_code !== undefined && (
+                            <span>Exit code: <code className="text-slate-200">{t.exit_code}</code></span>
+                          )}
+                        </div>
+                        {t.stderr && (
+                          <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded border border-rose-500/25 bg-rose-950/30 p-2 font-mono text-[11px] text-rose-200">
+                            {t.stderr}
+                          </pre>
+                        )}
+                        {t.stdout && (
+                          <pre className="max-h-40 overflow-auto whitespace-pre-wrap rounded border border-slate-700/70 bg-slate-900/80 p-2 font-mono text-[11px] text-slate-200">
+                            {t.stdout}
+                          </pre>
+                        )}
+                        {!t.stderr && !t.stdout && (
+                          <div className="text-slate-500">
+                            {t.status === "pending"
+                              ? "Aguardando o agente buscar e executar a tarefa no próximo heartbeat (requer agente v3.4.16+)."
+                              : "Nenhuma saída registrada para esta tarefa."}
+                          </div>
+                        )}
+                      </td>
+                    </tr>,
+                  ];
+                })}
               </tbody>
             </table>
           </div>
