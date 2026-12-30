@@ -2516,6 +2516,390 @@ def api_delete_report_template(template_id: str, request: Request):
     return {"ok": True, "templates": kept}
 
 
+_VENDOR_PACKAGE_MAP: List[Dict[str, str]] = [
+    {"match": "google chrome", "winget_id": "Google.Chrome", "apt_pkg": "google-chrome-stable", "vendor_url": "https://www.google.com/chrome/"},
+    {"match": "mozilla firefox", "winget_id": "Mozilla.Firefox", "apt_pkg": "firefox", "vendor_url": "https://www.mozilla.org/firefox/"},
+    {"match": "microsoft edge", "winget_id": "Microsoft.Edge", "apt_pkg": "microsoft-edge-stable", "vendor_url": "https://www.microsoft.com/edge"},
+    {"match": "7-zip", "winget_id": "7zip.7zip", "apt_pkg": "p7zip-full", "vendor_url": "https://www.7-zip.org/"},
+    {"match": "vlc", "winget_id": "VideoLAN.VLC", "apt_pkg": "vlc", "vendor_url": "https://www.videolan.org/vlc/"},
+    {"match": "adobe acrobat", "winget_id": "Adobe.Acrobat.Reader.64-bit", "apt_pkg": "", "vendor_url": "https://get.adobe.com/reader/"},
+    {"match": "notepad++", "winget_id": "Notepad++.Notepad++", "apt_pkg": "", "vendor_url": "https://notepad-plus-plus.org/"},
+    {"match": "git", "winget_id": "Git.Git", "apt_pkg": "git", "vendor_url": "https://git-scm.com/downloads"},
+    {"match": "python", "winget_id": "Python.Python.3.12", "apt_pkg": "python3", "vendor_url": "https://www.python.org/downloads/"},
+    {"match": "node.js", "winget_id": "OpenJS.NodeJS.LTS", "apt_pkg": "nodejs", "vendor_url": "https://nodejs.org/"},
+    {"match": "visual studio code", "winget_id": "Microsoft.VisualStudioCode", "apt_pkg": "code", "vendor_url": "https://code.visualstudio.com/"},
+    {"match": "anydesk", "winget_id": "AnyDeskSoftwareGmbH.AnyDesk", "apt_pkg": "anydesk", "vendor_url": "https://anydesk.com/downloads"},
+    {"match": "teamviewer", "winget_id": "TeamViewer.TeamViewer", "apt_pkg": "teamviewer", "vendor_url": "https://www.teamviewer.com/"},
+    {"match": "winrar", "winget_id": "RARLab.WinRAR", "apt_pkg": "", "vendor_url": "https://www.win-rar.com/"},
+    {"match": "zoom", "winget_id": "Zoom.Zoom", "apt_pkg": "zoom", "vendor_url": "https://zoom.us/download"},
+    {"match": "slack", "winget_id": "SlackTechnologies.Slack", "apt_pkg": "slack-desktop", "vendor_url": "https://slack.com/downloads"},
+    {"match": "discord", "winget_id": "Discord.Discord", "apt_pkg": "discord", "vendor_url": "https://discord.com/download"},
+    {"match": "libreoffice", "winget_id": "TheDocumentFoundation.LibreOffice", "apt_pkg": "libreoffice", "vendor_url": "https://www.libreoffice.org/download/"},
+    {"match": "filezilla", "winget_id": "TimKosse.FileZilla.Client", "apt_pkg": "filezilla", "vendor_url": "https://filezilla-project.org/"},
+    {"match": "putty", "winget_id": "PuTTY.PuTTY", "apt_pkg": "putty", "vendor_url": "https://www.putty.org/"},
+    {"match": "openvpn", "winget_id": "OpenVPNTechnologies.OpenVPNConnect", "apt_pkg": "openvpn", "vendor_url": "https://openvpn.net/client/"},
+    {"match": "brave", "winget_id": "Brave.Brave", "apt_pkg": "brave-browser", "vendor_url": "https://brave.com/download/"},
+    {"match": "postgresql", "winget_id": "PostgreSQL.PostgreSQL", "apt_pkg": "postgresql", "vendor_url": "https://www.postgresql.org/download/"},
+    {"match": "java", "winget_id": "EclipseAdoptium.Temurin.21.JRE", "apt_pkg": "default-jre", "vendor_url": "https://adoptium.net/"},
+]
+
+
+def _updates_config_key(request: Request) -> str:
+    tid = (getattr(request.state, "tenant_id", "default") or "default").strip() or "default"
+    return f"updates_config_{tid}"
+
+
+def _default_updates_config() -> Dict[str, Any]:
+    return {
+        "mode": "vendor",  # "vendor" | "fileserver"
+        "file_server_url": "",
+        "file_server_user": "",
+        "file_server_path_pattern": "{software}/{software}.exe",
+        "auto_check": False,
+        "package_overrides": {},  # software_name_lower -> {"winget_id": "...", "local_file": "...", "vendor_url": "..."}
+    }
+
+
+def _load_updates_config(request: Request) -> Dict[str, Any]:
+    cfg = _default_updates_config()
+    raw = db.get_setting(_updates_config_key(request), "")
+    if raw:
+        try:
+            data = json.loads(raw)
+            if isinstance(data, dict):
+                cfg.update(data)
+        except Exception:
+            pass
+    if not isinstance(cfg.get("package_overrides"), dict):
+        cfg["package_overrides"] = {}
+    return cfg
+
+
+def _lookup_vendor_meta(name: str, overrides: Dict[str, Any]) -> Dict[str, str]:
+    low = (name or "").strip().lower()
+    ov = overrides.get(low) if isinstance(overrides.get(low), dict) else {}
+    found = {"winget_id": "", "apt_pkg": "", "vendor_url": "", "local_file": ""}
+    for row in _VENDOR_PACKAGE_MAP:
+        if row["match"] in low:
+            found.update(row)
+            break
+    for k in ("winget_id", "apt_pkg", "vendor_url", "local_file"):
+        if ov.get(k):
+            found[k] = str(ov[k]).strip()
+    return found
+
+
+def _safe_ps_arg(val: str) -> str:
+    """Escape a string safely for single-quoted PowerShell literals."""
+    return (val or "").replace("'", "''").replace("\n", " ").replace("\r", " ").strip()
+
+
+def _safe_pkg_token(val: str) -> str:
+    """Allow only safe identifier characters for apt/winget package IDs."""
+    import re as _re
+    return _re.sub(r"[^a-zA-Z0-9._+\-]", "", (val or "").strip())
+
+
+def _parse_winget_upgrades(stdout: str) -> Dict[str, Dict[str, str]]:
+    """Parse `winget upgrade` table output into {name_or_id_lower: {version, available, id}}."""
+    out: Dict[str, Dict[str, str]] = {}
+    if not stdout:
+        return out
+    for line in stdout.splitlines():
+        s = line.strip()
+        if not s or s.startswith("-") or s.startswith("Name ") or s.startswith("Nome "):
+            continue
+        if "upgrades available" in s.lower() or "atualiza" in s.lower():
+            continue
+        parts = s.split()
+        if len(parts) >= 4 and ("winget" in parts[-1].lower() or "." in parts[-3]):
+            # Typical: <Name...> <Id> <Version> <Available> <Source>
+            avail = parts[-2]
+            cur_v = parts[-3]
+            pkg_id = parts[-4]
+            name = " ".join(parts[:-4]).strip()
+            entry = {"id": pkg_id, "version": cur_v, "available": avail, "name": name}
+            if pkg_id:
+                out[pkg_id.lower()] = entry
+            if name:
+                out[name.lower()] = entry
+    return out
+
+
+@app.get("/api/updates/config")
+def api_get_updates_config(request: Request):
+    return {"config": _load_updates_config(request)}
+
+
+@app.post("/api/updates/config")
+def api_save_updates_config(request: Request, payload: Dict[str, Any] = Body(default={})):
+    raw_cfg = payload.get("config") if isinstance(payload.get("config"), dict) else payload
+    cur = _load_updates_config(request)
+    mode = str(raw_cfg.get("mode") or cur["mode"]).strip().lower()
+    if mode not in ("vendor", "fileserver"):
+        mode = "vendor"
+    cur["mode"] = mode
+    cur["file_server_url"] = str(raw_cfg.get("file_server_url") or "").strip()[:500]
+    cur["file_server_user"] = str(raw_cfg.get("file_server_user") or "").strip()[:200]
+    cur["file_server_path_pattern"] = str(raw_cfg.get("file_server_path_pattern") or "{software}/{software}.exe").strip()[:300]
+    cur["auto_check"] = bool(raw_cfg.get("auto_check", False))
+    if isinstance(raw_cfg.get("package_overrides"), dict):
+        cur["package_overrides"] = raw_cfg["package_overrides"]
+    db.set_setting(_updates_config_key(request), json.dumps(cur, ensure_ascii=False))
+    return {"ok": True, "config": cur}
+
+
+@app.get("/api/updates")
+def api_list_updates(request: Request):
+    role = getattr(request.state, "role", "superadmin")
+    tenant_filter = None if role == "superadmin" else getattr(request.state, "tenant_id", "default")
+    cfg = _load_updates_config(request)
+    overrides = cfg.get("package_overrides") or {}
+    hosts = db.list_hosts(tenant_id=tenant_filter)
+    host_map = {h["id"]: h for h in hosts}
+    tenant_host_ids = set(host_map.keys())
+
+    # Collect recent update tasks scoped to this tenant
+    all_tasks = db.list_tasks(limit=150)
+    update_tasks = [
+        t for t in all_tasks
+        if t.get("host_id") in tenant_host_ids
+        and (str(t.get("title") or "").startswith("[Update]") or str(t.get("title") or "").startswith("[Check Update]"))
+    ]
+
+    # Extract latest available versions reported by agents' `[Check Update]` tasks
+    detected_upgrades: Dict[str, Dict[str, str]] = {}
+    for t in update_tasks:
+        if str(t.get("title") or "").startswith("[Check Update]") and t.get("status") == "success":
+            parsed = _parse_winget_upgrades(str(t.get("stdout") or ""))
+            for k, v in parsed.items():
+                detected_upgrades.setdefault(k, v)
+
+    # Also detect active/pending update task per software name
+    active_sw_status: Dict[str, str] = {}
+    for t in update_tasks:
+        title = str(t.get("title") or "")
+        if title.startswith("[Update] "):
+            sw_part = title.replace("[Update] ", "", 1).split(" (", 1)[0].strip().lower()
+            if sw_part and sw_part not in active_sw_status:
+                active_sw_status[sw_part] = str(t.get("status") or "pending")
+
+    catalog = db.list_software_catalog(tenant_id=tenant_filter)
+    items = []
+    for sw in catalog:
+        sw_name = sw["name"]
+        low = sw_name.lower()
+        meta = _lookup_vendor_meta(sw_name, overrides)
+        up = detected_upgrades.get(meta["winget_id"].lower()) or detected_upgrades.get(low)
+        latest_ver = up["available"] if up else ""
+        status = "unknown"
+        if low in active_sw_status and active_sw_status[low] in ("pending", "running"):
+            status = "updating"
+        elif latest_ver:
+            status = "outdated" if latest_ver != (sw.get("version") or "") else "up_to_date"
+        elif meta["winget_id"] or meta["apt_pkg"] or meta["vendor_url"]:
+            status = "tracked"
+
+        sw_hosts = [
+            {
+                "id": hid,
+                "name": host_map[hid].get("alias") or host_map[hid].get("hostname") or hid,
+                "os_name": host_map[hid].get("os_name") or "",
+                "status": host_map[hid].get("status") or "offline",
+                "has_agent": bool(host_map[hid].get("has_agent")),
+            }
+            for hid in sw.get("host_ids", [])
+            if hid in host_map
+        ]
+
+        items.append({
+            "key": sw["key"],
+            "name": sw_name,
+            "version": sw.get("version") or "",
+            "publisher": sw.get("publisher") or "",
+            "type": sw.get("type") or "",
+            "platform": sw.get("platform") or "",
+            "total": sw.get("total") or 0,
+            "winget_id": meta["winget_id"],
+            "apt_pkg": meta["apt_pkg"],
+            "vendor_url": meta["vendor_url"],
+            "local_file": meta["local_file"],
+            "latest_version": latest_ver,
+            "update_status": status,
+            "hosts": sw_hosts,
+            "host_ids": [h["id"] for h in sw_hosts],
+        })
+
+    # Sort outdated first, then tracked, then alphabetically
+    rank = {"outdated": 0, "updating": 1, "tracked": 2, "up_to_date": 3, "unknown": 4}
+    items.sort(key=lambda x: (rank.get(x["update_status"], 9), -x["total"], x["name"].lower()))
+
+    return {
+        "config": cfg,
+        "items": items,
+        "tasks": update_tasks[:40],
+        "summary": {
+            "total": len(items),
+            "outdated": sum(1 for i in items if i["update_status"] == "outdated"),
+            "tracked": sum(1 for i in items if i["update_status"] == "tracked"),
+            "up_to_date": sum(1 for i in items if i["update_status"] == "up_to_date"),
+            "updating": sum(1 for i in items if i["update_status"] == "updating"),
+        },
+    }
+
+
+@app.post("/api/updates/check")
+def api_updates_check(request: Request, payload: Dict[str, Any] = Body(default={})):
+    """Agenda verificação real de atualizações nos agentes online do tenant (winget / apt)."""
+    role = getattr(request.state, "role", "superadmin")
+    tenant_filter = None if role == "superadmin" else getattr(request.state, "tenant_id", "default")
+    requested_host_ids = payload.get("host_ids") or []
+    hosts = [h for h in db.list_hosts(tenant_id=tenant_filter) if h.get("has_agent")]
+    if requested_host_ids:
+        target_set = set(requested_host_ids)
+        hosts = [h for h in hosts if h["id"] in target_set]
+    online_hosts = [h for h in hosts if h.get("status") == "online"]
+    targets = online_hosts if online_hosts else hosts[:10]
+    if not targets:
+        return {"ok": False, "queued": 0, "message": "Nenhum agente disponível neste tenant para verificar atualizações."}
+
+    queued = 0
+    for h in targets:
+        os_low = (h.get("os_name") or "").lower()
+        task_id = f"updchk_{secrets.token_hex(6)}"
+        if "win" in os_low:
+            shell = "powershell"
+            cmd = "winget upgrade --accept-source-agreements --disable-interactivity"
+        else:
+            shell = "bash"
+            cmd = "apt list --upgradable 2>/dev/null || true"
+        db.create_task(
+            task_id=task_id,
+            host_id=h["id"],
+            title="[Check Update] Verificação de softwares desatualizados",
+            shell=shell,
+            command=cmd,
+            timeout_seconds=180,
+            created_by=getattr(request.state, "user", "dashboard"),
+        )
+        queued += 1
+    return {
+        "ok": True,
+        "queued": queued,
+        "message": f"Verificação de atualizações agendada em {queued} equipamento(s). Os resultados aparecerão no próximo heartbeat.",
+    }
+
+
+@app.post("/api/updates/apply")
+def api_updates_apply(request: Request, payload: Dict[str, Any] = Body(default={})):
+    """Envia tarefa silenciosa de atualização (direto do fabricante ou via File Server local)."""
+    role = getattr(request.state, "role", "superadmin")
+    tenant_filter = None if role == "superadmin" else getattr(request.state, "tenant_id", "default")
+    cfg = _load_updates_config(request)
+    overrides = cfg.get("package_overrides") or {}
+    source = str(payload.get("source") or cfg.get("mode") or "vendor").strip().lower()
+    if source not in ("vendor", "fileserver"):
+        source = "vendor"
+
+    software_name = str(payload.get("software_name") or "").strip()
+    if not software_name:
+        raise HTTPException(status_code=400, detail="Informe o nome do software.")
+
+    local_file_override = str(payload.get("local_file") or "").strip()
+    file_server_url = str(payload.get("file_server_url") or cfg.get("file_server_url") or "").strip()
+    if source == "fileserver" and not (file_server_url or local_file_override):
+        raise HTTPException(status_code=400, detail="Configure a URL/caminho do File Server Local antes de atualizar por ele.")
+
+    requested_host_ids = payload.get("host_ids") or []
+    host_map = {h["id"]: h for h in db.list_hosts(tenant_id=tenant_filter) if h.get("has_agent")}
+    if requested_host_ids:
+        targets = [host_map[hid] for hid in requested_host_ids if hid in host_map]
+    else:
+        targets = list(host_map.values())
+    if not targets:
+        raise HTTPException(status_code=400, detail="Nenhum equipamento com agente disponível para atualização.")
+
+    meta = _lookup_vendor_meta(software_name, overrides)
+    winget_id = _safe_pkg_token(str(payload.get("winget_id") or meta["winget_id"]))
+    apt_pkg = _safe_pkg_token(str(payload.get("apt_pkg") or meta["apt_pkg"]))
+    safe_name_ps = _safe_ps_arg(software_name)
+
+    queued_tasks = []
+    for h in targets:
+        os_low = (h.get("os_name") or "").lower()
+        task_id = f"upd_{secrets.token_hex(6)}"
+        if source == "fileserver":
+            rel_file = local_file_override or meta["local_file"]
+            if not rel_file:
+                slug = _safe_pkg_token(software_name.lower().replace(" ", "_"))
+                pat = str(cfg.get("file_server_path_pattern") or "{software}/{software}.exe")
+                rel_file = pat.replace("{software}", slug)
+            if rel_file.startswith(("http://", "https://", "\\\\")):
+                full_ref = rel_file
+            else:
+                sep = "\\" if file_server_url.startswith("\\\\") else "/"
+                full_ref = f"{file_server_url.rstrip('/\\\\')}{sep}{rel_file.lstrip('/\\\\')}"
+            safe_ref = _safe_ps_arg(full_ref)
+            if "win" in os_low:
+                shell = "powershell"
+                if full_ref.lower().startswith(("http://", "https://")):
+                    ext = ".msi" if full_ref.lower().endswith(".msi") else ".exe"
+                    cmd = (
+                        f"$ErrorActionPreference='Stop'; "
+                        f"$tmp=Join-Path $env:TEMP 'sg_update{ext}'; "
+                        f"Invoke-WebRequest -Uri '{safe_ref}' -OutFile $tmp -UseBasicParsing; "
+                        f"if ('{ext}' -eq '.msi') {{ Start-Process msiexec.exe -ArgumentList '/i',\"`\"$tmp`\"\",'/qn','/norestart' -Wait -PassThru | ForEach-Object {{ exit $_.ExitCode }} }} "
+                        f"else {{ Start-Process $tmp -ArgumentList '/S' -Wait -PassThru | ForEach-Object {{ exit $_.ExitCode }} }}"
+                    )
+                else:
+                    ext = ".msi" if full_ref.lower().endswith(".msi") else ".exe"
+                    cmd = (
+                        f"$ErrorActionPreference='Stop'; "
+                        f"$pkg='{safe_ref}'; "
+                        f"if (-not (Test-Path $pkg)) {{ Write-Error \"Arquivo nao encontrado: $pkg\"; exit 2 }}; "
+                        f"if ('{ext}' -eq '.msi') {{ Start-Process msiexec.exe -ArgumentList '/i',\"`\"$pkg`\"\",'/qn','/norestart' -Wait -PassThru | ForEach-Object {{ exit $_.ExitCode }} }} "
+                        f"else {{ Start-Process $pkg -ArgumentList '/S' -Wait -PassThru | ForEach-Object {{ exit $_.ExitCode }} }}"
+                    )
+            else:
+                shell = "bash"
+                cmd = (
+                    f"set -e; TMP=/tmp/sg_update_pkg; curl -fsSL '{safe_ref}' -o \"$TMP\"; "
+                    f"case '{safe_ref.lower()}' in *.deb) dpkg -i \"$TMP\" || apt-get install -f -y ;; *) chmod +x \"$TMP\" && \"$TMP\" ;; esac"
+                )
+        else:
+            if "win" in os_low:
+                shell = "powershell"
+                if winget_id:
+                    cmd = f"winget upgrade --id '{winget_id}' --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
+                else:
+                    cmd = f"winget upgrade --name '{safe_name_ps}' --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
+            else:
+                shell = "bash"
+                if apt_pkg:
+                    cmd = f"apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade -y {apt_pkg}"
+                else:
+                    cmd = f"echo 'Pacote APT nao mapeado para {safe_name_ps}' && exit 2"
+
+        t = db.create_task(
+            task_id=task_id,
+            host_id=h["id"],
+            title=f"[Update] {software_name} ({'File Server' if source == 'fileserver' else 'Fabricante'})",
+            shell=shell,
+            command=cmd,
+            timeout_seconds=600,
+            created_by=getattr(request.state, "user", "dashboard"),
+        )
+        queued_tasks.append(t)
+
+    return {
+        "ok": True,
+        "source": source,
+        "queued": len(queued_tasks),
+        "message": f"Update de '{software_name}' ({'File Server Local' if source == 'fileserver' else 'Fabricante'}) agendado em {len(queued_tasks)} equipamento(s).",
+        "tasks": queued_tasks,
+    }
+
+
 @app.get("/api/health")
 def api_health():
     return {"status": "ok", "database": db.DB_BACKEND}

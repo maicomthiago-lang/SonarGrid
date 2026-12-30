@@ -1,5 +1,6 @@
 import { useState } from "react";
 import {
+  ArrowUpCircle,
   BarChart3,
   Building2,
   ChevronDown,
@@ -122,6 +123,7 @@ export function Sidebar({
     { id: "overview", label: "Visão Geral", icon: LayoutGrid },
     { id: "dashboard", label: "Dashboard", icon: BarChart3 },
     { id: "hosts", label: "Computadores", icon: Monitor },
+    { id: "updates", label: "Update", icon: ArrowUpCircle },
     { id: "discovery", label: "Descoberta de Rede", icon: Globe },
     { id: "tasks", label: "Tarefas & Deploy", icon: Terminal, hidden: !showTasks },
     { id: "agent", label: "Agente (MSI / APK)", icon: Download },
@@ -278,6 +280,12 @@ export function Sidebar({
                 </div>
               )}
             </div>
+
+            {/* UPDATE (Fabricante ou File Server Local) */}
+            <button type="button" onClick={() => onSelect("updates")} className={btnCls(isActive("updates"))}>
+              <ArrowUpCircle size={17} />
+              <span>Update</span>
+            </button>
 
             {/* DESCOBERTA DE REDE com os 3 grupos recolhíveis em 1 clique */}
             <div className="w-full">

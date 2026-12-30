@@ -33,6 +33,7 @@ import { OverviewView } from "./views/OverviewView";
 import { ReportsView } from "./views/ReportsView";
 import { SoftwareView } from "./views/SoftwareView";
 import { TasksView } from "./views/TasksView";
+import { UpdatesView } from "./views/UpdatesView";
 
 const AUTO_REFRESH_MS = 15 * 60 * 1000; // 15 minutos
 const UI_MODE_STORAGE_KEY = "sg_ui_mode";
@@ -42,6 +43,7 @@ const VIEW_META: Record<ViewId, [string, string]> = {
   dashboard: ["Dashboard Executivo", "Indicadores, gráficos de saúde e conformidade em tempo real."],
   hosts: ["Computadores", "Enxergue cada ativo conectado à sua infraestrutura, com filtros e exportação."],
   software: ["Software", "Catálogo consolidado de aplicativos, SOs, antivírus e servidores SQL."],
+  updates: ["Update de Softwares", "Verifique versões nos equipamentos, atualize direto do fabricante (winget/APT) ou via File Server local."],
   asset: ["Computadores - Edição", "Ficha completa: cadastro, garantia, softwares, processos, performance e dossiê."],
   discovery: ["Descoberta de Rede", "Varredura ativa na LAN por pulsos ICMP/ARP/TCP e instalação remota."],
   reports: ["Reports Personalizados", "Crie tabelas dinâmicas, aplique filtros, salve modelos e exporte em múltiplos formatos."],
@@ -493,6 +495,9 @@ export function App() {
               setView("hosts");
             }}
           />
+        )}
+        {view === "updates" && (
+          <UpdatesView onToast={showToast} onOpenHost={openHost} />
         )}
         {view === "asset" && activeHostId && (
           <AssetView

@@ -3,6 +3,7 @@ export type ViewId =
   | "dashboard"
   | "hosts"
   | "software"
+  | "updates"
   | "asset"
   | "discovery"
   | "reports"
