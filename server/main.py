@@ -2422,6 +2422,23 @@ def api_software_catalog(request: Request):
     role = getattr(request.state, "role", "superadmin")
     tenant_filter = None if role == "superadmin" else getattr(request.state, "tenant_id", "default")
     items = db.list_software_catalog(tenant_id=tenant_filter)
+    cfg = _load_updates_config(request)
+    overrides = cfg.get("package_overrides") or {}
+    tenant_host_ids = {h["id"] for h in db.list_hosts(tenant_id=tenant_filter)}
+    detected: Dict[str, Dict[str, str]] = {}
+    for t in db.list_tasks(limit=100):
+        if (
+            t.get("host_id") in tenant_host_ids
+            and str(t.get("title") or "").startswith("[Check Update]")
+            and t.get("status") == "success"
+        ):
+            parsed = _parse_winget_upgrades(str(t.get("stdout") or ""))
+            for k, v in parsed.items():
+                detected.setdefault(k, v)
+    for sw in items:
+        meta = _lookup_vendor_meta(sw["name"], overrides)
+        up = detected.get(meta["winget_id"].lower()) or detected.get(sw["name"].lower())
+        sw["latest_version"] = up["available"] if up else ""
     return {"items": items, "total": len(items)}
 
 

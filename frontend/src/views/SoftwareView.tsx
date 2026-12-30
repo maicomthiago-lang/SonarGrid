@@ -6,7 +6,8 @@ import { exportRowsCsv, exportRowsExcel, exportRowsXml } from "../utils/exportDa
 
 const SOFTWARE_COLUMNS: ColumnOption[] = [
   { key: "name", label: "Software", defaultVisible: true },
-  { key: "version", label: "Versão", defaultVisible: true },
+  { key: "version", label: "Versão Instalada", defaultVisible: true },
+  { key: "latest_version", label: "Versão Atual", defaultVisible: true },
   { key: "publisher", label: "Fabricante (Publisher)", defaultVisible: true },
   { key: "type", label: "Tipo", defaultVisible: true },
   { key: "platform", label: "Plataforma", defaultVisible: false },
@@ -22,7 +23,7 @@ interface SoftwareViewProps {
   onRefresh: () => void;
 }
 
-type SortKey = "name" | "version" | "publisher" | "type" | "total";
+type SortKey = "name" | "version" | "latest_version" | "publisher" | "type" | "total";
 
 const CATEGORY_LABELS: Record<SoftwareCategoryFilter, string> = {
   all: "Todos os softwares",
@@ -45,13 +46,14 @@ export function SoftwareView({
   const [colFilter, setColFilter] = useState({
     name: "",
     version: "",
+    latest_version: "",
     publisher: "",
     type: "",
     platform: "",
     total: "",
     hosts: "",
   });
-  const colVis = useColumnVisibility("sg_cols_software", SOFTWARE_COLUMNS);
+  const colVis = useColumnVisibility("sg_cols_software_v2", SOFTWARE_COLUMNS);
   const [sortKey, setSortKey] = useState<SortKey>("total");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [pageSize, setPageSize] = useState(25);
@@ -78,6 +80,11 @@ export function SoftwareView({
     const searched = byCat.filter((item) => {
       if (colFilter.name && !item.name.toLowerCase().includes(colFilter.name.toLowerCase())) return false;
       if (colFilter.version && !item.version.toLowerCase().includes(colFilter.version.toLowerCase())) return false;
+      if (
+        colFilter.latest_version &&
+        !String(item.latest_version || "").toLowerCase().includes(colFilter.latest_version.toLowerCase())
+      )
+        return false;
       if (colFilter.publisher && !item.publisher.toLowerCase().includes(colFilter.publisher.toLowerCase())) return false;
       if (colFilter.type && !item.type.toLowerCase().includes(colFilter.type.toLowerCase())) return false;
       if (colFilter.platform && !item.platform.toLowerCase().includes(colFilter.platform.toLowerCase())) return false;
@@ -101,9 +108,9 @@ export function SoftwareView({
   const startIdx = (safePage - 1) * pageSize;
   const pageItems = filtered.slice(startIdx, startIdx + pageSize);
 
-  const exportHeaders = ["Software", "Versao", "Fabricante", "Tipo", "Plataforma", "Total_Hosts"];
+  const exportHeaders = ["Software", "Versao_Instalada", "Versao_Atual", "Fabricante", "Tipo", "Plataforma", "Total_Hosts"];
   const buildRows = () =>
-    filtered.map((x) => [x.name, x.version, x.publisher, x.type, x.platform, x.total]);
+    filtered.map((x) => [x.name, x.version, x.latest_version || "", x.publisher, x.type, x.platform, x.total]);
 
   const SortIcon = ({ col }: { col: SortKey }) =>
     sortKey === col ? (
@@ -229,7 +236,8 @@ export function SoftwareView({
                 {colVis.visibleKeys.map((key) => {
                   const meta: Record<string, { label: string; sort?: SortKey; cls?: string }> = {
                     name: { label: "Software", sort: "name", cls: "px-4 py-2.5" },
-                    version: { label: "Versão", sort: "version", cls: "px-3 py-2.5" },
+                    version: { label: "Versão Instalada", sort: "version", cls: "px-3 py-2.5" },
+                    latest_version: { label: "Versão Atual", sort: "latest_version", cls: "px-3 py-2.5" },
                     publisher: { label: "Fabricante (Publisher)", sort: "publisher", cls: "px-3 py-2.5" },
                     type: { label: "Tipo", sort: "type", cls: "px-3 py-2.5" },
                     platform: { label: "Plataforma", cls: "px-3 py-2.5" },
@@ -303,6 +311,24 @@ export function SoftwareView({
                         return (
                           <td key={key} className="px-3 py-2.5 font-mono text-slate-300">
                             {item.version || "—"}
+                          </td>
+                        );
+                      if (key === "latest_version")
+                        return (
+                          <td key={key} className="px-3 py-2.5 font-mono">
+                            {item.latest_version ? (
+                              <span
+                                className={
+                                  item.latest_version !== item.version
+                                    ? "font-semibold text-amber-300"
+                                    : "text-emerald-300"
+                                }
+                              >
+                                {item.latest_version}
+                              </span>
+                            ) : (
+                              <span className="text-slate-500">—</span>
+                            )}
                           </td>
                         );
                       if (key === "publisher")

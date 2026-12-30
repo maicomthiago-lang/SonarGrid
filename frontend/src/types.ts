@@ -261,6 +261,7 @@ export interface SoftwareCatalogItem {
   key: string;
   name: string;
   version: string;
+  latest_version?: string;
   publisher: string;
   type: string;
   category: string;
