@@ -1318,12 +1318,27 @@ def api_host_softwares(host_id: str, request: Request):
     update_checked_at = host_check_task.get("finished_at") or host_check_task.get("created_at") if host_check_task else None
 
     sw_names = [str(s.get("software_name") or "") for s in softwares]
+    android_pkgs = [
+        str(s.get("publisher") or "").strip()
+        for s in softwares
+        if vendor_versions.is_android_package(str(s.get("publisher") or ""))
+    ]
     vendor_cache = vendor_versions.fetch_latest_versions(sw_names, force=False, db_module=db)
     vendor_keys = list(vendor_cache.keys())
+    play_cache = (
+        vendor_versions.fetch_play_store_versions(
+            android_pkgs, force=False, db_module=db, max_fetch=25, sonargrid_version=APP_VERSION
+        )
+        if android_pkgs
+        else {}
+    )
 
     for s in softwares:
         sw_name = str(s.get("software_name") or "")
         inst_ver = str(s.get("version") or "")
+        pub_val = str(s.get("publisher") or "").strip()
+        is_android_pkg = vendor_versions.is_android_package(pub_val)
+        play_entry = play_cache.get(pub_val.lower()) if is_android_pkg else None
         meta = _lookup_vendor_meta(sw_name, overrides)
         up = detected.get(meta["winget_id"].lower()) or detected.get(sw_name.lower())
         vkey = vendor_versions.match_vendor_key(sw_name, vendor_keys)
@@ -1334,6 +1349,12 @@ def api_host_softwares(host_id: str, request: Request):
             cmp_res = vendor_versions.compare_versions(inst_ver, up["available"])
             s["update_available"] = (cmp_res == -1) if cmp_res is not None else (up["available"] != inst_ver)
             s["version_source"] = "winget"
+        elif play_entry and play_entry.get("version"):
+            latest_v = str(play_entry["version"])
+            s["latest_version"] = latest_v
+            cmp_res = vendor_versions.compare_versions(inst_ver, latest_v)
+            s["update_available"] = (cmp_res == -1) if cmp_res is not None else (latest_v != inst_ver)
+            s["version_source"] = str(play_entry.get("source") or "Google Play Store")
         elif v_entry and v_entry.get("version"):
             latest_v = str(v_entry["version"])
             s["latest_version"] = latest_v
@@ -1350,7 +1371,11 @@ def api_host_softwares(host_id: str, request: Request):
             s["latest_version"] = ""
             s["update_available"] = False
             s["version_source"] = ""
-        s["vendor_url"] = meta["vendor_url"]
+        s["vendor_url"] = (
+            vendor_versions.play_store_url(pub_val)
+            if (is_android_pkg and pub_val.lower() != "com.sonargrid.agent")
+            else meta["vendor_url"]
+        )
         s["winget_id"] = meta["winget_id"]
 
     return {"softwares": softwares, "update_checked_at": update_checked_at}
@@ -2492,14 +2517,31 @@ def api_software_catalog(request: Request):
         [sw["name"] for sw in items], force=False, db_module=db
     )
     vendor_keys = list(vendor_cache.keys())
+    android_pkgs = [
+        str(sw.get("publisher") or "").strip()
+        for sw in items
+        if vendor_versions.is_android_package(str(sw.get("publisher") or ""))
+    ]
+    play_cache = (
+        vendor_versions.fetch_play_store_versions(
+            android_pkgs, force=False, db_module=db, max_fetch=25, sonargrid_version=APP_VERSION
+        )
+        if android_pkgs
+        else {}
+    )
     for sw in items:
         meta = _lookup_vendor_meta(sw["name"], overrides)
         up = detected.get(meta["winget_id"].lower()) or detected.get(sw["name"].lower())
+        pub_val = str(sw.get("publisher") or "").strip()
+        play_entry = play_cache.get(pub_val.lower()) if vendor_versions.is_android_package(pub_val) else None
         vkey = vendor_versions.match_vendor_key(sw["name"], vendor_keys)
         v_entry = vendor_cache.get(vkey) if vkey else None
         if up and up.get("available"):
             sw["latest_version"] = up["available"]
             sw["version_source"] = "winget"
+        elif play_entry and play_entry.get("version"):
+            sw["latest_version"] = str(play_entry["version"])
+            sw["version_source"] = str(play_entry.get("source") or "Google Play Store")
         elif v_entry and v_entry.get("version"):
             sw["latest_version"] = str(v_entry["version"])
             sw["version_source"] = str(v_entry.get("source") or "vendor")
@@ -2777,6 +2819,18 @@ def api_list_updates(request: Request):
         [sw["name"] for sw in catalog], force=False, db_module=db
     )
     vendor_keys = list(vendor_cache.keys())
+    android_pkgs = [
+        str(sw.get("publisher") or "").strip()
+        for sw in catalog
+        if vendor_versions.is_android_package(str(sw.get("publisher") or ""))
+    ]
+    play_cache = (
+        vendor_versions.fetch_play_store_versions(
+            android_pkgs, force=False, db_module=db, max_fetch=25, sonargrid_version=APP_VERSION
+        )
+        if android_pkgs
+        else {}
+    )
     items = []
     for sw in catalog:
         sw_name = sw["name"]
@@ -2785,6 +2839,9 @@ def api_list_updates(request: Request):
             continue
         if low in ("sem agente", "desconhecido", "n/a", "windows", "android", "linux"):
             continue
+        pub_val = str(sw.get("publisher") or "").strip()
+        is_android_pkg = vendor_versions.is_android_package(pub_val)
+        play_entry = play_cache.get(pub_val.lower()) if is_android_pkg else None
         meta = _lookup_vendor_meta(sw_name, overrides)
         up = detected_upgrades.get(meta["winget_id"].lower()) or detected_upgrades.get(low)
         vkey = vendor_versions.match_vendor_key(sw_name, vendor_keys)
@@ -2794,6 +2851,9 @@ def api_list_updates(request: Request):
         if up and up.get("available"):
             latest_ver = str(up["available"])
             version_source = "winget"
+        elif play_entry and play_entry.get("version"):
+            latest_ver = str(play_entry["version"])
+            version_source = str(play_entry.get("source") or "Google Play Store")
         elif v_entry and v_entry.get("version"):
             latest_ver = str(v_entry["version"])
             version_source = str(v_entry.get("source") or "vendor")
@@ -2811,7 +2871,7 @@ def api_list_updates(request: Request):
                 status = "up_to_date"
             else:
                 status = "outdated" if latest_ver != inst_ver else "up_to_date"
-        elif meta["winget_id"] or meta["apt_pkg"] or meta["vendor_url"]:
+        elif meta["winget_id"] or meta["apt_pkg"] or meta["vendor_url"] or is_android_pkg:
             status = "tracked"
 
         sw_hosts = [
@@ -2830,13 +2890,17 @@ def api_list_updates(request: Request):
             "key": sw["key"],
             "name": sw_name,
             "version": inst_ver,
-            "publisher": sw.get("publisher") or "",
+            "publisher": pub_val,
             "type": sw.get("type") or "",
             "platform": sw.get("platform") or "",
             "total": sw.get("total") or 0,
             "winget_id": meta["winget_id"],
             "apt_pkg": meta["apt_pkg"],
-            "vendor_url": meta["vendor_url"],
+            "vendor_url": (
+                vendor_versions.play_store_url(pub_val)
+                if (is_android_pkg and pub_val.lower() != "com.sonargrid.agent")
+                else meta["vendor_url"]
+            ),
             "local_file": meta["local_file"],
             "latest_version": latest_ver,
             "version_source": version_source,
@@ -2865,26 +2929,44 @@ def api_list_updates(request: Request):
 
 @app.post("/api/updates/check")
 def api_updates_check(request: Request, payload: Dict[str, Any] = Body(default={})):
-    """Consulta versões oficiais nos sites dos fabricantes e agenda winget/apt nos agentes online."""
+    """Consulta versões oficiais nos sites dos fabricantes, Google Play Store e agenda winget/apt nos agentes online."""
     role = getattr(request.state, "role", "superadmin")
     tenant_filter = None if role == "superadmin" else getattr(request.state, "tenant_id", "default")
     requested_host_ids = payload.get("host_ids") or []
+    req_set = set(requested_host_ids) if requested_host_ids else None
 
     # 1. Verificação imediata nos sites/APIs oficiais dos fabricantes (servidor)
     catalog = db.list_software_catalog(tenant_id=tenant_filter)
+    scoped_catalog = (
+        [sw for sw in catalog if any(hid in req_set for hid in (sw.get("host_ids") or []))]
+        if req_set
+        else catalog
+    )
     vendor_cache = vendor_versions.fetch_latest_versions(
-        [sw["name"] for sw in catalog], force=True, db_module=db
+        [sw["name"] for sw in scoped_catalog], force=True, db_module=db
     )
     vendor_count = sum(1 for v in vendor_cache.values() if v.get("version"))
 
-    # 2. Verificação complementar nos agentes online (winget / apt)
+    # 2. Verificação de apps Android na Google Play Store (em lotes para manter resposta rápida)
+    android_pkgs = [
+        str(sw.get("publisher") or "").strip()
+        for sw in scoped_catalog
+        if vendor_versions.is_android_package(str(sw.get("publisher") or ""))
+    ]
+    play_count = 0
+    if android_pkgs:
+        play_cache = vendor_versions.fetch_play_store_versions(
+            android_pkgs, force=True, db_module=db, max_fetch=40, sonargrid_version=APP_VERSION
+        )
+        play_count = sum(1 for v in play_cache.values() if v.get("version"))
+
+    # 3. Verificação complementar nos agentes online (winget / apt)
     hosts = [
         h for h in db.list_hosts(tenant_id=tenant_filter)
         if h.get("has_agent") and "android" not in (h.get("os_name") or "").lower()
     ]
-    if requested_host_ids:
-        target_set = set(requested_host_ids)
-        hosts = [h for h in hosts if h["id"] in target_set]
+    if req_set:
+        hosts = [h for h in hosts if h["id"] in req_set]
     online_hosts = [h for h in hosts if h.get("status") == "online"]
     targets = online_hosts if online_hosts else hosts[:10]
 
@@ -2909,14 +2991,23 @@ def api_updates_check(request: Request, payload: Dict[str, Any] = Body(default={
         )
         queued += 1
 
+    parts = []
+    if vendor_count > 0:
+        parts.append(f"{vendor_count} versão(ões) de fabricantes")
+    if play_count > 0:
+        parts.append(f"{play_count} app(s) Android na Play Store")
     if queued > 0:
-        msg = f"{vendor_count} versão(ões) consultada(s) nos fabricantes e verificação winget/APT agendada em {queued} equipamento(s)."
-    else:
-        msg = f"{vendor_count} versão(ões) atualizada(s) direto dos fabricantes (nenhum agente Windows/Linux disponível para winget/APT)."
+        parts.append(f"winget/APT agendado em {queued} equipamento(s)")
+    msg = (
+        "Consulta concluída: " + ", ".join(parts) + "."
+        if parts
+        else "Verificação concluída."
+    )
     return {
         "ok": True,
         "queued": queued,
         "vendor_checked": vendor_count,
+        "android_checked": play_count,
         "message": msg,
     }
 

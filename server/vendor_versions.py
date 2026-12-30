@@ -326,3 +326,116 @@ def build_silent_winget_upgrade_ps(winget_id: str, safe_name_ps: str) -> str:
         _ps_winget_resolver()
         + f"& $wg upgrade {selector} --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
     )
+
+
+_ANDROID_PKG_RE = re.compile(r"^[a-z][a-z0-9_]*(?:\.[a-z][a-z0-9_]*)+$")
+_PLAY_NEG_TTL_SECONDS = 30 * 60.0
+
+
+def is_android_package(val: str) -> bool:
+    """Return True if val looks like an Android applicationId (e.g. com.whatsapp)."""
+    s = (val or "").strip()
+    if not s or " " in s or len(s) > 120:
+        return False
+    return bool(_ANDROID_PKG_RE.match(s))
+
+
+def play_store_url(package_name: str) -> str:
+    return f"https://play.google.com/store/apps/details?id={package_name}"
+
+
+def _fetch_play_store_version(package_name: str) -> str:
+    """Fetch current version string from Google Play Store public app page."""
+    url = f"https://play.google.com/store/apps/details?id={package_name}&hl=en&gl=US"
+    req = urllib.request.Request(
+        url,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            ),
+            "Accept-Language": "en-US,en;q=0.9",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=4.0) as resp:
+        html = resp.read(1_800_000).decode("utf-8", errors="replace")
+    # Play Store embeds review/metadata version strings as: ]]],"2.26.36.74",null,
+    cands = re.findall(r'\]\]\],"(\d+\.\d+(?:\.\d+){0,3})",null,', html)
+    if not cands:
+        return ""
+    best = max(set(cands), key=lambda v: parse_version_tuple(v) or (0,))
+    return _clean_version(best)
+
+
+def fetch_play_store_versions(
+    packages: Iterable[str],
+    *,
+    force: bool = False,
+    db_module: Any = None,
+    max_workers: int = 8,
+    max_fetch: int = 25,
+    sonargrid_version: str = "",
+) -> Dict[str, Dict[str, Any]]:
+    """Fetch latest Android app versions from Google Play Store with 6h cache.
+
+    Returns a dict keyed by lowercase package name: {"version": str, "ts": float, "source": str}.
+    """
+    if db_module is not None:
+        with _MEM_LOCK:
+            is_empty = not _MEM_CACHE
+        if is_empty:
+            _load_persisted_cache(db_module)
+
+    clean_pkgs = sorted({(p or "").strip().lower() for p in packages if is_android_package(p)})
+    now = time.time()
+    result: Dict[str, Dict[str, Any]] = {}
+    to_fetch: List[str] = []
+
+    with _MEM_LOCK:
+        for pkg in clean_pkgs:
+            if pkg == "com.sonargrid.agent" and sonargrid_version:
+                result[pkg] = {
+                    "version": _clean_version(sonargrid_version),
+                    "ts": now,
+                    "source": "SonarGrid Release",
+                }
+                continue
+            ckey = f"android:{pkg}"
+            entry = _MEM_CACHE.get(ckey)
+            if entry:
+                age = now - float(entry.get("ts") or 0)
+                has_ver = bool(entry.get("version"))
+                ttl = _CACHE_TTL_SECONDS if has_ver else _PLAY_NEG_TTL_SECONDS
+                if not force and age < ttl:
+                    if has_ver:
+                        result[pkg] = entry
+                    continue
+                if has_ver and not force:
+                    result[pkg] = entry
+            to_fetch.append(pkg)
+
+    to_fetch = to_fetch[:max_fetch]
+    updated_any = False
+    if to_fetch:
+        def _run(pkg: str) -> Tuple[str, str]:
+            try:
+                return pkg, _fetch_play_store_version(pkg)
+            except Exception:
+                return pkg, ""
+
+        with ThreadPoolExecutor(max_workers=min(max_workers, len(to_fetch))) as pool:
+            futs = [pool.submit(_run, p) for p in to_fetch]
+            for fut in as_completed(futs):
+                pkg, ver = fut.result()
+                entry = {"version": ver, "ts": now, "source": "Google Play Store"}
+                with _MEM_LOCK:
+                    _MEM_CACHE[f"android:{pkg}"] = entry
+                if ver:
+                    result[pkg] = entry
+                updated_any = True
+
+    if updated_any and db_module is not None:
+        _save_persisted_cache(db_module)
+
+    return result
+
