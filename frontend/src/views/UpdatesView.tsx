@@ -68,11 +68,12 @@ interface UpdatesOverviewResponse {
 
 const UPDATE_COLUMNS: ColumnOption[] = [
   { key: "name", label: "Software", defaultVisible: true },
-  { key: "version", label: "Versão Atual", defaultVisible: true },
-  { key: "latest_version", label: "Última Versão", defaultVisible: true },
+  { key: "version", label: "Versão Instalada", defaultVisible: true },
+  { key: "latest_version", label: "Versão Atual", defaultVisible: true },
   { key: "publisher", label: "Fabricante / Pacote", defaultVisible: true },
   { key: "status", label: "Status", defaultVisible: true },
   { key: "total", label: "Total Hosts", defaultVisible: true },
+  { key: "action", label: "Update", defaultVisible: true },
 ];
 
 const STATUS_BADGE: Record<UpdateItem["update_status"], { label: string; cls: string }> = {
@@ -94,13 +95,14 @@ export function UpdatesView({
   const [loading, setLoading] = useState(true);
   const [checking, setChecking] = useState(false);
   const [applying, setApplying] = useState(false);
+  const [applyingKey, setApplyingKey] = useState<string | null>(null);
   const [savingCfg, setSavingCfg] = useState(false);
   const [showFileServerCfg, setShowFileServerCfg] = useState(false);
   const [onlyOutdated, setOnlyOutdated] = useState(true);
   const [colFilter, setColFilter] = useState<Record<string, string>>({});
   const [pageSize, setPageSize] = useState(25);
   const [page, setPage] = useState(1);
-  const colVis = useColumnVisibility("sg_cols_updates_v2", UPDATE_COLUMNS);
+  const colVis = useColumnVisibility("sg_cols_updates_v3", UPDATE_COLUMNS);
 
   // Drill-down: software selecionado -> lista de hosts para escolher quais atualizar
   const [selectedSoftwareKey, setSelectedSoftwareKey] = useState<string | null>(null);
@@ -216,6 +218,44 @@ export function UpdatesView({
       onToast(`Erro ao agendar update: ${(e as Error).message}`);
     } finally {
       setApplying(false);
+    }
+  };
+
+  const handleQuickUpdateRow = async (item: UpdateItem) => {
+    const agentHosts = item.hosts.filter((h) => h.has_agent).map((h) => h.id);
+    if (!agentHosts.length) {
+      onToast("Nenhum host com agente instalado para este software.");
+      return;
+    }
+    const modeLabel =
+      cfgDraft.mode === "fileserver" ? "File Server Local" : "Site do Fabricante (winget/APT)";
+    if (
+      !window.confirm(
+        `Atualizar "${item.name}" em todos os ${agentHosts.length} host(s) via ${modeLabel}?`,
+      )
+    ) {
+      return;
+    }
+    setApplyingKey(item.key);
+    try {
+      const res = await api<{ ok: boolean; message: string }>("/api/updates/apply", {
+        method: "POST",
+        body: JSON.stringify({
+          software_name: item.name,
+          host_ids: agentHosts,
+          source: cfgDraft.mode,
+          winget_id: item.winget_id,
+          apt_pkg: item.apt_pkg,
+          local_file: item.local_file,
+          file_server_url: cfgDraft.file_server_url,
+        }),
+      });
+      onToast(res.message);
+      await loadUpdates();
+    } catch (e) {
+      onToast(`Erro ao agendar update: ${(e as Error).message}`);
+    } finally {
+      setApplyingKey(null);
     }
   };
 
@@ -498,13 +538,14 @@ export function UpdatesView({
                   <th className="px-3 py-2.5 font-semibold">Sistema Operacional</th>
                   <th className="px-3 py-2.5 font-semibold">Status Agente</th>
                   <th className="px-3 py-2.5 font-semibold">Versão Instalada</th>
+                  <th className="px-3 py-2.5 font-semibold">Versão Atual</th>
                   <th className="px-4 py-2.5 text-right font-semibold">Ficha</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60">
                 {visibleHostsForSelected.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="px-4 py-8 text-center text-slate-400">
+                    <td colSpan={7} className="px-4 py-8 text-center text-slate-400">
                       Nenhum computador encontrado para este filtro.
                     </td>
                   </tr>
@@ -545,6 +586,9 @@ export function UpdatesView({
                         </td>
                         <td className="px-3 py-2.5 font-mono text-slate-300">
                           {selectedSoftware.version || "—"}
+                        </td>
+                        <td className="px-3 py-2.5 font-mono text-emerald-300">
+                          {selectedSoftware.latest_version || "—"}
                         </td>
                         <td className="px-4 py-2.5 text-right">
                           <button
@@ -655,16 +699,17 @@ export function UpdatesView({
                   {colVis.visibleKeys.map((key) => {
                     const labels: Record<string, string> = {
                       name: "Software",
-                      version: "Versão Atual",
-                      latest_version: "Última Versão",
+                      version: "Versão Instalada",
+                      latest_version: "Versão Atual",
                       publisher: "Fabricante / Pacote",
                       status: "Status",
                       total: "Total Hosts",
+                      action: "Update",
                     };
                     return (
                       <th
                         key={key}
-                        className={`px-4 py-2.5 font-semibold ${key === "total" ? "text-right" : ""}`}
+                        className={`px-4 py-2.5 font-semibold ${key === "total" || key === "action" ? "text-right" : ""}`}
                       >
                         {labels[key] || key}
                       </th>
@@ -672,23 +717,26 @@ export function UpdatesView({
                   })}
                 </tr>
                 <tr className="border-b border-slate-800/80 bg-slate-950/60">
-                  {colVis.visibleKeys.map((key) => (
-                    <th key={key} className="px-2 py-1.5 font-normal">
-                      <div className="relative">
-                        <Search size={11} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-500" />
-                        <input
-                          type="text"
-                          value={colFilter[key] || ""}
-                          onChange={(e) => {
-                            setColFilter((f) => ({ ...f, [key]: e.target.value }));
-                            setPage(1);
-                          }}
-                          placeholder="Filtrar..."
-                          className="w-full min-w-[78px] rounded border border-slate-800 bg-sg-bg py-1 pl-5 pr-1.5 text-[11px] text-slate-200 placeholder:text-slate-600 focus:border-emerald-500/60 focus:outline-none"
-                        />
-                      </div>
-                    </th>
-                  ))}
+                  {colVis.visibleKeys.map((key) => {
+                    if (key === "action") return <th key={key} />;
+                    return (
+                      <th key={key} className="px-2 py-1.5 font-normal">
+                        <div className="relative">
+                          <Search size={11} className="absolute left-2 top-1/2 -translate-y-1/2 text-slate-500" />
+                          <input
+                            type="text"
+                            value={colFilter[key] || ""}
+                            onChange={(e) => {
+                              setColFilter((f) => ({ ...f, [key]: e.target.value }));
+                              setPage(1);
+                            }}
+                            placeholder="Filtrar..."
+                            className="w-full min-w-[78px] rounded border border-slate-800 bg-sg-bg py-1 pl-5 pr-1.5 text-[11px] text-slate-200 placeholder:text-slate-600 focus:border-emerald-500/60 focus:outline-none"
+                          />
+                        </div>
+                      </th>
+                    );
+                  })}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60">
@@ -769,6 +817,24 @@ export function UpdatesView({
                             return (
                               <td key={key} className="px-4 py-2.5 text-right font-mono font-bold text-white">
                                 {item.total}
+                              </td>
+                            );
+                          if (key === "action")
+                            return (
+                              <td key={key} className="px-4 py-2.5 text-right whitespace-nowrap">
+                                <button
+                                  type="button"
+                                  disabled={applyingKey === item.key}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleQuickUpdateRow(item);
+                                  }}
+                                  className="sg-btn-primary sg-btn-sm"
+                                  title="Atualizar todos os hosts com este software"
+                                >
+                                  <ArrowUpCircle size={13} />{" "}
+                                  {applyingKey === item.key ? "Agendando..." : "Update"}
+                                </button>
                               </td>
                             );
                           return null;
