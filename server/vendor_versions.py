@@ -298,14 +298,29 @@ def fetch_latest_versions(
 
 
 def _ps_winget_resolver() -> str:
-    """PowerShell snippet that locates winget.exe even when running as NT AUTHORITY\\SYSTEM."""
+    """PowerShell snippet that locates winget.exe cleanly even when running as NT AUTHORITY\\SYSTEM."""
     return (
+        "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+        "$OutputEncoding = [System.Text.Encoding]::UTF8; "
         "$wg = (Get-Command winget.exe -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source); "
         "if (-not $wg) { "
-        "$wg = Get-ChildItem -Path \"$env:ProgramFiles\\WindowsApps\" -Filter 'winget.exe' -Recurse -ErrorAction SilentlyContinue "
-        "| Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName }; "
+        "$wg = (Resolve-Path \"$env:ProgramFiles\\WindowsApps\\Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe\\winget.exe\" -ErrorAction SilentlyContinue "
+        "| Sort-Object Path -Descending | Select-Object -First 1 -ExpandProperty Path) }; "
+        "if (-not $wg) { "
+        "$wg = (Resolve-Path \"$env:ProgramFiles\\WindowsApps\\Microsoft.DesktopAppInstaller_*\\winget.exe\" -ErrorAction SilentlyContinue "
+        "| Sort-Object Path -Descending | Select-Object -First 1 -ExpandProperty Path) }; "
         "if (-not $wg) { Write-Error 'winget.exe nao encontrado nesta maquina (Windows App Installer ausente).'; exit 127 }; "
+        "$wgDir = Split-Path -Parent $wg; "
+        "if ($wgDir -and ($env:PATH -notlike \"*$wgDir*\")) { $env:PATH = \"$wgDir;$env:PATH\" }; "
     )
+
+
+def _strip_version_arch_suffix(name: str) -> str:
+    """Remove trailing version/arch suffixes like '7-Zip 23.01 (x64)' -> '7-Zip'."""
+    s = (name or "").strip()
+    s = re.sub(r"\s*\((?:x64|x86|64-bit|32-bit|64-bit x64|pt-BR|en-US)[^)]*\)\s*$", "", s, flags=re.IGNORECASE)
+    s = re.sub(r"\s+v?\d+(?:\.\d+){1,3}(?:[\w.\-]*)?\s*$", "", s, flags=re.IGNORECASE)
+    return s.strip()
 
 
 def build_winget_check_ps() -> str:
@@ -318,13 +333,42 @@ def build_winget_check_ps() -> str:
 
 def build_silent_winget_upgrade_ps(winget_id: str, safe_name_ps: str) -> str:
     """SYSTEM-safe PowerShell command to silently upgrade a single package via winget."""
+    common_flags = (
+        "--source winget --silent --include-unknown "
+        "--accept-package-agreements --accept-source-agreements --disable-interactivity"
+    )
     if winget_id:
-        selector = f"--id '{winget_id}' -e"
-    else:
-        selector = f"--name '{safe_name_ps}'"
+        return (
+            _ps_winget_resolver()
+            + f"& $wg upgrade --id '{winget_id}' -e {common_flags}; "
+            + "$rc = $LASTEXITCODE; "
+            + "if ($rc -eq -1978335189) { Write-Output 'Software ja esta na versao mais recente disponivel no winget.'; exit 0 }; "
+            + "if ($rc -eq -1978335212) { "
+            + f"Write-Output 'Pacote nao correlacionado no ARP; aplicando instalacao/upgrade silencioso via winget install ({winget_id})...'; "
+            + f"& $wg install --id '{winget_id}' -e --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity --force; "
+            + "$rc = $LASTEXITCODE; "
+            + "if ($rc -eq -1978335189) { $rc = 0 } "
+            + "}; "
+            + "exit $rc"
+        )
+
+    cleaned = _strip_version_arch_suffix(safe_name_ps).replace("'", "''")
+    fallback_block = ""
+    if cleaned and cleaned.lower() != safe_name_ps.lower():
+        fallback_block = (
+            "if ($rc -eq -1978335212) { "
+            f"& $wg upgrade --name '{cleaned}' {common_flags}; "
+            "$rc = $LASTEXITCODE; "
+            "if ($rc -eq -1978335189) { Write-Output 'Software ja esta na versao mais recente disponivel no winget.'; exit 0 } "
+            "}; "
+        )
     return (
         _ps_winget_resolver()
-        + f"& $wg upgrade {selector} --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity"
+        + f"& $wg upgrade --name '{safe_name_ps}' {common_flags}; "
+        + "$rc = $LASTEXITCODE; "
+        + "if ($rc -eq -1978335189) { Write-Output 'Software ja esta na versao mais recente disponivel no winget.'; exit 0 }; "
+        + fallback_block
+        + "exit $rc"
     )
 
 

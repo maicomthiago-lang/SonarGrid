@@ -154,7 +154,7 @@ if ($newVersion -and ((Test-Path $UpdatingFromPath) -or ($prevVersion -and ($pre
 }
 
 # Limpa estado antigo de update pendente
-foreach ($staleFile in @("update_ready.json", "apply_update.flag", "updating_from.json")) {
+foreach ($staleFile in @("update_ready.json", "apply_update.flag", "updating_from.json", "run_ota_update.cmd")) {
     $sp = Join-Path $DataDir $staleFile
     if (Test-Path $sp) {
         try { Remove-Item -Force $sp -ErrorAction SilentlyContinue } catch {}

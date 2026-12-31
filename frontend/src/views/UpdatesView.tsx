@@ -944,7 +944,7 @@ export function UpdatesView({
                         {!t.stderr && !t.stdout && (
                           <div className="text-slate-500">
                             {t.status === "pending"
-                              ? "Aguardando o agente buscar e executar a tarefa no próximo heartbeat (requer agente v3.4.16+)."
+                              ? "Aguardando o agente buscar e executar a tarefa no próximo heartbeat (requer agente v3.4.17+)."
                               : "Nenhuma saída registrada para esta tarefa."}
                           </div>
                         )}

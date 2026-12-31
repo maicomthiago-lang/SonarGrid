@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-AGENT_VERSION = "3.4.17"
+AGENT_VERSION = "3.4.18"
 
 try:
     import psutil  # type: ignore
@@ -1559,6 +1559,17 @@ def http_json(
     return {}
 
 
+def _clean_console_output(raw: bytes, limit: int = 20000) -> str:
+    text = (raw or b"").decode("utf-8", errors="replace")
+    cleaned_lines: List[str] = []
+    for line in text.splitlines():
+        if "\r" in line:
+            parts = [p for p in line.split("\r") if p.strip()]
+            line = parts[-1] if parts else ""
+        cleaned_lines.append(line)
+    return "\n".join(cleaned_lines).strip()[:limit]
+
+
 def execute_task(task: Dict[str, Any]) -> Dict[str, Any]:
     """Executa apenas tarefas oficiais de verificação/atualização de software (upd_/updchk_).
 
@@ -1591,14 +1602,23 @@ def execute_task(task: Dict[str, Any]) -> Dict[str, Any]:
 
     is_win = platform.system().lower() == "windows"
     if is_win or shell == "powershell":
+        sys_root = os.environ.get("SystemRoot") or r"C:\Windows"
+        ps_bin = os.path.join(sys_root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
+        if not os.path.exists(ps_bin):
+            ps_bin = "powershell.exe"
+        ps_cmd = (
+            "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            "$OutputEncoding = [System.Text.Encoding]::UTF8; "
+            + command
+        )
         cmd_argv = [
-            "powershell.exe",
+            ps_bin,
             "-NoProfile",
             "-NonInteractive",
             "-ExecutionPolicy",
             "Bypass",
             "-Command",
-            command,
+            ps_cmd,
         ]
     else:
         cmd_argv = ["/bin/bash", "-c", command]
@@ -1614,8 +1634,8 @@ def execute_task(task: Dict[str, Any]) -> Dict[str, Any]:
 
     try:
         proc = subprocess.run(cmd_argv, **popen_kwargs)
-        stdout = (proc.stdout or b"").decode("utf-8", errors="replace")[:20000]
-        stderr = (proc.stderr or b"").decode("utf-8", errors="replace")[:20000]
+        stdout = _clean_console_output(proc.stdout or b"", 20000)
+        stderr = _clean_console_output(proc.stderr or b"", 20000)
         return {
             "status": "success" if proc.returncode == 0 else "failed",
             "exit_code": int(proc.returncode),
@@ -1768,6 +1788,10 @@ def main() -> None:
                 _safe_print(f"[SonarGrid] Heartbeat OK enviado para {server_url} (host_id={host_id})")
                 first_ok_logged = True
 
+            if isinstance(hb_resp, dict) and hb_resp.get("_updating_now"):
+                _safe_print("[OTA] Encerrando processo atual para concluir atualização automática pelo Windows Installer.")
+                break
+
             scan_req = hb_resp.get("scan_request") if isinstance(hb_resp, dict) else None
             req_id = str(scan_req.get("id") or "") if isinstance(scan_req, dict) else ""
             if isinstance(scan_req, dict) and req_id and req_id not in _ACTIVE_SCAN_IDS:
@@ -1833,14 +1857,68 @@ def main() -> None:
 
             try:
                 res = http_json("GET", f"{server_url}/api/agent/tasks/{host_id}", token)
-                for task in (res.get("tasks") or []):
-                    tid = str(task.get("id") or "")
-                    if not allow_remote and not tid.startswith(("upd_", "updchk_")):
-                        continue
-                    outcome = execute_task(task)
-                    http_json("POST", f"{server_url}/api/agent/tasks/{tid}/result", token, body=outcome, timeout=30)
-            except Exception:
-                pass
+                pending_tasks = [
+                    t for t in (res.get("tasks") or [])
+                    if isinstance(t, dict)
+                    and str(t.get("id") or "")
+                    and (allow_remote or str(t.get("id") or "").startswith(("upd_", "updchk_")))
+                ]
+                if pending_tasks:
+                    def _run_tasks_batch(tasks_batch: List[Dict[str, Any]]) -> None:
+                        with _TASK_WORKER_LOCK:
+                            need_inv_refresh = False
+                            for task in tasks_batch:
+                                tid = str(task.get("id") or "")
+                                title = str(task.get("title") or tid)
+                                try:
+                                    _safe_print(f"[Update] Executando tarefa {tid}: {title}")
+                                    outcome = execute_task(task)
+                                    _safe_print(
+                                        f"[Update] Tarefa {tid} finalizada: status={outcome.get('status')} exit={outcome.get('exit_code')}"
+                                    )
+                                    http_json(
+                                        "POST",
+                                        f"{server_url}/api/agent/tasks/{tid}/result",
+                                        token,
+                                        body=outcome,
+                                        timeout=30,
+                                    )
+                                    if tid.startswith("upd_") and outcome.get("status") == "success":
+                                        need_inv_refresh = True
+                                except Exception as t_exc:
+                                    _safe_print(f"[Update] Erro ao processar tarefa {tid}: {t_exc}", is_error=True)
+                                finally:
+                                    _ACTIVE_TASK_IDS.discard(tid)
+                            if need_inv_refresh:
+                                try:
+                                    collector._last_inventory_ts = 0.0
+                                    _safe_print("[Update] Atualizando inventário de softwares imediatamente após update...")
+                                    _run_heartbeat_cycle(
+                                        collector=collector,
+                                        host_id=host_id,
+                                        group_name=group_name,
+                                        server_url=server_url,
+                                        token=token,
+                                        state_dir=state_dir,
+                                        force_inventory=True,
+                                    )
+                                except Exception as inv_exc:
+                                    _safe_print(f"[Update] Falha ao reenviar inventário pós-update: {inv_exc}", is_error=True)
+
+                    fresh_batch = []
+                    for t in pending_tasks:
+                        tid = str(t.get("id") or "")
+                        if tid not in _ACTIVE_TASK_IDS:
+                            _ACTIVE_TASK_IDS.add(tid)
+                            fresh_batch.append(t)
+                    if fresh_batch:
+                        if args.once:
+                            _run_tasks_batch(fresh_batch)
+                        else:
+                            import threading as _threading
+                            _threading.Thread(target=_run_tasks_batch, args=(fresh_batch,), daemon=True).start()
+            except Exception as task_exc:
+                _safe_print(f"[Update] Falha ao consultar tarefas pendentes: {task_exc}", is_error=True)
         except urllib.error.HTTPError as e:
             _safe_print(f"[SonarGrid] Erro HTTP {e.code}: {e.reason}", is_error=True)
         except Exception as e:
@@ -1868,6 +1946,8 @@ def main() -> None:
 
 _UPDATE_ATTEMPTS: Dict[str, float] = {}
 _UPDATE_COOLDOWN_SECONDS = 300.0
+_ACTIVE_TASK_IDS: set = set()
+_TASK_WORKER_LOCK = __import__("threading").Lock()
 
 
 def _parse_semver_tuple(ver: str) -> tuple:
@@ -1926,31 +2006,102 @@ def _record_updating_from(state_dir: Path, latest_ver: str) -> None:
         pass
 
 
-def _launch_msi_silent(msi_path: Path, state_dir: Path, latest_ver: str) -> None:
+def _build_ota_batch_content(msiexec_bin: str, msi_path: Path, log_path: Path) -> str:
+    """Gera script .cmd limpo (sem escape \\\" do list2cmdline que quebra cmd.exe /c)."""
+    return (
+        "@echo off\r\n"
+        "ping 127.0.0.1 -n 4 >nul\r\n"
+        f'"{msiexec_bin}" /i "{msi_path}" /qn /norestart REBOOT=ReallySuppress /L*V "{log_path}"\r\n'
+        "schtasks /Delete /F /TN SonarGridAgentOTA >nul 2>&1\r\n"
+    )
+
+
+def _launch_msi_silent(msi_path: Path, state_dir: Path, latest_ver: str) -> bool:
     _record_updating_from(state_dir, latest_ver)
     log_path = state_dir / "update.log"
+    bat_path = state_dir / "run_ota_update.cmd"
     sys_root = os.environ.get("SystemRoot") or r"C:\Windows"
     cmd_bin = os.path.join(sys_root, "System32", "cmd.exe")
     msiexec_bin = os.path.join(sys_root, "System32", "msiexec.exe")
+    schtasks_bin = os.path.join(sys_root, "System32", "schtasks.exe")
     if not os.path.exists(cmd_bin):
         cmd_bin = "cmd.exe"
     if not os.path.exists(msiexec_bin):
         msiexec_bin = "msiexec.exe"
-    # Aguarda 3 segundos para este processo encerrar totalmente antes do msiexec substituir os binários
-    cmdline = (
-        f'ping 127.0.0.1 -n 4 >nul & '
-        f'"{msiexec_bin}" /i "{msi_path}" /qn /norestart REBOOT=ReallySuppress /L*V "{log_path}"'
+    if not os.path.exists(schtasks_bin):
+        schtasks_bin = "schtasks.exe"
+
+    bat_content = _build_ota_batch_content(msiexec_bin, msi_path, log_path)
+    bat_path.write_text(bat_content, encoding="utf-8")
+
+    no_window = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+    # 1) Caminho preferencial: tarefa one-shot SYSTEM independente (fora do Job Object de SonarGridAgent,
+    # evitando que 'schtasks /End /TN SonarGridAgent' mate o proprio msiexec durante o upgrade)
+    try:
+        tr_value = f'"{bat_path}"' if " " in str(bat_path) else str(bat_path)
+        c_res = subprocess.run(
+            [
+                schtasks_bin,
+                "/Create",
+                "/F",
+                "/TN",
+                "SonarGridAgentOTA",
+                "/SC",
+                "ONCE",
+                "/ST",
+                "00:00",
+                "/RU",
+                "SYSTEM",
+                "/RL",
+                "HIGHEST",
+                "/TR",
+                tr_value,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=15,
+            check=False,
+            creationflags=no_window if platform.system().lower() == "windows" else 0,
+        )
+        if c_res.returncode == 0:
+            r_res = subprocess.run(
+                [schtasks_bin, "/Run", "/TN", "SonarGridAgentOTA"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=15,
+                check=False,
+                creationflags=no_window if platform.system().lower() == "windows" else 0,
+            )
+            if r_res.returncode == 0:
+                _safe_print(
+                    f"[OTA] Windows Installer (msiexec.exe) agendado via tarefa independente SonarGridAgentOTA para v{latest_ver}."
+                )
+                return True
+    except Exception as sch_exc:
+        _safe_print(f"[OTA] Fallback de agendamento direto (schtasks indisponível: {sch_exc})")
+
+    # 2) Fallback direto via arquivo .cmd (sem aspas internas no argumento -> zero corrupcao por list2cmdline)
+    base_flags = (
+        getattr(subprocess, "DETACHED_PROCESS", 0x00000008)
+        | getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
+        | no_window
     )
-    creation_flags = (
-        getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0x00000200)
-        | getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-    )
-    subprocess.Popen(
-        [cmd_bin, "/c", cmdline],
-        creationflags=creation_flags,
-        close_fds=True,
-    )
-    _safe_print(f"[OTA] Windows Installer (msiexec.exe) agendado em 3s para instalar silenciosamente v{latest_ver}.")
+    breakaway_flag = getattr(subprocess, "CREATE_BREAKAWAY_FROM_JOB", 0x01000000)
+    try:
+        subprocess.Popen(
+            [cmd_bin, "/c", str(bat_path)],
+            creationflags=base_flags | breakaway_flag,
+            close_fds=True,
+        )
+    except OSError:
+        subprocess.Popen(
+            [cmd_bin, "/c", str(bat_path)],
+            creationflags=base_flags,
+            close_fds=True,
+        )
+    _safe_print(f"[OTA] Windows Installer (msiexec.exe) agendado em 3s via {bat_path.name} para v{latest_ver}.")
+    return True
 
 
 def _write_agent_status(state_dir: Path, host_id: str, server_url: str) -> None:
@@ -2084,7 +2235,7 @@ def _maybe_apply_windows_update(update_info: Any, state_dir: Path) -> bool:
     msi_path = state_dir / f"SonarGridAgent-{latest_ver}.msi"
     ready_path = state_dir / "update_ready.json"
 
-    # Se o MSI desta versão já está pronto e verificado em disco, apenas aplica se forçado pelo painel
+    # Se o MSI desta versão já está pronto e verificado em disco, reutiliza sem baixar novamente
     already_staged = False
     if ready_path.exists() and msi_path.exists():
         try:
@@ -2093,11 +2244,18 @@ def _maybe_apply_windows_update(update_info: Any, state_dir: Path) -> bool:
                 already_staged = True
         except Exception:
             already_staged = False
+    if not already_staged and msi_path.exists() and expected_sha:
+        try:
+            if _verify_file_sha256(msi_path, expected_sha):
+                already_staged = True
+        except Exception:
+            already_staged = False
 
     if not already_staged:
         now = time.time()
         last_try = _UPDATE_ATTEMPTS.get(latest_ver, 0.0)
-        if (now - last_try) < _UPDATE_COOLDOWN_SECONDS:
+        cooldown = 30.0 if force_now else _UPDATE_COOLDOWN_SECONDS
+        if (now - last_try) < cooldown:
             return False
         _UPDATE_ATTEMPTS[latest_ver] = now
         try:
@@ -2127,8 +2285,7 @@ def _maybe_apply_windows_update(update_info: Any, state_dir: Path) -> bool:
     if force_now:
         ready_path.unlink(missing_ok=True)
         _safe_print(f"[OTA] Atualização remota forçada pelo console. Instalando silenciosamente v{latest_ver}...")
-        _launch_msi_silent(msi_path, state_dir, latest_ver)
-        return True
+        return bool(_launch_msi_silent(msi_path, state_dir, latest_ver))
 
     return False
 

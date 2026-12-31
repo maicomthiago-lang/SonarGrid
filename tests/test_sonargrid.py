@@ -491,6 +491,118 @@ class SonarGridTestSuite(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(disc_b["results"], [])
 
+    def test_windows_ota_launcher_uses_clean_cmd_file_without_escaped_quotes(self) -> None:
+        from unittest import mock
+        import subprocess as _sp
+
+        state_dir = Path(tempfile.mkdtemp(prefix="sg_ota_"))
+        msi_path = state_dir / "SonarGridAgent-3.4.18.msi"
+        msi_path.write_bytes(b"fake-msi")
+
+        # 1) Caminho preferencial via tarefa independente SonarGridAgentOTA
+        run_calls = []
+
+        def fake_run(argv, **kwargs):
+            run_calls.append(argv)
+            m = mock.MagicMock()
+            m.returncode = 0
+            return m
+
+        with mock.patch.object(sg_agent.subprocess, "run", side_effect=fake_run), \
+             mock.patch.object(sg_agent.subprocess, "Popen") as mock_popen:
+            ok = sg_agent._launch_msi_silent(msi_path, state_dir, "3.4.18")
+            self.assertTrue(ok)
+            self.assertEqual(len(run_calls), 2)
+            self.assertIn("SonarGridAgentOTA", run_calls[0])
+            self.assertIn("/Run", run_calls[1])
+            mock_popen.assert_not_called()
+
+        bat_path = state_dir / "run_ota_update.cmd"
+        self.assertTrue(bat_path.exists())
+        bat_text = bat_path.read_text(encoding="utf-8")
+        self.assertIn("/i ", bat_text)
+        self.assertIn("/qn /norestart REBOOT=ReallySuppress", bat_text)
+        self.assertNotIn('\\"', bat_text)
+
+        # 2) Fallback Popen quando schtasks falha: nunca deve gerar \" em list2cmdline
+        popen_calls = []
+
+        def fake_run_fail(argv, **kwargs):
+            m = mock.MagicMock()
+            m.returncode = 1
+            return m
+
+        def fake_popen(argv, **kwargs):
+            popen_calls.append(argv)
+            return mock.MagicMock()
+
+        with mock.patch.object(sg_agent.subprocess, "run", side_effect=fake_run_fail), \
+             mock.patch.object(sg_agent.subprocess, "Popen", side_effect=fake_popen):
+            ok = sg_agent._launch_msi_silent(msi_path, state_dir, "3.4.18")
+            self.assertTrue(ok)
+            self.assertEqual(len(popen_calls), 1)
+            rendered = _sp.list2cmdline(popen_calls[0])
+            self.assertNotIn('\\"', rendered)
+            self.assertTrue(popen_calls[0][2].endswith("run_ota_update.cmd"))
+
+    def test_software_update_tasks_winget_scripts_and_agent_ota_routing(self) -> None:
+        import vendor_versions
+
+        # 1) execute_task bloqueia tarefas arbitrárias e executa upd_/updchk_
+        blocked = sg_agent.execute_task({"id": "task_123", "command": "echo hi", "shell": "bash"})
+        self.assertEqual(blocked["status"], "failed")
+        self.assertIn("política de segurança", blocked["stderr"])
+
+        allowed = sg_agent.execute_task({"id": "upd_abc123", "command": "echo ok_update", "shell": "bash"})
+        self.assertEqual(allowed["status"], "success")
+        self.assertIn("ok_update", allowed["stdout"])
+
+        # 2) Scripts PowerShell winget para SYSTEM
+        ps_id = vendor_versions.build_silent_winget_upgrade_ps("Google.Chrome", "Google Chrome")
+        self.assertIn("Microsoft.DesktopAppInstaller_*_x64__8wekyb3d8bbwe", ps_id)
+        self.assertIn("--include-unknown", ps_id)
+        self.assertIn("-1978335189", ps_id)
+        self.assertIn("-1978335212", ps_id)
+        self.assertIn("install --id 'Google.Chrome'", ps_id)
+
+        ps_name = vendor_versions.build_silent_winget_upgrade_ps("", "CustomApp 2.4.1 (x64)")
+        self.assertIn("--name 'CustomApp 2.4.1 (x64)'", ps_name)
+        self.assertIn("--name 'CustomApp'", ps_name)
+
+        # 3) /api/updates/apply roteia SonarGrid Agent para OTA e avisa agente < v3.4.17
+        now = time.time()
+        with db.get_conn() as conn:
+            conn.execute(
+                "INSERT INTO hosts (id, hostname, os_name, agent_version, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?)",
+                ("win-old-1", "DESKTOP-6BR83EV", "Windows", "3.4.16", now, now),
+            )
+        code, _, res_ota = asgi_request(
+            "POST",
+            "/api/updates/apply",
+            {"software_name": "SonarGrid Agent v3.4.16", "host_ids": ["win-old-1"]},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(res_ota["source"], "ota")
+        self.assertTrue(float(db.get_setting("update_target_win-old-1", "0") or 0) > 0)
+
+        code, _, res_sw = asgi_request(
+            "POST",
+            "/api/updates/apply",
+            {"software_name": "Google Chrome", "host_ids": ["win-old-1"]},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(res_sw["queued"], 1)
+        self.assertIn("v3.4.17+", res_sw["message"])
+
+        # 4) Tarefas presas em running expiram automaticamente para timeout em list_tasks()
+        stale_id = "upd_stale_001"
+        db.create_task(stale_id, "win-old-1", "[Update] Google Chrome", "powershell", "echo test", timeout_seconds=300)
+        with db.get_conn() as conn:
+            conn.execute("UPDATE tasks SET status = 'running', started_at = ? WHERE id = ?", (now - 1500, stale_id))
+        tasks = db.list_tasks(host_id="win-old-1", limit=10)
+        stale_row = next(t for t in tasks if t["id"] == stale_id)
+        self.assertEqual(stale_row["status"], "timeout")
+
 
 if __name__ == "__main__":
     unittest.main()

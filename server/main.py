@@ -45,7 +45,7 @@ APK_GITHUB_RELEASE_URL = os.environ.get(
 # v1: Foco em inventário e descoberta de rede (execução remota desabilitada por padrão no SaaS)
 ENABLE_REMOTE_TASKS = os.environ.get("SONARGRID_ENABLE_REMOTE_TASKS", "false").strip().lower() in ("1", "true", "yes")
 
-APP_VERSION = "3.4.17"
+APP_VERSION = "3.4.18"
 
 app = FastAPI(title="SonarGrid API", version=APP_VERSION)
 
@@ -595,14 +595,25 @@ def _fetch_latest_release(force: bool = False) -> Dict[str, Any]:
     if not force and _RELEASE_CACHE["data"] and (now - _RELEASE_CACHE["ts"]) < _RELEASE_CACHE_TTL:
         return _RELEASE_CACHE["data"]
 
+    fallback_tag = f"v{APP_VERSION}" if APP_VERSION else ""
     fallback: Dict[str, Any] = {
-        "tag": "",
-        "version": "",
+        "tag": fallback_tag,
+        "version": APP_VERSION,
         "release_url": f"https://github.com/{_GITHUB_REPO}/releases/latest",
         "published_at": "",
         "msi_url": f"https://github.com/{_GITHUB_REPO}/releases/latest/download/SonarGridAgent.msi",
+        "msi_versioned_url": (
+            f"https://github.com/{_GITHUB_REPO}/releases/download/{fallback_tag}/SonarGridAgent-{fallback_tag}.msi"
+            if fallback_tag
+            else ""
+        ),
         "msi_sha256": "",
         "apk_url": f"https://github.com/{_GITHUB_REPO}/releases/latest/download/SonarGridAgent.apk",
+        "apk_versioned_url": (
+            f"https://github.com/{_GITHUB_REPO}/releases/download/{fallback_tag}/SonarGridAgent-{fallback_tag}.apk"
+            if fallback_tag
+            else ""
+        ),
         "apk_sha256": "",
     }
     try:
@@ -654,9 +665,48 @@ def _fetch_latest_release(force: bool = False) -> Dict[str, Any]:
         }
         _RELEASE_CACHE["ts"] = now
         _RELEASE_CACHE["data"] = data
+        try:
+            db.set_setting("latest_release_cache_v1", json.dumps(data, ensure_ascii=False))
+        except Exception:
+            pass
         return data
     except Exception:
-        return _RELEASE_CACHE["data"] or fallback
+        # Fallback 1: cache em memória ou salvo no banco (sobrevive a cold-starts no Vercel)
+        if _RELEASE_CACHE["data"]:
+            return _RELEASE_CACHE["data"]
+        try:
+            persisted = db.get_setting("latest_release_cache_v1", "")
+            if persisted:
+                pdata = json.loads(persisted)
+                if isinstance(pdata, dict) and pdata.get("version"):
+                    _RELEASE_CACHE["ts"] = now - (_RELEASE_CACHE_TTL / 2)
+                    _RELEASE_CACHE["data"] = pdata
+                    return pdata
+        except Exception:
+            pass
+        # Fallback 2: HEAD redirect em /releases/latest (sem limite de taxa da API REST)
+        try:
+            tag = vendor_versions._gh_latest_tag(_GITHUB_REPO)
+            if tag:
+                ver = tag.lstrip("vV").strip()
+                data = {
+                    "tag": tag,
+                    "version": ver,
+                    "release_url": f"https://github.com/{_GITHUB_REPO}/releases/tag/{tag}",
+                    "published_at": "",
+                    "msi_url": f"https://github.com/{_GITHUB_REPO}/releases/download/{tag}/SonarGridAgent.msi",
+                    "msi_versioned_url": f"https://github.com/{_GITHUB_REPO}/releases/download/{tag}/SonarGridAgent-{tag}.msi",
+                    "msi_sha256": "",
+                    "apk_url": f"https://github.com/{_GITHUB_REPO}/releases/download/{tag}/SonarGridAgent.apk",
+                    "apk_versioned_url": f"https://github.com/{_GITHUB_REPO}/releases/download/{tag}/SonarGridAgent-{tag}.apk",
+                    "apk_sha256": "",
+                }
+                _RELEASE_CACHE["ts"] = now
+                _RELEASE_CACHE["data"] = data
+                return data
+        except Exception:
+            pass
+        return fallback
 
 
 def _get_ota_settings() -> Dict[str, Any]:
@@ -3045,13 +3095,32 @@ def api_updates_apply(request: Request, payload: Dict[str, Any] = Body(default={
             detail="Atualização remota silenciosa está disponível apenas para Windows e Linux (apps Android são atualizados pela Google Play Store).",
         )
 
+    if software_name.lower().startswith("sonargrid agent"):
+        now = time.time()
+        rel = _fetch_latest_release(force=True)
+        latest_ver = str(rel.get("version") or APP_VERSION).strip()
+        for h in targets:
+            db.set_setting(f"update_target_{h['id']}", str(now))
+        return {
+            "ok": True,
+            "source": "ota",
+            "queued": len(targets),
+            "message": f"Atualização oficial OTA do SonarGrid Agent (v{latest_ver}) disparada para {len(targets)} equipamento(s).",
+            "tasks": [],
+        }
+
     meta = _lookup_vendor_meta(software_name, overrides)
     winget_id = _safe_pkg_token(str(payload.get("winget_id") or meta["winget_id"]))
     apt_pkg = _safe_pkg_token(str(payload.get("apt_pkg") or meta["apt_pkg"]))
     safe_name_ps = _safe_ps_arg(software_name)
 
+    min_update_agent_ver = (3, 4, 17)
+    outdated_agent_hosts = []
     queued_tasks = []
     for h in targets:
+        cur_agent_ver = str(h.get("agent_version") or "").strip()
+        if cur_agent_ver and _parse_semver(cur_agent_ver) < min_update_agent_ver:
+            outdated_agent_hosts.append(f"{h.get('alias') or h.get('hostname') or h['id']} (v{cur_agent_ver})")
         os_low = (h.get("os_name") or "").lower()
         task_id = f"upd_{secrets.token_hex(6)}"
         if source == "fileserver":
@@ -3114,11 +3183,15 @@ def api_updates_apply(request: Request, payload: Dict[str, Any] = Body(default={
         )
         queued_tasks.append(t)
 
+    msg = f"Update de '{software_name}' ({'File Server Local' if source == 'fileserver' else 'Fabricante'}) agendado em {len(queued_tasks)} equipamento(s)."
+    if outdated_agent_hosts:
+        msg += f" Atenção: atualize o agente para v3.4.17+ em {', '.join(outdated_agent_hosts[:3])} para executar updates silenciosos."
     return {
         "ok": True,
         "source": source,
         "queued": len(queued_tasks),
-        "message": f"Update de '{software_name}' ({'File Server Local' if source == 'fileserver' else 'Fabricante'}) agendado em {len(queued_tasks)} equipamento(s).",
+        "outdated_agent_hosts": outdated_agent_hosts,
+        "message": msg,
         "tasks": queued_tasks,
     }
 

@@ -1500,7 +1500,29 @@ def complete_task(
 
 
 def list_tasks(host_id: Optional[str] = None, limit: int = 100) -> List[Dict[str, Any]]:
+    now = time.time()
     with get_conn() as conn:
+        try:
+            conn.execute(
+                """
+                UPDATE tasks
+                SET status = 'timeout',
+                    finished_at = ?,
+                    stderr = CASE
+                        WHEN COALESCE(stderr, '') = '' THEN 'Tarefa expirou sem resposta do agente (tempo limite excedido).'
+                        ELSE stderr
+                    END
+                WHERE status = 'running'
+                  AND started_at IS NOT NULL
+                  AND (? - started_at) > CASE
+                        WHEN COALESCE(timeout_seconds, 300) + 180 > 900 THEN COALESCE(timeout_seconds, 300) + 180
+                        ELSE 900
+                      END
+                """,
+                (now, now),
+            )
+        except Exception:
+            pass
         if host_id:
             rows = conn.execute(
                 """
