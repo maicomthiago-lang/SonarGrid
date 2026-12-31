@@ -237,6 +237,13 @@ export function AgentView({
                   {h.name} (v{h.version})
                 </span>
               ))}
+              <a
+                href="/download/SonarGridAgent.msi"
+                className="sg-btn sg-btn-sm border-amber-500/35 text-amber-300 hover:bg-amber-500/15"
+                title="Baixar o instalador Windows (.msi) manualmente caso a atualização da bandeja falhe"
+              >
+                <Download size={12} /> Baixar .msi manual
+              </a>
             </div>
           ) : (
             ota?.tag && (
@@ -248,8 +255,9 @@ export function AgentView({
           <p className="text-[11px] text-slate-400">
             No Windows, o ícone da bandeja exibe o alerta da nova versão; ao clicar em atualizar (ou em{" "}
             <strong>Atualizar todos</strong> acima), o novo <code>.msi</code> instala silenciosamente como{" "}
-            <code>SYSTEM</code> sem desinstalar nem reiniciar e avisa ao concluir. No Android, a atualização baixa e
-            instala por cima diretamente dentro do aplicativo.
+            <code>SYSTEM</code> sem desinstalar nem reiniciar e avisa ao concluir. Se a atualização da bandeja falhar,
+            clique no ícone da bandeja e escolha <strong>Baixar instalador (.msi)</strong> para baixar manualmente. No
+            Android, a atualização baixa e instala por cima diretamente dentro do aplicativo.
           </p>
         </div>
       </div>

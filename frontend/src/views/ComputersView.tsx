@@ -743,10 +743,30 @@ export function ComputersView({
                             {h.last_disk_pct != null ? `${h.last_disk_pct}%` : "—"}
                           </td>
                         );
-                      if (key === "acoes")
+                      if (key === "acoes") {
+                        const isWin = /win/i.test(h.os_name || "");
+                        const winOutdated =
+                          isWin && h.has_agent && Boolean(latestVersion) && isVersionOutdated(h.agent_version, latestVersion);
                         return (
                           <td key={key} className="no-print px-3 py-2.5 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1">
+                              {isWin && (
+                                <a
+                                  href="/download/SonarGridAgent.msi"
+                                  className={
+                                    winOutdated
+                                      ? "sg-btn sg-btn-sm border-amber-500/35 text-amber-300 hover:bg-amber-500/15"
+                                      : "sg-btn sg-btn-sm"
+                                  }
+                                  title={
+                                    winOutdated
+                                      ? `Baixar instalador Windows (.msi v${latestVersion}) caso a atualização da bandeja falhe`
+                                      : "Baixar instalador do agente Windows (.msi)"
+                                  }
+                                >
+                                  <Download size={13} />
+                                </a>
+                              )}
                               <button
                                 type="button"
                                 className="sg-btn sg-btn-sm"
@@ -767,6 +787,7 @@ export function ComputersView({
                             </div>
                           </td>
                         );
+                      }
                       return null;
                     })}
                   </tr>

@@ -603,6 +603,82 @@ class SonarGridTestSuite(unittest.TestCase):
         stale_row = next(t for t in tasks if t["id"] == stale_id)
         self.assertEqual(stale_row["status"], "timeout")
 
+    def test_windows_tray_script_ascii_left_click_menu_and_download_fallback(self) -> None:
+        tray_path = ROOT_DIR / "installer" / "windows" / "sonargrid_tray.ps1"
+        raw_bytes = tray_path.read_bytes()
+        bad_bytes = [i for i, b in enumerate(raw_bytes) if b > 127]
+        self.assertEqual(bad_bytes, [], f"Non-ASCII bytes found at positions: {bad_bytes[:10]}")
+
+        text = raw_bytes.decode("ascii")
+        # Verifica balanceamento basico de chaves e parenteses fora de comentarios
+        in_block_comment = False
+        brace_balance = 0
+        paren_balance = 0
+        for line in text.splitlines():
+            stripped = line.strip()
+            if stripped.startswith("<#"):
+                in_block_comment = True
+            if in_block_comment:
+                if "#>" in stripped:
+                    in_block_comment = False
+                continue
+            if stripped.startswith("#"):
+                continue
+            in_single = False
+            in_double = False
+            i = 0
+            while i < len(line):
+                ch = line[i]
+                if ch == "`" and in_double:
+                    i += 2
+                    continue
+                if ch == "'" and not in_double:
+                    in_single = not in_single
+                elif ch == '"' and not in_single:
+                    in_double = not in_double
+                elif not in_single and not in_double:
+                    if ch == "#":
+                        break
+                    if ch == "{":
+                        brace_balance += 1
+                    elif ch == "}":
+                        brace_balance -= 1
+                    elif ch == "(":
+                        paren_balance += 1
+                    elif ch == ")":
+                        paren_balance -= 1
+                i += 1
+        self.assertEqual(brace_balance, 0, f"Unbalanced braces: {brace_balance}")
+        self.assertEqual(paren_balance, 0, f"Unbalanced parens: {paren_balance}")
+
+        # Verifica abertura do menu no clique esquerdo
+        for token in ("add_MouseUp", "MouseButtons]::Left", "ShowContextMenu"):
+            self.assertIn(token, text)
+
+        # Verifica opcao de download e fluxo nao-bloqueante / fallback navegador
+        for token in (
+            "$itemDownload",
+            "Baixar instalador",
+            "Trigger-DownloadInstaller",
+            "DownloadFileTaskAsync",
+            "Open-BrowserDownload",
+            "/select,",
+        ):
+            self.assertIn(token, text)
+
+        # Verifica deteccao de falha e destaque no balao/menu
+        for token in (
+            "Set-UpdateFailedState",
+            "$script:lastUpdateFailed",
+            "$script:balloonAction",
+            '"download_msi"',
+        ):
+            self.assertIn(token, text)
+
+        # Verifica que /download/SonarGridAgent.msi responde sem exigir cookie de autenticacao
+        code, _, _ = asgi_request("GET", "/download/SonarGridAgent.msi")
+        self.assertIn(code, (200, 302))
+
 
 if __name__ == "__main__":
     unittest.main()

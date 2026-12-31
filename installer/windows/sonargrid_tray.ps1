@@ -56,8 +56,15 @@ $itemStatus.Enabled = $false
 
 $itemUpdate = New-Object System.Windows.Forms.ToolStripMenuItem("Verificando atualizacoes...")
 $itemUpdate.Enabled = $false
-$itemUpdate.Font = New-Object System.Drawing.Font($itemUpdate.Font, [System.Drawing.FontStyle]::Bold)
+$fontRegular = $itemUpdate.Font
+$fontBold = New-Object System.Drawing.Font($fontRegular, [System.Drawing.FontStyle]::Bold)
+$itemUpdate.Font = $fontBold
 [void]$menu.Items.Add($itemUpdate)
+
+$itemDownload = New-Object System.Windows.Forms.ToolStripMenuItem("Baixar instalador Windows (.msi)")
+$itemDownload.Enabled = $true
+$itemDownload.Font = $fontRegular
+[void]$menu.Items.Add($itemDownload)
 
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
@@ -84,6 +91,19 @@ $script:remoteMsiUrl = ""
 $script:remoteSha256 = ""
 $script:isInstalling = $false
 $script:installStartedAt = [DateTime]::MinValue
+$script:flagConsumedAt = [DateTime]::MinValue
+$script:lastUpdateFailed = $false
+$script:failedVersion = ""
+$script:balloonAction = ""
+$script:isDownloadingMsi = $false
+$script:downloadWebClient = $null
+$script:downloadTask = $null
+$script:downloadTmpPath = ""
+$script:downloadDestPath = ""
+$script:downloadExpectedSha = ""
+$script:downloadFallbackUrl = ""
+$script:downloadStartedAt = [DateTime]::MinValue
+$script:lastDownloadedMsiPath = ""
 $script:lastRemoteCheck = [DateTime]::MinValue
 $script:serverUrl = "https://sonargrid-agent.vercel.app"
 
@@ -136,6 +156,295 @@ function Get-InstalledAgentVersion {
     return ""
 }
 
+function Set-TrayTooltip {
+    param([string]$Text)
+    if (-not $Text) { return }
+    $maxLen = [Math]::Min(63, $Text.Length)
+    $notify.Text = $Text.Substring(0, $maxLen)
+}
+
+function Update-DownloadMenuItem {
+    if ($script:isDownloadingMsi) {
+        $itemDownload.Enabled = $false
+        $itemDownload.Font = $fontBold
+        $itemDownload.Text = "Baixando instalador (.msi)..."
+        return
+    }
+    $itemDownload.Enabled = $true
+    if ($script:lastUpdateFailed -and $script:failedVersion) {
+        $itemDownload.Font = $fontBold
+        $itemDownload.Text = "Baixar instalador v$($script:failedVersion) (.msi) - Instalar manualmente"
+        return
+    }
+    $dlVer = if ($script:pendingVersion) { $script:pendingVersion } elseif ($script:remoteVersion) { $script:remoteVersion } else { "" }
+    $itemDownload.Font = $fontRegular
+    $itemDownload.Text = if ($dlVer) { "Baixar instalador v${dlVer} (.msi)" } else { "Baixar instalador Windows (.msi)" }
+}
+
+function Set-UpdateFailedState {
+    param([string]$TargetVer, [string]$Reason = "")
+    $null = $Reason
+    $script:isInstalling = $false
+    $script:flagConsumedAt = [DateTime]::MinValue
+    $script:lastUpdateFailed = $true
+    $script:failedVersion = $TargetVer
+    if (Test-Path $ApplyFlagPath) {
+        try { Remove-Item -Path $ApplyFlagPath -Force -ErrorAction SilentlyContinue } catch {}
+    }
+    if ($TargetVer) {
+        $itemUpdate.Enabled = $true
+        $itemUpdate.Text = "Tentar atualizar novamente (v${TargetVer})"
+    }
+    Update-DownloadMenuItem
+    Set-TrayTooltip "SonarGrid - Falha no update (clique p/ baixar)"
+    $script:balloonAction = "download_msi"
+    $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Warning
+    $notify.BalloonTipTitle = if ($TargetVer) { "Falha na atualizacao automatica (v${TargetVer})" } else { "Falha na atualizacao automatica" }
+    $notify.BalloonTipText = "Clique aqui ou no icone da bandeja em 'Baixar instalador' para fazer o download do .msi."
+    $notify.ShowBalloonTip(8000)
+}
+
+function Get-UserDownloadsDir {
+    $dlDir = ""
+    try {
+        $regVal = Get-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Shell Folders" -Name "{374DE290-123F-4565-9164-39C4925E467B}" -ErrorAction SilentlyContinue
+        if ($regVal -and $regVal."{374DE290-123F-4565-9164-39C4925E467B}") {
+            $dlDir = [string]$regVal."{374DE290-123F-4565-9164-39C4925E467B}"
+        }
+    } catch {}
+    if (-not $dlDir -and $env:USERPROFILE) {
+        $dlDir = Join-Path $env:USERPROFILE "Downloads"
+    }
+    if (-not $dlDir) {
+        $dlDir = [Environment]::GetFolderPath("Desktop")
+    }
+    if (-not $dlDir) {
+        $dlDir = $env:TEMP
+    }
+    try {
+        if (-not (Test-Path $dlDir)) {
+            New-Item -ItemType Directory -Force -Path $dlDir | Out-Null
+        }
+    } catch {
+        $dlDir = $env:TEMP
+    }
+    return $dlDir
+}
+
+function Open-BrowserDownload {
+    param([string]$Url)
+    $script:balloonAction = ""
+    try {
+        Start-Process $Url | Out-Null
+    } catch {}
+    $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+    $notify.BalloonTipTitle = "SonarGrid Agent"
+    $notify.BalloonTipText = "Abrindo download do instalador (.msi) no navegador padrao..."
+    $notify.ShowBalloonTip(5000)
+}
+
+function Complete-LocalInstallerDownload {
+    param([string]$SavedPath)
+    $script:lastDownloadedMsiPath = $SavedPath
+    Update-DownloadMenuItem
+    try {
+        Start-Process "explorer.exe" -ArgumentList "/select,`"$SavedPath`"" | Out-Null
+    } catch {}
+    $script:balloonAction = "open_downloaded_msi"
+    $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+    $notify.BalloonTipTitle = "Download concluido!"
+    $notify.BalloonTipText = "Instalador salvo em: $SavedPath (clique para executar)."
+    $notify.ShowBalloonTip(8000)
+}
+
+function Trigger-DownloadInstaller {
+    if ($script:isDownloadingMsi) { return }
+
+    if (-not $script:remoteVersion) {
+        try {
+            $rel = Invoke-RestMethod -Uri "$($script:serverUrl)/api/agent/latest?refresh=true" -TimeoutSec 5 -UseBasicParsing
+            if ($rel.version) {
+                $script:remoteVersion = ([string]$rel.version).Trim().TrimStart('v', 'V')
+                $script:remoteMsiUrl = if ($rel.msi_versioned_url) { [string]$rel.msi_versioned_url } else { [string]$rel.msi_url }
+                $script:remoteSha256 = if ($rel.msi_sha256) { ([string]$rel.msi_sha256).Trim().ToLower() } else { "" }
+            }
+        } catch {}
+    }
+
+    $targetVer = if ($script:pendingVersion) { $script:pendingVersion } elseif ($script:remoteVersion) { $script:remoteVersion } else { "" }
+    $downloadUrl = if ($script:remoteMsiUrl) { $script:remoteMsiUrl } else { "$($script:serverUrl)/download/SonarGridAgent.msi" }
+    $expectedSha = if ($script:remoteSha256) { $script:remoteSha256.Trim().ToLower() } else { "" }
+    $fileName = if ($targetVer) { "SonarGridAgent-v${targetVer}.msi" } else { "SonarGridAgent.msi" }
+    $downloadsDir = Get-UserDownloadsDir
+    $destPath = Join-Path $downloadsDir $fileName
+
+    # Tenta copiar rapidamente de um MSI ja baixado e validado em ProgramData
+    $candidates = @()
+    if (Test-Path $UpdateReadyPath) {
+        try {
+            $upd = Get-Content -Path $UpdateReadyPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $updVer = ([string]$upd.version).Trim().TrimStart('v', 'V')
+            if ($upd.msi_path -and ((-not $targetVer) -or ($updVer -eq $targetVer))) {
+                $candidates += [string]$upd.msi_path
+            }
+        } catch {}
+    }
+    if ($targetVer) {
+        $candidates += (Join-Path $DataDir "SonarGridAgent-${targetVer}.msi")
+    }
+
+    foreach ($cand in $candidates) {
+        if (-not $cand -or (-not (Test-Path $cand))) { continue }
+        try {
+            $itemInfo = Get-Item -Path $cand -ErrorAction Stop
+            if ($itemInfo.Length -le 100000) { continue }
+            $hashOk = $true
+            if ($expectedSha) {
+                $actualHash = (Get-FileHash -Path $cand -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower()
+                if ($actualHash -ne $expectedSha) { $hashOk = $false }
+            }
+            if ($hashOk) {
+                $finalDest = $destPath
+                try {
+                    Copy-Item -Path $cand -Destination $finalDest -Force -ErrorAction Stop
+                } catch {
+                    $stamp = (Get-Date).ToString("yyyyMMdd_HHmmss")
+                    $altName = if ($targetVer) { "SonarGridAgent-v${targetVer}_${stamp}.msi" } else { "SonarGridAgent_${stamp}.msi" }
+                    $finalDest = Join-Path $downloadsDir $altName
+                    Copy-Item -Path $cand -Destination $finalDest -Force -ErrorAction Stop
+                }
+                Complete-LocalInstallerDownload -SavedPath $finalDest
+                return
+            }
+        } catch {}
+    }
+
+    # Download assincrono nao-bloqueante para a pasta Downloads
+    $tmpPath = "$destPath.part"
+    if (Test-Path $tmpPath) {
+        try { Remove-Item -Path $tmpPath -Force -ErrorAction SilentlyContinue } catch {}
+    }
+    $wc = $null
+    try {
+        $wc = New-Object System.Net.WebClient
+        $wc.Headers.Add("User-Agent", "SonarGridAgentTray")
+        $task = $wc.DownloadFileTaskAsync([Uri]$downloadUrl, $tmpPath)
+        $script:isDownloadingMsi = $true
+        $script:downloadWebClient = $wc
+        $script:downloadTask = $task
+        $script:downloadTmpPath = $tmpPath
+        $script:downloadDestPath = $destPath
+        $script:downloadExpectedSha = $expectedSha
+        $script:downloadFallbackUrl = $downloadUrl
+        $script:downloadStartedAt = [DateTime]::UtcNow
+        $timer.Interval = 1000
+        Update-DownloadMenuItem
+        $script:balloonAction = ""
+        $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+        $notify.BalloonTipTitle = "SonarGrid Agent"
+        $notify.BalloonTipText = "Baixando $fileName para a pasta Downloads..."
+        $notify.ShowBalloonTip(5000)
+    } catch {
+        if ($wc) {
+            try { $wc.Dispose() } catch {}
+        }
+        $script:isDownloadingMsi = $false
+        $script:downloadWebClient = $null
+        $script:downloadTask = $null
+        Update-DownloadMenuItem
+        Open-BrowserDownload -Url $downloadUrl
+    }
+}
+
+function Check-DownloadProgress {
+    if (-not $script:isDownloadingMsi) { return }
+    $task = $script:downloadTask
+    $wc = $script:downloadWebClient
+    $tmpPath = $script:downloadTmpPath
+    $destPath = $script:downloadDestPath
+    $expectedSha = $script:downloadExpectedSha
+    $fallbackUrl = $script:downloadFallbackUrl
+
+    if (-not $task) {
+        $script:isDownloadingMsi = $false
+        $timer.Interval = 6000
+        Update-DownloadMenuItem
+        return
+    }
+
+    if ((-not $task.IsCompleted) -and (([DateTime]::UtcNow - $script:downloadStartedAt).TotalSeconds -ge 180)) {
+        try { if ($wc) { $wc.CancelAsync(); $wc.Dispose() } } catch {}
+        if ($tmpPath -and (Test-Path $tmpPath)) {
+            try { Remove-Item -Path $tmpPath -Force -ErrorAction SilentlyContinue } catch {}
+        }
+        $script:isDownloadingMsi = $false
+        $script:downloadWebClient = $null
+        $script:downloadTask = $null
+        $timer.Interval = 6000
+        Update-DownloadMenuItem
+        Open-BrowserDownload -Url $fallbackUrl
+        return
+    }
+
+    if (-not $task.IsCompleted) { return }
+
+    $script:isDownloadingMsi = $false
+    $script:downloadWebClient = $null
+    $script:downloadTask = $null
+    $timer.Interval = 6000
+    if ($wc) {
+        try { $wc.Dispose() } catch {}
+    }
+
+    $ok = (-not $task.IsFaulted) -and (-not $task.IsCanceled) -and ($tmpPath) -and (Test-Path $tmpPath)
+    if ($ok) {
+        try {
+            $fi = Get-Item -Path $tmpPath -ErrorAction Stop
+            if ($fi.Length -le 100000) { $ok = $false }
+        } catch {
+            $ok = $false
+        }
+    }
+    if ($ok -and $expectedSha) {
+        try {
+            $actualHash = (Get-FileHash -Path $tmpPath -Algorithm SHA256 -ErrorAction Stop).Hash.ToLower()
+            if ($actualHash -ne $expectedSha) { $ok = $false }
+        } catch {
+            $ok = $false
+        }
+    }
+
+    if (-not $ok) {
+        if ($tmpPath -and (Test-Path $tmpPath)) {
+            try { Remove-Item -Path $tmpPath -Force -ErrorAction SilentlyContinue } catch {}
+        }
+        Update-DownloadMenuItem
+        Open-BrowserDownload -Url $fallbackUrl
+        return
+    }
+
+    $finalDest = $destPath
+    try {
+        Move-Item -Path $tmpPath -Destination $finalDest -Force -ErrorAction Stop
+    } catch {
+        try {
+            $stamp = (Get-Date).ToString("yyyyMMdd_HHmmss")
+            $parentDir = Split-Path -Parent $destPath
+            $baseName = [System.IO.Path]::GetFileNameWithoutExtension($destPath)
+            $finalDest = Join-Path $parentDir "${baseName}_${stamp}.msi"
+            Move-Item -Path $tmpPath -Destination $finalDest -Force -ErrorAction Stop
+        } catch {
+            if (Test-Path $tmpPath) {
+                try { Remove-Item -Path $tmpPath -Force -ErrorAction SilentlyContinue } catch {}
+            }
+            Update-DownloadMenuItem
+            Open-BrowserDownload -Url $fallbackUrl
+            return
+        }
+    }
+    Complete-LocalInstallerDownload -SavedPath $finalDest
+}
+
 function Check-UpdateCompletedNotification {
     param([string]$CurVer)
     if (-not (Test-Path $UpdateCompletedPath)) { return }
@@ -148,7 +457,12 @@ function Check-UpdateCompletedNotification {
             [System.IO.File]::WriteAllText($UpdateCompletedPath, ($comp | ConvertTo-Json -Depth 3), $utf8NoBom)
 
             $script:isInstalling = $false
+            $script:flagConsumedAt = [DateTime]::MinValue
+            $script:lastUpdateFailed = $false
+            $script:failedVersion = ""
             $script:pendingVersion = ""
+            $script:balloonAction = ""
+            Update-DownloadMenuItem
             $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
             $notify.BalloonTipTitle = "SonarGrid atualizado com sucesso!"
             $notify.BalloonTipText = "O SonarGrid Agent foi atualizado silenciosamente para a versao v${doneVer}."
@@ -163,6 +477,11 @@ function Trigger-ApplyUpdate {
     $curVer = Get-InstalledAgentVersion
     $downloadUrl = if ($script:remoteMsiUrl) { $script:remoteMsiUrl } else { "$($script:serverUrl)/download/SonarGridAgent.msi" }
     $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+
+    $script:flagConsumedAt = [DateTime]::MinValue
+    $script:lastUpdateFailed = $false
+    $script:failedVersion = ""
+    $script:balloonAction = ""
 
     try {
         $fromPayload = @{
@@ -193,6 +512,7 @@ function Trigger-ApplyUpdate {
             $script:installStartedAt = [DateTime]::UtcNow
             $itemUpdate.Enabled = $false
             $itemUpdate.Text = "Atualizando silenciosamente para v${targetVer}..."
+            Update-DownloadMenuItem
             $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
             $notify.BalloonTipTitle = "Atualizando SonarGrid Agent"
             $notify.BalloonTipText = "Instalando a versao v${targetVer} silenciosamente em segundo plano..."
@@ -208,24 +528,21 @@ function Trigger-ApplyUpdate {
         $script:installStartedAt = [DateTime]::UtcNow
         $itemUpdate.Enabled = $false
         $itemUpdate.Text = "Baixando v${targetVer}..."
+        Update-DownloadMenuItem
         $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
         $notify.BalloonTipTitle = "Atualizando SonarGrid Agent"
         $notify.BalloonTipText = "Baixando e aplicando v${targetVer} silenciosamente..."
         $notify.ShowBalloonTip(4000)
+        $ProgressPreference = "SilentlyContinue"
         Invoke-WebRequest -Uri $downloadUrl -OutFile $tmpMsi -UseBasicParsing -TimeoutSec 120
         Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$tmpMsi`" /qn /norestart REBOOT=ReallySuppress" -Verb RunAs
     } catch {
-        $script:isInstalling = $false
-        $itemUpdate.Enabled = $true
-        $itemUpdate.Text = "Atualizar para v${targetVer} agora"
-        $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Warning
-        $notify.BalloonTipTitle = "SonarGrid Agent"
-        $notify.BalloonTipText = "Falha ao atualizar para v${targetVer}: $($_.Exception.Message)"
-        $notify.ShowBalloonTip(6000)
+        Set-UpdateFailedState -TargetVer $targetVer -Reason $_.Exception.Message
     }
 }
 
 $itemUpdate.add_Click({ Trigger-ApplyUpdate })
+$itemDownload.add_Click({ Trigger-DownloadInstaller })
 $itemCheckNow.add_Click({
     $script:lastRemoteCheck = [DateTime]::MinValue
     $script:lastNotifiedVersion = ""
@@ -237,15 +554,34 @@ $itemStatus.add_Click({
     }
 })
 $notify.add_BalloonTipClicked({
-    if ($script:pendingVersion -and (-not $script:isInstalling)) {
+    if ($script:balloonAction -eq "download_msi") {
+        Trigger-DownloadInstaller
+    } elseif ($script:balloonAction -eq "open_downloaded_msi") {
+        if ($script:lastDownloadedMsiPath -and (Test-Path $script:lastDownloadedMsiPath)) {
+            try { Start-Process -FilePath $script:lastDownloadedMsiPath | Out-Null } catch {}
+        }
+    } elseif ($script:balloonAction -eq "apply_update") {
+        if ($script:pendingVersion -and (-not $script:isInstalling)) {
+            Trigger-ApplyUpdate
+        }
+    } elseif ($script:pendingVersion -and (-not $script:isInstalling)) {
         Trigger-ApplyUpdate
     }
 })
-$notify.add_DoubleClick({
-    if ($script:pendingVersion -and (-not $script:isInstalling)) {
-        Trigger-ApplyUpdate
-    } elseif ($script:serverUrl) {
-        Start-Process $script:serverUrl | Out-Null
+$notify.add_MouseUp({
+    param($sender, $e)
+    if ($e.Button -eq [System.Windows.Forms.MouseButtons]::Left) {
+        try {
+            $mi = [System.Windows.Forms.NotifyIcon].GetMethod(
+                "ShowContextMenu",
+                [System.Reflection.BindingFlags]::Instance -bor [System.Reflection.BindingFlags]::NonPublic
+            )
+            if ($mi) {
+                [void]$mi.Invoke($notify, $null)
+            } else {
+                $menu.Show([System.Windows.Forms.Cursor]::Position)
+            }
+        } catch {}
     }
 })
 $itemOpen.add_Click({
@@ -260,6 +596,9 @@ $itemLog.add_Click({
 })
 $itemExit.add_Click({
     $timer.Stop()
+    if ($script:downloadWebClient) {
+        try { $script:downloadWebClient.CancelAsync(); $script:downloadWebClient.Dispose() } catch {}
+    }
     $notify.Visible = $false
     $notify.Dispose()
     [System.Windows.Forms.Application]::Exit()
@@ -267,6 +606,8 @@ $itemExit.add_Click({
 
 function Update-TrayState {
     param([bool]$ManualCheck = $false)
+
+    Check-DownloadProgress
 
     $curVer = Get-InstalledAgentVersion
     $verLabel = if ($curVer) { "v$curVer" } else { "" }
@@ -290,16 +631,29 @@ function Update-TrayState {
         $itemStatus.Enabled = $true
     }
 
-    # Se uma atualizacao silenciosa esta rodando ha menos de 3 minutos, mantem status
+    # Se uma atualizacao silenciosa esta em andamento, detecta falha se a flag foi consumida e o MSI nao encerrou a bandeja em 30s (ou 120s no total)
     if ($script:isInstalling) {
-        if (([DateTime]::UtcNow - $script:installStartedAt).TotalSeconds -lt 180) {
-            if ($curVer -and (-not (Is-VersionNewer $script:pendingVersion $curVer))) {
-                $script:isInstalling = $false
+        if ($curVer -and (-not (Is-VersionNewer $script:pendingVersion $curVer))) {
+            $script:isInstalling = $false
+            $script:flagConsumedAt = [DateTime]::MinValue
+            $script:lastUpdateFailed = $false
+            $script:failedVersion = ""
+        } else {
+            if ((-not (Test-Path $ApplyFlagPath)) -and ($script:flagConsumedAt -eq [DateTime]::MinValue)) {
+                $script:flagConsumedAt = [DateTime]::UtcNow
+            }
+            $consumedElapsed = if ($script:flagConsumedAt -ne [DateTime]::MinValue) {
+                ([DateTime]::UtcNow - $script:flagConsumedAt).TotalSeconds
             } else {
+                0
+            }
+            $totalElapsed = ([DateTime]::UtcNow - $script:installStartedAt).TotalSeconds
+            if (($consumedElapsed -ge 30) -or ($totalElapsed -ge 120)) {
+                Set-UpdateFailedState -TargetVer $script:pendingVersion -Reason "Timeout"
                 return
             }
-        } else {
-            $script:isInstalling = $false
+            Update-DownloadMenuItem
+            return
         }
     }
 
@@ -327,12 +681,24 @@ function Update-TrayState {
                 $script:pendingVersion = $ver
                 if ($upd.msi_url) { $script:remoteMsiUrl = [string]$upd.msi_url }
                 if ($upd.sha256) { $script:remoteSha256 = [string]$upd.sha256 }
+                if ($script:failedVersion -and ($script:failedVersion -ne $ver)) {
+                    $script:lastUpdateFailed = $false
+                    $script:failedVersion = ""
+                }
+                if ($script:lastUpdateFailed -and ($script:failedVersion -eq $ver)) {
+                    $itemUpdate.Text = "Tentar atualizar novamente (v${ver})"
+                    $itemUpdate.Enabled = $true
+                    Update-DownloadMenuItem
+                    Set-TrayTooltip "SonarGrid - Falha no update (clique p/ baixar)"
+                    return
+                }
                 $itemUpdate.Text = "Atualizar para v${ver} agora"
                 $itemUpdate.Enabled = $true
-                $tip = "SonarGrid - Atualizacao v${ver} disponivel!"
-                $notify.Text = $tip.Substring(0, [Math]::Min(63, $tip.Length))
+                Update-DownloadMenuItem
+                Set-TrayTooltip "SonarGrid - Atualizacao v${ver} disponivel!"
                 if ($script:lastNotifiedVersion -ne $ver) {
                     $script:lastNotifiedVersion = $ver
+                    $script:balloonAction = "apply_update"
                     $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
                     $notify.BalloonTipTitle = "Atualizacao SonarGrid v${ver} disponivel"
                     $notify.BalloonTipText = "Clique aqui ou no menu da bandeja para atualizar silenciosamente."
@@ -347,12 +713,24 @@ function Update-TrayState {
     if (Is-VersionNewer $script:remoteVersion $curVer) {
         $ver = $script:remoteVersion
         $script:pendingVersion = $ver
+        if ($script:failedVersion -and ($script:failedVersion -ne $ver)) {
+            $script:lastUpdateFailed = $false
+            $script:failedVersion = ""
+        }
+        if ($script:lastUpdateFailed -and ($script:failedVersion -eq $ver)) {
+            $itemUpdate.Text = "Tentar atualizar novamente (v${ver})"
+            $itemUpdate.Enabled = $true
+            Update-DownloadMenuItem
+            Set-TrayTooltip "SonarGrid - Falha no update (clique p/ baixar)"
+            return
+        }
         $itemUpdate.Text = "Atualizar para v${ver} agora"
         $itemUpdate.Enabled = $true
-        $tip = "SonarGrid - Atualizacao v${ver} disponivel!"
-        $notify.Text = $tip.Substring(0, [Math]::Min(63, $tip.Length))
+        Update-DownloadMenuItem
+        Set-TrayTooltip "SonarGrid - Atualizacao v${ver} disponivel!"
         if ($script:lastNotifiedVersion -ne $ver) {
             $script:lastNotifiedVersion = $ver
+            $script:balloonAction = "apply_update"
             $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
             $notify.BalloonTipTitle = "Atualizacao SonarGrid v${ver} disponivel"
             $notify.BalloonTipText = "Clique aqui ou no menu da bandeja para atualizar silenciosamente."
@@ -362,12 +740,17 @@ function Update-TrayState {
     }
 
     $script:pendingVersion = ""
+    $script:lastUpdateFailed = $false
+    $script:failedVersion = ""
+    $script:flagConsumedAt = [DateTime]::MinValue
     $itemUpdate.Text = if ($curVer) { "Agente atualizado (v${curVer})" } else { "Agente atualizado" }
     $itemUpdate.Enabled = $false
+    Update-DownloadMenuItem
     $tipOk = if ($agentProc) { "SonarGrid Agent $verLabel - Online" } else { "SonarGrid Agent $verLabel - Parado" }
-    $notify.Text = $tipOk.Substring(0, [Math]::Min(63, $tipOk.Length))
+    Set-TrayTooltip $tipOk
 
     if ($ManualCheck) {
+        $script:balloonAction = ""
         $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
         $notify.BalloonTipTitle = "SonarGrid Agent"
         $notify.BalloonTipText = "Voce ja esta na versao mais recente (${verLabel})."
