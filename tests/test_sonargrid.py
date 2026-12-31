@@ -680,7 +680,10 @@ class SonarGridTestSuite(unittest.TestCase):
 
         # Verifica hooks dos Add-ons (Help Desk, Pop-ups corporativos, Produtividade)
         for token in (
+            "Load-AgentConfig",
+            "$cfg.agent_token",
             "Show-SupportTicketDialog",
+            "ticket_number",
             "Check-CorporatePopupMessages",
             "usage_metrics.json",
         ):

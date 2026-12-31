@@ -127,14 +127,25 @@ $script:lastUsageSampleAt = [DateTime]::UtcNow
 $script:lastUsageFlushAt = [DateTime]::MinValue
 $script:openPopupForms = New-Object System.Collections.ArrayList
 
-if (Test-Path $ConfigPath) {
-    try {
-        $cfg = Get-Content -Path $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($cfg.server_url) { $script:serverUrl = ([string]$cfg.server_url).Trim().TrimEnd("/") }
-        if ($cfg.token) { $script:agentToken = ([string]$cfg.token).Trim() }
-        if ($cfg.host_id) { $script:hostId = ([string]$cfg.host_id).Trim() }
-    } catch {}
+function Load-AgentConfig {
+    $candidates = @($ConfigPath, (Join-Path $ScriptDir "config.json"))
+    foreach ($p in $candidates) {
+        if (-not $p -or (-not (Test-Path $p))) { continue }
+        try {
+            $cfg = Get-Content -Path $p -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($cfg.server_url) { $script:serverUrl = ([string]$cfg.server_url).Trim().TrimEnd("/") }
+            if ($cfg.agent_token) {
+                $script:agentToken = ([string]$cfg.agent_token).Trim()
+            } elseif ($cfg.token) {
+                $script:agentToken = ([string]$cfg.token).Trim()
+            }
+            if ($cfg.host_id) { $script:hostId = ([string]$cfg.host_id).Trim() }
+            if ($script:agentToken) { break }
+        } catch {}
+    }
 }
+
+Load-AgentConfig
 
 function Parse-SemverTuple {
     param([string]$Ver)
@@ -650,12 +661,20 @@ function Show-SupportTicketDialog {
             [System.Windows.Forms.MessageBox]::Show("Informe um assunto valido para abrir o chamado.", "SonarGrid", "OK", "Warning") | Out-Null
             return
         }
+        if (-not $script:agentToken) { Load-AgentConfig }
         $hid = if ($script:hostId) { $script:hostId } else { $env:COMPUTERNAME }
+        $rawPrio = ([string]$cmbPriority.SelectedItem).Trim().ToLower()
+        $prioKey = switch ($rawPrio) {
+            "baixa" { "low" }
+            "alta" { "high" }
+            "critica" { "critical" }
+            default { "normal" }
+        }
         $payloadObj = @{
             host_id = $hid
             title = $t
             description = $txtDesc.Text.Trim()
-            priority = [string]$cmbPriority.SelectedItem
+            priority = $prioKey
             category = [string]$cmbCat.SelectedItem
             requester_name = "$env:USERNAME"
         }
@@ -663,7 +682,13 @@ function Show-SupportTicketDialog {
         $headers = @{ "Content-Type" = "application/json; charset=utf-8" }
         if ($script:agentToken) { $headers["X-Agent-Token"] = $script:agentToken }
         $resp = Invoke-RestMethod -Method Post -Uri "$($script:serverUrl)/api/agent/tickets" -Headers $headers -Body $jsonBytes -TimeoutSec 12
-        $ticketCode = if ($resp.ticket -and $resp.ticket.code) { [string]$resp.ticket.code } else { "OK" }
+        $ticketCode = if ($resp.ticket -and $resp.ticket.ticket_number) {
+            "#$($resp.ticket.ticket_number)"
+        } elseif ($resp.ticket -and $resp.ticket.code) {
+            [string]$resp.ticket.code
+        } else {
+            "OK"
+        }
         $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
         $notify.BalloonTipTitle = "Chamado aberto com sucesso"
         $notify.BalloonTipText = "Protocolo: $ticketCode. A equipe de TI foi notificada."
