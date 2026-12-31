@@ -362,17 +362,18 @@ def init_addons_tables(conn: Any) -> None:
             """
         )
     )
-    for alter_sql in (
-        "ALTER TABLE support_tickets ADD COLUMN unread_for_admin INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE support_tickets ADD COLUMN unread_for_user INTEGER NOT NULL DEFAULT 0",
-        "ALTER TABLE support_tickets ADD COLUMN last_comment_by TEXT DEFAULT ''",
-        "ALTER TABLE support_tickets ADD COLUMN last_comment_body TEXT DEFAULT ''",
-        "ALTER TABLE support_tickets ADD COLUMN last_comment_at REAL",
-    ):
-        try:
-            conn.execute(alter_sql)
-        except Exception:
-            pass
+    existing_ticket_cols = db._get_table_columns(conn, "support_tickets")
+    ticket_migrations = [
+        ("unread_for_admin", "INTEGER NOT NULL DEFAULT 0"),
+        ("unread_for_user", "INTEGER NOT NULL DEFAULT 0"),
+        ("last_comment_by", "TEXT DEFAULT ''"),
+        ("last_comment_body", "TEXT DEFAULT ''"),
+        ("last_comment_at", "DOUBLE PRECISION" if db.USE_POSTGRES else "REAL"),
+    ]
+    add_clause = "ADD COLUMN IF NOT EXISTS" if db.USE_POSTGRES else "ADD COLUMN"
+    for col_name, col_def in ticket_migrations:
+        if col_name not in existing_ticket_cols:
+            conn.execute(f"ALTER TABLE support_tickets {add_clause} {col_name} {col_def}")
     for item in DEFAULT_ADDONS_CATALOG:
         conn.execute(
             """
