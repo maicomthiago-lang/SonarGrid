@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-AGENT_VERSION = "3.4.18"
+AGENT_VERSION = "3.4.19"
 
 try:
     import psutil  # type: ignore
@@ -2104,9 +2104,24 @@ def _launch_msi_silent(msi_path: Path, state_dir: Path, latest_ver: str) -> bool
     return True
 
 
-def _write_agent_status(state_dir: Path, host_id: str, server_url: str) -> None:
+def _write_agent_status(
+    state_dir: Path,
+    host_id: str,
+    server_url: str,
+    active_addons: Optional[List[str]] = None,
+) -> None:
     try:
         st_path = state_dir / "agent_status.json"
+        addons_list: List[str] = []
+        if isinstance(active_addons, list):
+            addons_list = [str(a).strip() for a in active_addons if str(a).strip()]
+        elif st_path.exists():
+            try:
+                prev = json.loads(st_path.read_text(encoding="utf-8"))
+                if isinstance(prev.get("addons"), list):
+                    addons_list = [str(a).strip() for a in prev["addons"] if str(a).strip()]
+            except Exception:
+                addons_list = []
         st_path.write_text(
             json.dumps(
                 {
@@ -2114,6 +2129,9 @@ def _write_agent_status(state_dir: Path, host_id: str, server_url: str) -> None:
                     "host_id": host_id,
                     "server_url": server_url,
                     "last_heartbeat": time.time(),
+                    "addons": addons_list,
+                    "helpdesk_enabled": "helpdesk_tickets" in addons_list,
+                    "productivity_enabled": "productivity_usage" in addons_list,
                 },
                 ensure_ascii=False,
             ),
@@ -2121,6 +2139,173 @@ def _write_agent_status(state_dir: Path, host_id: str, server_url: str) -> None:
         )
     except Exception:
         pass
+
+
+def _send_wol_magic_packet(mac_address: str) -> bool:
+    import socket
+    clean_hex = "".join(ch for ch in str(mac_address or "") if ch.lower() in "0123456789abcdef")
+    if len(clean_hex) != 12:
+        return False
+    packet = b"\xff" * 6 + bytes.fromhex(clean_hex) * 16
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        sock.sendto(packet, ("255.255.255.255", 9))
+        return True
+    except Exception:
+        return False
+    finally:
+        try:
+            sock.close()
+        except Exception:
+            pass
+
+
+def _apply_endpoint_control_directives(directives: Dict[str, Any], state_dir: Path) -> Dict[str, Any]:
+    """Aplica diretivas do Add-on 6 (Bloqueio USB, desligamento agendado, WoL e fila de pop-ups para a bandeja)."""
+    applied: Dict[str, Any] = {
+        "usb_changed": False,
+        "shutdown_triggered": False,
+        "popups_added": 0,
+        "wol_sent": 0,
+    }
+    if not isinstance(directives, dict):
+        return applied
+
+    state_path = state_dir / "endpoint_policy_state.json"
+    pol_state: Dict[str, Any] = {
+        "usb_storage": "inherit",
+        "last_shutdown_date": "",
+        "seen_popup_ids": [],
+        "seen_wol_ids": [],
+    }
+    if state_path.exists():
+        try:
+            loaded = json.loads(state_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                pol_state.update(loaded)
+        except Exception:
+            pass
+
+    dirty = False
+
+    # 1) Bloqueio / liberacao de USB Storage (Windows HKLM\...\USBSTOR Start=4/3)
+    usb_mode = str(directives.get("usb_storage") or "inherit").strip().lower()
+    if usb_mode in ("allow", "block") and usb_mode != pol_state.get("usb_storage"):
+        if platform.system().lower() == "windows":
+            try:
+                import winreg
+                key_path = r"SYSTEM\CurrentControlSet\Services\USBSTOR"
+                with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key_path, 0, winreg.KEY_SET_VALUE) as key:
+                    winreg.SetValueEx(key, "Start", 0, winreg.REG_DWORD, 4 if usb_mode == "block" else 3)
+                pol_state["usb_storage"] = usb_mode
+                applied["usb_changed"] = True
+                dirty = True
+            except Exception as exc:
+                _safe_print(f"[ENDPOINT] Falha ao ajustar USBSTOR ({usb_mode}): {exc}", is_error=True)
+        else:
+            pol_state["usb_storage"] = usb_mode
+            applied["usb_changed"] = True
+            dirty = True
+
+    # 2) Desligamento agendado diario (janela de 5 minutos, uma vez por dia)
+    shut_hhmm = str(directives.get("auto_shutdown_time") or "").strip()
+    if len(shut_hhmm) == 5 and shut_hhmm[2] == ":":
+        try:
+            target_h, target_m = int(shut_hhmm[:2]), int(shut_hhmm[3:])
+            now_lt = time.localtime()
+            today_str = time.strftime("%Y-%m-%d", now_lt)
+            now_mins = now_lt.tm_hour * 60 + now_lt.tm_min
+            target_mins = target_h * 60 + target_m
+            if (
+                0 <= target_h <= 23
+                and 0 <= target_m <= 59
+                and pol_state.get("last_shutdown_date") != today_str
+                and target_mins <= now_mins <= target_mins + 5
+            ):
+                pol_state["last_shutdown_date"] = today_str
+                dirty = True
+                applied["shutdown_triggered"] = True
+                if platform.system().lower() == "windows":
+                    subprocess.Popen(
+                        [
+                            "shutdown",
+                            "/s",
+                            "/t",
+                            "60",
+                            "/c",
+                            "Desligamento automatico agendado pela TI (SonarGrid).",
+                        ],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+        except Exception as exc:
+            _safe_print(f"[ENDPOINT] Erro no desligamento agendado: {exc}", is_error=True)
+
+    # 3) Wake-on-LAN (Magic Packet UDP 255.255.255.255:9)
+    seen_wol = [str(x) for x in (pol_state.get("seen_wol_ids") or [])]
+    wol_targets = directives.get("wol_targets") if isinstance(directives.get("wol_targets"), list) else []
+    for wt in wol_targets:
+        if not isinstance(wt, dict):
+            continue
+        wid = str(wt.get("id") or "").strip()
+        mac = str(wt.get("mac") or "").strip()
+        if not wid or not mac or wid in seen_wol:
+            continue
+        if _send_wol_magic_packet(mac):
+            applied["wol_sent"] += 1
+        seen_wol.append(wid)
+        dirty = True
+    if len(seen_wol) > 100:
+        seen_wol = seen_wol[-100:]
+    pol_state["seen_wol_ids"] = seen_wol
+
+    # 4) Mensagens pop-up corporativas gravadas em tray_messages.json (exibidas pela bandeja na sessao do usuario)
+    seen_popups = [str(x) for x in (pol_state.get("seen_popup_ids") or [])]
+    popups = directives.get("popup_messages") if isinstance(directives.get("popup_messages"), list) else []
+    new_popups: List[Dict[str, Any]] = []
+    for pm in popups:
+        if not isinstance(pm, dict):
+            continue
+        pid = str(pm.get("id") or "").strip()
+        if not pid or pid in seen_popups:
+            continue
+        new_popups.append({
+            "id": pid,
+            "title": str(pm.get("title") or "Aviso da TI")[:140],
+            "body": str(pm.get("body") or "")[:1200],
+            "severity": str(pm.get("severity") or "info")[:20],
+            "ts": float(pm.get("ts") or time.time()),
+            "shown": False,
+        })
+        seen_popups.append(pid)
+        dirty = True
+    if new_popups:
+        msg_path = state_dir / "tray_messages.json"
+        existing_msgs: List[Dict[str, Any]] = []
+        if msg_path.exists():
+            try:
+                raw_m = json.loads(msg_path.read_text(encoding="utf-8"))
+                if isinstance(raw_m, list):
+                    existing_msgs = [m for m in raw_m if isinstance(m, dict)]
+            except Exception:
+                existing_msgs = []
+        merged = (existing_msgs + new_popups)[-30:]
+        try:
+            msg_path.write_text(json.dumps(merged, ensure_ascii=False), encoding="utf-8")
+            applied["popups_added"] = len(new_popups)
+        except Exception as exc:
+            _safe_print(f"[ENDPOINT] Erro ao gravar tray_messages.json: {exc}", is_error=True)
+    if len(seen_popups) > 100:
+        seen_popups = seen_popups[-100:]
+    pol_state["seen_popup_ids"] = seen_popups
+
+    if dirty:
+        try:
+            state_path.write_text(json.dumps(pol_state, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+    return applied
 
 
 def _cleanup_applied_update_files(state_dir: Path) -> None:
@@ -2303,9 +2488,24 @@ def _run_heartbeat_cycle(
     if _check_apply_update_flag(state_dir):
         return {"_updating_now": True}
     payload = collector.collect(host_id=host_id, group_name=group_name, force_inventory=force_inventory)
+    usage_path = state_dir / "usage_metrics.json"
+    if usage_path.exists():
+        try:
+            usage_data = json.loads(usage_path.read_text(encoding="utf-8"))
+            if isinstance(usage_data, dict):
+                extra_obj = payload.get("extra") if isinstance(payload.get("extra"), dict) else {}
+                extra_obj["usage_metrics"] = usage_data
+                payload["extra"] = extra_obj
+        except Exception:
+            pass
     resp = http_json("POST", f"{server_url}/api/agent/heartbeat", token, body=payload, timeout=30)
-    _write_agent_status(state_dir, host_id, server_url)
     out = resp if isinstance(resp, dict) else {}
+    _write_agent_status(state_dir, host_id, server_url, active_addons=out.get("addons") if isinstance(out.get("addons"), list) else None)
+    if isinstance(out.get("endpoint_control"), dict):
+        try:
+            _apply_endpoint_control_directives(out["endpoint_control"], state_dir)
+        except Exception as exc:
+            _safe_print(f"[ENDPOINT] Falha ao aplicar diretivas: {exc}", is_error=True)
     if out.get("update"):
         if _maybe_apply_windows_update(out.get("update"), state_dir):
             out["_updating_now"] = True

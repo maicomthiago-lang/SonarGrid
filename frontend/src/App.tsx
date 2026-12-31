@@ -19,9 +19,11 @@ import type {
   SoftwareCatalogItem,
   SoftwareCategoryFilter,
   TaskItem,
+  TenantAddonsState,
   ViewId,
 } from "./types";
 import { exportRowsCsv, exportRowsExcel, exportRowsXml } from "./utils/exportData";
+import { AddonsView } from "./views/AddonsView";
 import { AdminView } from "./views/AdminView";
 import { AgentView } from "./views/AgentView";
 import { AssetView } from "./views/AssetView";
@@ -49,6 +51,7 @@ const VIEW_META: Record<ViewId, [string, string]> = {
   reports: ["Reports Personalizados", "Crie tabelas dinâmicas, aplique filtros, salve modelos e exporte em múltiplos formatos."],
   tasks: ["Tarefas & Deploy", "Histórico de comandos e automações remotas."],
   agent: ["Agente (MSI / APK)", "Baixe o instalador Windows (.msi), Android (.apk) ou copie os comandos."],
+  addons: ["Add-ons & Módulos", "Compliance LGPD, Licenças (SAM), Help Desk, Alertas Proativos, Custódia Digital, Endpoints e Produtividade."],
   admin: ["Administração (Dono do Software)", "Gestão de todos os tenants, onboarding de clientes, logins, tokens e assinaturas."],
   billing: ["Assinatura & Faturamento", "Controle de planos, limites do SaaS, período de carência e webhooks de pagamento (Asaas/Stripe)."],
 };
@@ -92,6 +95,14 @@ export function App() {
   const [dashboardConfig, setDashboardConfig] = useState<DashboardCustomConfig>(DEFAULT_DASHBOARD_CONFIG);
   const [reportTemplates, setReportTemplates] = useState<CustomReportTemplate[]>([]);
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
+  const [selectedAddonId, setSelectedAddonId] = useState<string>("security_compliance");
+  const [selectedAddonTenantId, setSelectedAddonTenantId] = useState<string>("");
+  const [adminInitialTab, setAdminInitialTab] = useState<"tenants" | "addons" | "billing">("tenants");
+  const [addonsCount, setAddonsCount] = useState<number>(0);
+
+  const handleAddonsStateChange = useCallback((state: TenantAddonsState) => {
+    setAddonsCount(state.enabled_ids.length);
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -179,7 +190,12 @@ export function App() {
       setHosts(hs.hosts || []);
       setSettings(st);
       setTasks(ts.tasks || []);
-      if (bil) setBillingStatus(bil);
+      if (bil) {
+        setBillingStatus(bil);
+        if (Array.isArray(bil.enabled_addons)) {
+          setAddonsCount(bil.enabled_addons.length);
+        }
+      }
       setLastRefresh(`Atualizado às ${new Date().toLocaleTimeString("pt-BR")} · auto 15 min`);
       await refreshDiscovery();
       await refreshV2Extras();
@@ -540,10 +556,35 @@ export function App() {
         {view === "agent" && (
           <AgentView settings={settings} onSettingsChange={setSettings} onToast={showToast} />
         )}
+        {view === "addons" && (
+          <AddonsView
+            hosts={hosts}
+            isSuperadmin={isSuperadmin}
+            selectedAddonId={selectedAddonId}
+            onSelectAddon={setSelectedAddonId}
+            selectedTenantId={selectedAddonTenantId}
+            onSelectTenantId={setSelectedAddonTenantId}
+            onOpenHost={openHost}
+            onOpenAdminAddons={(tid) => {
+              setSelectedAddonTenantId(tid);
+              setAdminInitialTab("addons");
+              setView("admin");
+            }}
+            onAddonsStateChange={handleAddonsStateChange}
+            onToast={showToast}
+          />
+        )}
         {view === "admin" && isSuperadmin && (
           <AdminView
             billingStatus={billingStatus}
             onBillingStatusChange={setBillingStatus}
+            initialTab={adminInitialTab}
+            initialAddonTenantId={selectedAddonTenantId || undefined}
+            onOpenAddonModule={(aid, tid) => {
+              setSelectedAddonId(aid);
+              setSelectedAddonTenantId(tid);
+              setView("addons");
+            }}
             onToast={showToast}
           />
         )}

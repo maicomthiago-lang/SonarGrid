@@ -26,6 +26,8 @@ $ApplyFlagPath = Join-Path $DataDir "apply_update.flag"
 $UpdatingFromPath = Join-Path $DataDir "updating_from.json"
 $UpdateCompletedPath = Join-Path $DataDir "update_completed.json"
 $StatusPath = Join-Path $DataDir "agent_status.json"
+$TrayMessagesPath = Join-Path $DataDir "tray_messages.json"
+$UsageMetricsPath = Join-Path $DataDir "usage_metrics.json"
 $LogPath = Join-Path $DataDir "agent.log"
 
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -65,6 +67,12 @@ $itemDownload = New-Object System.Windows.Forms.ToolStripMenuItem("Baixar instal
 $itemDownload.Enabled = $true
 $itemDownload.Font = $fontRegular
 [void]$menu.Items.Add($itemDownload)
+
+$itemTicket = New-Object System.Windows.Forms.ToolStripMenuItem("Abrir chamado de suporte TI...")
+$itemTicket.Enabled = $true
+$itemTicket.Visible = $false
+$itemTicket.Font = $fontRegular
+[void]$menu.Items.Add($itemTicket)
 
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
@@ -106,11 +114,25 @@ $script:downloadStartedAt = [DateTime]::MinValue
 $script:lastDownloadedMsiPath = ""
 $script:lastRemoteCheck = [DateTime]::MinValue
 $script:serverUrl = "https://sonargrid-agent.vercel.app"
+$script:agentToken = ""
+$script:hostId = ""
+$script:helpdeskEnabled = $false
+$script:productivityEnabled = $false
+$script:usageHelperLoaded = $false
+$script:usageDate = (Get-Date).ToString("yyyy-MM-dd")
+$script:usageActiveSec = 0
+$script:usageIdleSec = 0
+$script:usageApps = @{}
+$script:lastUsageSampleAt = [DateTime]::UtcNow
+$script:lastUsageFlushAt = [DateTime]::MinValue
+$script:openPopupForms = New-Object System.Collections.ArrayList
 
 if (Test-Path $ConfigPath) {
     try {
         $cfg = Get-Content -Path $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($cfg.server_url) { $script:serverUrl = ([string]$cfg.server_url).Trim().TrimEnd("/") }
+        if ($cfg.token) { $script:agentToken = ([string]$cfg.token).Trim() }
+        if ($cfg.host_id) { $script:hostId = ([string]$cfg.host_id).Trim() }
     } catch {}
 }
 
@@ -541,8 +563,302 @@ function Trigger-ApplyUpdate {
     }
 }
 
+function Show-SupportTicketDialog {
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = "SonarGrid - Abrir Chamado de Suporte TI"
+    $form.Size = New-Object System.Drawing.Size(440, 390)
+    $form.StartPosition = "CenterScreen"
+    $form.FormBorderStyle = "FixedDialog"
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $false
+    $form.TopMost = $true
+
+    $lblTitle = New-Object System.Windows.Forms.Label
+    $lblTitle.Text = "Assunto do chamado:"
+    $lblTitle.Location = New-Object System.Drawing.Point(16, 14)
+    $lblTitle.AutoSize = $true
+    $form.Controls.Add($lblTitle)
+
+    $txtTitle = New-Object System.Windows.Forms.TextBox
+    $txtTitle.Location = New-Object System.Drawing.Point(16, 36)
+    $txtTitle.Size = New-Object System.Drawing.Size(392, 24)
+    $form.Controls.Add($txtTitle)
+
+    $lblPriority = New-Object System.Windows.Forms.Label
+    $lblPriority.Text = "Prioridade:"
+    $lblPriority.Location = New-Object System.Drawing.Point(16, 70)
+    $lblPriority.AutoSize = $true
+    $form.Controls.Add($lblPriority)
+
+    $cmbPriority = New-Object System.Windows.Forms.ComboBox
+    $cmbPriority.Location = New-Object System.Drawing.Point(16, 92)
+    $cmbPriority.Size = New-Object System.Drawing.Size(185, 24)
+    $cmbPriority.DropDownStyle = "DropDownList"
+    [void]$cmbPriority.Items.AddRange(@("baixa", "media", "alta", "critica"))
+    $cmbPriority.SelectedIndex = 1
+    $form.Controls.Add($cmbPriority)
+
+    $lblCat = New-Object System.Windows.Forms.Label
+    $lblCat.Text = "Categoria:"
+    $lblCat.Location = New-Object System.Drawing.Point(220, 70)
+    $lblCat.AutoSize = $true
+    $form.Controls.Add($lblCat)
+
+    $cmbCat = New-Object System.Windows.Forms.ComboBox
+    $cmbCat.Location = New-Object System.Drawing.Point(220, 92)
+    $cmbCat.Size = New-Object System.Drawing.Size(188, 24)
+    $cmbCat.DropDownStyle = "DropDownList"
+    [void]$cmbCat.Items.AddRange(@("Suporte", "Hardware", "Software", "Rede", "Acesso"))
+    $cmbCat.SelectedIndex = 0
+    $form.Controls.Add($cmbCat)
+
+    $lblDesc = New-Object System.Windows.Forms.Label
+    $lblDesc.Text = "Descreva o problema:"
+    $lblDesc.Location = New-Object System.Drawing.Point(16, 128)
+    $lblDesc.AutoSize = $true
+    $form.Controls.Add($lblDesc)
+
+    $txtDesc = New-Object System.Windows.Forms.TextBox
+    $txtDesc.Location = New-Object System.Drawing.Point(16, 150)
+    $txtDesc.Size = New-Object System.Drawing.Size(392, 140)
+    $txtDesc.Multiline = $true
+    $txtDesc.ScrollBars = "Vertical"
+    $form.Controls.Add($txtDesc)
+
+    $btnSend = New-Object System.Windows.Forms.Button
+    $btnSend.Text = "Enviar chamado"
+    $btnSend.Location = New-Object System.Drawing.Point(278, 304)
+    $btnSend.Size = New-Object System.Drawing.Size(130, 30)
+    $btnSend.DialogResult = [System.Windows.Forms.DialogResult]::OK
+    $form.Controls.Add($btnSend)
+
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text = "Cancelar"
+    $btnCancel.Location = New-Object System.Drawing.Point(180, 304)
+    $btnCancel.Size = New-Object System.Drawing.Size(90, 30)
+    $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
+    $form.Controls.Add($btnCancel)
+
+    $form.AcceptButton = $btnSend
+    $form.CancelButton = $btnCancel
+
+    try {
+        $result = $form.ShowDialog()
+        if ($result -ne [System.Windows.Forms.DialogResult]::OK) { return }
+        $t = $txtTitle.Text.Trim()
+        if ($t.Length -lt 2) {
+            [System.Windows.Forms.MessageBox]::Show("Informe um assunto valido para abrir o chamado.", "SonarGrid", "OK", "Warning") | Out-Null
+            return
+        }
+        $hid = if ($script:hostId) { $script:hostId } else { $env:COMPUTERNAME }
+        $payloadObj = @{
+            host_id = $hid
+            title = $t
+            description = $txtDesc.Text.Trim()
+            priority = [string]$cmbPriority.SelectedItem
+            category = [string]$cmbCat.SelectedItem
+            requester_name = "$env:USERNAME"
+        }
+        $jsonBytes = [System.Text.Encoding]::UTF8.GetBytes(($payloadObj | ConvertTo-Json -Compress))
+        $headers = @{ "Content-Type" = "application/json; charset=utf-8" }
+        if ($script:agentToken) { $headers["X-Agent-Token"] = $script:agentToken }
+        $resp = Invoke-RestMethod -Method Post -Uri "$($script:serverUrl)/api/agent/tickets" -Headers $headers -Body $jsonBytes -TimeoutSec 12
+        $ticketCode = if ($resp.ticket -and $resp.ticket.code) { [string]$resp.ticket.code } else { "OK" }
+        $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+        $notify.BalloonTipTitle = "Chamado aberto com sucesso"
+        $notify.BalloonTipText = "Protocolo: $ticketCode. A equipe de TI foi notificada."
+        $notify.ShowBalloonTip(7000)
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show("Nao foi possivel enviar o chamado: $($_.Exception.Message)", "SonarGrid", "OK", "Error") | Out-Null
+    } finally {
+        $form.Dispose()
+    }
+}
+
+function Show-CorporatePopupForm {
+    param([string]$Title, [string]$Body, [string]$Severity = "info")
+    $pForm = New-Object System.Windows.Forms.Form
+    $pForm.Text = if ($Title) { $Title } else { "Aviso da TI - SonarGrid" }
+    $pForm.Size = New-Object System.Drawing.Size(440, 260)
+    $pForm.StartPosition = "CenterScreen"
+    $pForm.FormBorderStyle = "FixedDialog"
+    $pForm.MaximizeBox = $false
+    $pForm.MinimizeBox = $false
+    $pForm.TopMost = $true
+
+    $banner = New-Object System.Windows.Forms.Label
+    $banner.Text = if ($Title) { $Title } else { "Comunicado da TI" }
+    $banner.Location = New-Object System.Drawing.Point(16, 14)
+    $banner.Size = New-Object System.Drawing.Size(394, 24)
+    $banner.Font = $fontBold
+    $banner.ForeColor = if ($Severity -eq "critical") {
+        [System.Drawing.Color]::Firebrick
+    } elseif ($Severity -eq "warning") {
+        [System.Drawing.Color]::DarkOrange
+    } else {
+        [System.Drawing.Color]::SteelBlue
+    }
+    $pForm.Controls.Add($banner)
+
+    $txtBody = New-Object System.Windows.Forms.TextBox
+    $txtBody.Location = New-Object System.Drawing.Point(16, 46)
+    $txtBody.Size = New-Object System.Drawing.Size(394, 126)
+    $txtBody.Multiline = $true
+    $txtBody.ReadOnly = $true
+    $txtBody.ScrollBars = "Vertical"
+    $txtBody.Text = $Body
+    $pForm.Controls.Add($txtBody)
+
+    $btnOk = New-Object System.Windows.Forms.Button
+    $btnOk.Text = "Ciente / Fechar"
+    $btnOk.Location = New-Object System.Drawing.Point(280, 182)
+    $btnOk.Size = New-Object System.Drawing.Size(130, 30)
+    $btnOk.add_Click({
+        param($s, $ev)
+        $null = $ev
+        $parentF = $s.FindForm()
+        if ($parentF) { $parentF.Close() }
+    })
+    $pForm.Controls.Add($btnOk)
+    $pForm.add_FormClosed({
+        param($s, $ev)
+        $null = $ev
+        try { [void]$script:openPopupForms.Remove($s) } catch {}
+        try { $s.Dispose() } catch {}
+    })
+    [void]$script:openPopupForms.Add($pForm)
+    $pForm.Show()
+}
+
+function Check-CorporatePopupMessages {
+    if (-not (Test-Path $TrayMessagesPath)) { return }
+    try {
+        $raw = Get-Content -Path $TrayMessagesPath -Raw -Encoding UTF8
+        if (-not $raw -or -not $raw.Trim()) { return }
+        $items = @($raw | ConvertFrom-Json)
+        if ($items.Count -eq 0) { return }
+        $toShow = @()
+        $changed = $false
+        foreach ($m in $items) {
+            if ($null -eq $m) { continue }
+            if ($m.shown -eq $false) {
+                $m | Add-Member -NotePropertyName "shown" -NotePropertyValue $true -Force
+                $toShow += @{
+                    title = [string]$m.title
+                    body = [string]$m.body
+                    severity = [string]$m.severity
+                }
+                $changed = $true
+            }
+        }
+        if ($changed) {
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText($TrayMessagesPath, ($items | ConvertTo-Json -Depth 4), $utf8NoBom)
+            foreach ($p in $toShow) {
+                Show-CorporatePopupForm -Title $p.title -Body $p.body -Severity $p.severity
+            }
+        }
+    } catch {}
+}
+
+function Ensure-UsageWin32Helper {
+    if ($script:usageHelperLoaded) { return $true }
+    try {
+        $csCode = @"
+using System;
+using System.Runtime.InteropServices;
+public static class SonarGridWin32Usage {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct LASTINPUTINFO {
+        public uint cbSize;
+        public uint dwTime;
+    }
+    [DllImport("user32.dll")]
+    public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")]
+    public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+    [DllImport("user32.dll")]
+    public static extern bool GetLastInputInfo(ref LASTINPUTINFO plii);
+    public static uint GetIdleSeconds() {
+        LASTINPUTINFO lii = new LASTINPUTINFO();
+        lii.cbSize = (uint)Marshal.SizeOf(typeof(LASTINPUTINFO));
+        if (!GetLastInputInfo(ref lii)) return 0;
+        uint elapsed = unchecked((uint)Environment.TickCount - lii.dwTime);
+        return elapsed / 1000u;
+    }
+}
+"@
+        Add-Type -TypeDefinition $csCode -ErrorAction Stop
+        $script:usageHelperLoaded = $true
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Update-ProductivitySample {
+    if (-not $script:productivityEnabled) { return }
+    if (-not (Ensure-UsageWin32Helper)) { return }
+    $now = [DateTime]::UtcNow
+    $today = (Get-Date).ToString("yyyy-MM-dd")
+    if ($script:usageDate -ne $today) {
+        $script:usageDate = $today
+        $script:usageActiveSec = 0
+        $script:usageIdleSec = 0
+        $script:usageApps = @{}
+    }
+    $dt = [int][Math]::Round(($now - $script:lastUsageSampleAt).TotalSeconds)
+    $script:lastUsageSampleAt = $now
+    if ($dt -le 0) { return }
+    if ($dt -gt 60) { $dt = 60 }
+
+    try {
+        $idleSec = [SonarGridWin32Usage]::GetIdleSeconds()
+        if ($idleSec -ge 300) {
+            $script:usageIdleSec += $dt
+        } else {
+            $script:usageActiveSec += $dt
+            $hwnd = [SonarGridWin32Usage]::GetForegroundWindow()
+            if ($hwnd -ne [IntPtr]::Zero) {
+                $pidOut = [uint32]0
+                [void][SonarGridWin32Usage]::GetWindowThreadProcessId($hwnd, [ref]$pidOut)
+                if ($pidOut -gt 0) {
+                    $proc = Get-Process -Id $pidOut -ErrorAction SilentlyContinue
+                    if ($proc -and $proc.ProcessName) {
+                        $pName = $proc.ProcessName.ToLower().Trim()
+                        if ($pName) {
+                            $prev = if ($script:usageApps.ContainsKey($pName)) { [int]$script:usageApps[$pName] } else { 0 }
+                            $script:usageApps[$pName] = $prev + $dt
+                        }
+                    }
+                }
+            }
+        }
+    } catch {}
+
+    if (($now - $script:lastUsageFlushAt).TotalSeconds -ge 60) {
+        $script:lastUsageFlushAt = $now
+        try {
+            $appsOut = @{}
+            foreach ($entry in ($script:usageApps.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 25)) {
+                $appsOut[$entry.Key] = [int]$entry.Value
+            }
+            $usagePayload = @{
+                date = $script:usageDate
+                active_seconds = [int]$script:usageActiveSec
+                idle_seconds = [int]$script:usageIdleSec
+                top_apps = $appsOut
+                updated_at = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
+            }
+            $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+            [System.IO.File]::WriteAllText($UsageMetricsPath, ($usagePayload | ConvertTo-Json -Depth 4 -Compress), $utf8NoBom)
+        } catch {}
+    }
+}
+
 $itemUpdate.add_Click({ Trigger-ApplyUpdate })
 $itemDownload.add_Click({ Trigger-DownloadInstaller })
+$itemTicket.add_Click({ Show-SupportTicketDialog })
 $itemCheckNow.add_Click({
     $script:lastRemoteCheck = [DateTime]::MinValue
     $script:lastNotifiedVersion = ""
@@ -608,6 +924,7 @@ function Update-TrayState {
     param([bool]$ManualCheck = $false)
 
     Check-DownloadProgress
+    Check-CorporatePopupMessages
 
     $curVer = Get-InstalledAgentVersion
     $verLabel = if ($curVer) { "v$curVer" } else { "" }
@@ -620,8 +937,13 @@ function Update-TrayState {
         try {
             $st = Get-Content -Path $StatusPath -Raw -Encoding UTF8 | ConvertFrom-Json
             if ($st.server_url) { $script:serverUrl = ([string]$st.server_url).Trim().TrimEnd("/") }
+            if ($st.host_id) { $script:hostId = ([string]$st.host_id).Trim() }
+            $script:helpdeskEnabled = [bool]($st.helpdesk_enabled)
+            $script:productivityEnabled = [bool]($st.productivity_enabled)
         } catch {}
     }
+    $itemTicket.Visible = $script:helpdeskEnabled
+    Update-ProductivitySample
 
     if ($agentProc) {
         $itemStatus.Text = "SonarGrid Agent $verLabel - Online".Trim()

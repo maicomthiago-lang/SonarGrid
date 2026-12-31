@@ -14,13 +14,15 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import parse_qs
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+import addons
 import auth
 import billing
 import database as db
@@ -45,7 +47,7 @@ APK_GITHUB_RELEASE_URL = os.environ.get(
 # v1: Foco em inventário e descoberta de rede (execução remota desabilitada por padrão no SaaS)
 ENABLE_REMOTE_TASKS = os.environ.get("SONARGRID_ENABLE_REMOTE_TASKS", "false").strip().lower() in ("1", "true", "yes")
 
-APP_VERSION = "3.4.18"
+APP_VERSION = "3.4.19"
 
 app = FastAPI(title="SonarGrid API", version=APP_VERSION)
 
@@ -70,6 +72,7 @@ BILLING_EXEMPT_PREFIXES = (
     "/api/agent",
     "/api/settings",
     "/api/license",
+    "/api/public/",
 )
 
 # Rotas da API acessíveis sem sessão do console (agentes usam X-Agent-Token próprio)
@@ -78,8 +81,10 @@ AUTH_PUBLIC_PREFIXES = (
     "/api/auth/",
     "/api/webhooks/",
     "/api/license/",
+    "/api/public/",
     "/api/agent/heartbeat",
     "/api/agent/discovery",
+    "/api/agent/tickets",
     "/api/agent/tasks/",
     "/api/agent/latest",
 )
@@ -956,6 +961,16 @@ def agent_heartbeat(payload: HeartbeatPayload, request: Request):
         scan_req = db.claim_pending_scan_request(data["host_id"])
         if scan_req:
             out["scan_request"] = scan_req
+    except Exception:
+        pass
+    try:
+        addon_hb = addons.process_heartbeat_addons(
+            tenant_id,
+            res.get("host_id") or data["host_id"],
+            data,
+        )
+        if addon_hb:
+            out.update(addon_hb)
     except Exception:
         pass
     return out
@@ -2152,6 +2167,7 @@ def _issue_and_save_license(tenant_id: str) -> Optional[Dict[str, Any]]:
         expires_at=expires_at,
         db_mode=db_mode,
         db_ref=str(db_ref or ""),
+        addons=access.get("enabled_addons") or [],
     )
     return db.update_tenant_db_and_license(
         tenant_id,
@@ -2180,11 +2196,17 @@ def api_admin_overview(request: Request):
     canceled_subs = sum(1 for t in tenants if t.get("subscription_status") in ("canceled", "none"))
     total_hosts = sum(int(t.get("hosts_count") or 0) for t in tenants)
     mrr_cents = 0
+    addons_mrr_cents = 0
+    total_active_addons = 0
     for t in tenants:
+        t_addons_cents = int(t.get("addons_monthly_cents") or 0)
+        total_active_addons += int(t.get("addons_count") or 0)
         if t.get("subscription_status") == "active":
             price = int(t.get("price_cents") or 0)
             cycle = t.get("billing_cycle") or "monthly"
             mrr_cents += int(price / 12) if cycle == "yearly" else price
+            mrr_cents += t_addons_cents
+            addons_mrr_cents += t_addons_cents
     return {
         "total_tenants": total_tenants,
         "active_tenants": active_subs,
@@ -2194,6 +2216,8 @@ def api_admin_overview(request: Request):
         "total_hosts": total_hosts,
         "total_users": len(users),
         "mrr_cents": mrr_cents,
+        "addons_mrr_cents": addons_mrr_cents,
+        "total_active_addons": total_active_addons,
     }
 
 
@@ -3194,6 +3218,516 @@ def api_updates_apply(request: Request, payload: Dict[str, Any] = Body(default={
         "message": msg,
         "tasks": queued_tasks,
     }
+
+
+# -----------------------------
+# Add-ons SaaS (1-7) & Marketplace 1-Clique
+# -----------------------------
+
+
+def _resolve_tenant_id(request: Request, explicit_tenant_id: Optional[str] = None) -> str:
+    clean_explicit = (explicit_tenant_id or "").strip()
+    if auth.is_auth_disabled() or not auth.is_auth_enforced():
+        return clean_explicit or (getattr(request.state, "tenant_id", None) or "default")
+    role = getattr(request.state, "role", "tenant_admin")
+    if role == "superadmin" and clean_explicit:
+        return clean_explicit
+    return (getattr(request.state, "tenant_id", None) or "default").strip() or "default"
+
+
+def _require_addon_access(request: Request, addon_id: str, explicit_tenant_id: Optional[str] = None) -> str:
+    tid = _resolve_tenant_id(request, explicit_tenant_id)
+    if not addons.is_addon_enabled(tid, addon_id):
+        raise HTTPException(
+            status_code=403,
+            detail=f"O add-on '{addon_id}' não está habilitado para este tenant. Ative em Administração > Add-ons (1 Clique).",
+        )
+    return tid
+
+
+def _actor_username(request: Request) -> str:
+    return str(getattr(request.state, "username", None) or "admin")
+
+
+class AdminCatalogAddonPatch(BaseModel):
+    price_cents: Optional[int] = Field(default=None, ge=0, le=100_000_000)
+    name: Optional[str] = Field(default=None, max_length=140)
+    description: Optional[str] = Field(default=None, max_length=500)
+
+
+class AdminToggleTenantAddonPayload(BaseModel):
+    enabled: bool
+    custom_price_cents: Optional[int] = Field(default=None, ge=0, le=100_000_000)
+    clear_custom_price: bool = False
+
+
+class AdminBulkAddonsPayload(BaseModel):
+    enabled: bool
+
+
+class AgentTicketPayload(BaseModel):
+    host_id: str = Field(..., min_length=1, max_length=128)
+    title: str = Field(..., min_length=2, max_length=180)
+    description: str = Field(default="", max_length=4000)
+    priority: str = Field(default="media", max_length=20)
+    category: str = Field(default="Suporte", max_length=60)
+    requester_name: str = Field(default="", max_length=120)
+    requester_email: str = Field(default="", max_length=160)
+
+
+@app.get("/api/admin/addons")
+def api_admin_list_addons_catalog(request: Request):
+    _require_superadmin(request)
+    return {"catalog": addons.list_catalog()}
+
+
+@app.patch("/api/admin/addons/catalog/{addon_id}")
+def api_admin_update_addon_catalog(addon_id: str, payload: AdminCatalogAddonPatch, request: Request):
+    _require_superadmin(request)
+    updated = addons.update_catalog_addon(
+        addon_id,
+        price_cents=payload.price_cents,
+        name=payload.name,
+        description=payload.description,
+    )
+    if not updated:
+        raise HTTPException(status_code=404, detail="Add-on não encontrado no catálogo.")
+    billing.invalidate_subscription_cache()
+    return {"ok": True, "addon": updated}
+
+
+@app.get("/api/admin/tenants/{tenant_id}/addons")
+def api_admin_get_tenant_addons(tenant_id: str, request: Request):
+    _require_superadmin(request)
+    if not db.get_tenant(tenant_id):
+        raise HTTPException(status_code=404, detail="Tenant não encontrado.")
+    return addons.get_tenant_addons_state(tenant_id)
+
+
+@app.post("/api/admin/tenants/{tenant_id}/addons/{addon_id}")
+def api_admin_toggle_tenant_addon(
+    tenant_id: str,
+    addon_id: str,
+    payload: AdminToggleTenantAddonPayload,
+    request: Request,
+):
+    _require_superadmin(request)
+    if not db.get_tenant(tenant_id):
+        raise HTTPException(status_code=404, detail="Tenant não encontrado.")
+    try:
+        state = addons.set_tenant_addon(
+            tenant_id,
+            addon_id,
+            enabled=payload.enabled,
+            custom_price_cents=payload.custom_price_cents,
+            enabled_by=_actor_username(request),
+            clear_custom_price=payload.clear_custom_price,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    billing.invalidate_subscription_cache(tenant_id)
+    try:
+        _issue_and_save_license(tenant_id)
+    except Exception:
+        pass
+    return {"ok": True, **state}
+
+
+@app.post("/api/admin/tenants/{tenant_id}/addons-bulk")
+def api_admin_bulk_tenant_addons(tenant_id: str, payload: AdminBulkAddonsPayload, request: Request):
+    _require_superadmin(request)
+    if not db.get_tenant(tenant_id):
+        raise HTTPException(status_code=404, detail="Tenant não encontrado.")
+    state = addons.bulk_set_tenant_addons(
+        tenant_id,
+        enabled=payload.enabled,
+        enabled_by=_actor_username(request),
+    )
+    billing.invalidate_subscription_cache(tenant_id)
+    try:
+        _issue_and_save_license(tenant_id)
+    except Exception:
+        pass
+    return {"ok": True, **state}
+
+
+@app.get("/api/addons/my")
+def api_addons_my(request: Request, tenant_id: Optional[str] = Query(default=None)):
+    tid = _resolve_tenant_id(request, tenant_id)
+    return addons.get_tenant_addons_state(tid)
+
+
+# --- Add-on 1: Segurança, Compliance & Auditoria LGPD ---
+
+@app.get("/api/addons/compliance")
+def api_addon_compliance_get(request: Request, tenant_id: Optional[str] = Query(default=None)):
+    tid = _require_addon_access(request, "security_compliance", tenant_id)
+    return addons.evaluate_compliance(tid)
+
+
+@app.post("/api/addons/compliance/policy")
+def api_addon_compliance_policy(
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "security_compliance", tenant_id)
+    policy = addons.save_compliance_policy(tid, payload)
+    return {"ok": True, "policy": policy}
+
+
+# --- Add-on 2: Gestão de Licenças & Contratos (SAM) ---
+
+@app.get("/api/addons/licenses")
+def api_addon_licenses_list(request: Request, tenant_id: Optional[str] = Query(default=None)):
+    tid = _require_addon_access(request, "license_management", tenant_id)
+    return addons.list_licenses(tid)
+
+
+@app.post("/api/addons/licenses")
+def api_addon_licenses_create(
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "license_management", tenant_id)
+    try:
+        lic = addons.create_license(tid, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "license": lic}
+
+
+@app.patch("/api/addons/licenses/{lic_id}")
+def api_addon_licenses_update(
+    lic_id: str,
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "license_management", tenant_id)
+    if not addons.update_license(tid, lic_id, payload):
+        raise HTTPException(status_code=404, detail="Licença não encontrada.")
+    return {"ok": True}
+
+
+@app.delete("/api/addons/licenses/{lic_id}")
+def api_addon_licenses_delete(
+    lic_id: str,
+    request: Request,
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "license_management", tenant_id)
+    if not addons.delete_license(tid, lic_id):
+        raise HTTPException(status_code=404, detail="Licença não encontrada.")
+    return {"ok": True}
+
+
+# --- Add-on 3: Help Desk / Chamados Integrados ao Ativo ---
+
+@app.get("/api/addons/tickets")
+def api_addon_tickets_list(
+    request: Request,
+    status: str = Query(default=""),
+    host_id: str = Query(default=""),
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "helpdesk_tickets", tenant_id)
+    return addons.list_tickets(tid, status_filter=status, host_id=host_id)
+
+
+@app.get("/api/addons/tickets/{ticket_id}")
+def api_addon_tickets_detail(
+    ticket_id: str,
+    request: Request,
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "helpdesk_tickets", tenant_id)
+    detail = addons.get_ticket_detail(tid, ticket_id)
+    if not detail:
+        raise HTTPException(status_code=404, detail="Chamado não encontrado.")
+    return detail
+
+
+@app.post("/api/addons/tickets")
+def api_addon_tickets_create(
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "helpdesk_tickets", tenant_id)
+    try:
+        ticket = addons.create_ticket(tid, payload, source="web")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "ticket": ticket}
+
+
+@app.patch("/api/addons/tickets/{ticket_id}")
+def api_addon_tickets_update(
+    ticket_id: str,
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "helpdesk_tickets", tenant_id)
+    updated = addons.update_ticket(tid, ticket_id, payload)
+    if not updated:
+        raise HTTPException(status_code=404, detail="Chamado não encontrado.")
+    return {"ok": True, "ticket": updated}
+
+
+@app.post("/api/addons/tickets/{ticket_id}/comments")
+def api_addon_tickets_comment(
+    ticket_id: str,
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "helpdesk_tickets", tenant_id)
+    body = str(payload.get("body") or "").strip()
+    if not body:
+        raise HTTPException(status_code=400, detail="Informe o texto do comentário.")
+    role = str(getattr(request.state, "role", "agent"))
+    comment = addons.add_ticket_comment(tid, ticket_id, author=_actor_username(request), role=role, body=body)
+    if not comment:
+        raise HTTPException(status_code=404, detail="Chamado não encontrado.")
+    return {"ok": True, "comment": comment}
+
+
+@app.delete("/api/addons/tickets/{ticket_id}")
+def api_addon_tickets_delete(
+    ticket_id: str,
+    request: Request,
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "helpdesk_tickets", tenant_id)
+    if not addons.delete_ticket(tid, ticket_id):
+        raise HTTPException(status_code=404, detail="Chamado não encontrado.")
+    return {"ok": True}
+
+
+@app.post("/api/agent/tickets", dependencies=[Depends(verify_agent_token)])
+def api_agent_create_ticket(payload: AgentTicketPayload, request: Request):
+    tenant_id = getattr(request.state, "agent_tenant_id", None) or request.headers.get("x-tenant-id", "default").strip() or "default"
+    if not addons.is_addon_enabled(tenant_id, "helpdesk_tickets"):
+        raise HTTPException(status_code=403, detail="Módulo Help Desk não está habilitado para este tenant.")
+    try:
+        ticket = addons.create_ticket(tenant_id, payload.model_dump(), source="agent_tray")
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "ticket": ticket}
+
+
+# --- Add-on 4: Alertas Proativos (WhatsApp, Teams, Telegram, Webhook) ---
+
+@app.get("/api/addons/alerts")
+def api_addon_alerts_get(
+    request: Request,
+    limit: int = Query(default=80, ge=1, le=300),
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "proactive_alerts", tenant_id)
+    return {
+        "config": addons.get_alerts_config(tid),
+        **addons.list_alert_events(tid, limit=limit),
+    }
+
+
+@app.post("/api/addons/alerts/config")
+def api_addon_alerts_config(
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "proactive_alerts", tenant_id)
+    try:
+        cfg = addons.save_alerts_config(tid, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "config": cfg}
+
+
+@app.post("/api/addons/alerts/scan")
+def api_addon_alerts_scan(request: Request, tenant_id: Optional[str] = Query(default=None)):
+    tid = _require_addon_access(request, "proactive_alerts", tenant_id)
+    return {"ok": True, **addons.scan_all_tenant_alerts(tid)}
+
+
+@app.post("/api/addons/alerts/test")
+def api_addon_alerts_test(request: Request, tenant_id: Optional[str] = Query(default=None)):
+    tid = _require_addon_access(request, "proactive_alerts", tenant_id)
+    return {"ok": True, **addons.send_test_alert(tid)}
+
+
+@app.post("/api/addons/alerts/{event_id}/ack")
+def api_addon_alerts_ack(
+    event_id: int,
+    request: Request,
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "proactive_alerts", tenant_id)
+    if not addons.ack_alert_event(tid, event_id):
+        raise HTTPException(status_code=404, detail="Evento de alerta não encontrado.")
+    return {"ok": True}
+
+
+# --- Add-on 5: Termo de Custódia Digital & Ciclo Patrimonial ---
+
+@app.get("/api/addons/custody")
+def api_addon_custody_list(request: Request, tenant_id: Optional[str] = Query(default=None)):
+    tid = _require_addon_access(request, "asset_custody", tenant_id)
+    return addons.list_custody_terms(tid)
+
+
+@app.post("/api/addons/custody")
+def api_addon_custody_create(
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "asset_custody", tenant_id)
+    try:
+        term = addons.create_custody_term(tid, payload, created_by=_actor_username(request))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "term": term}
+
+
+@app.patch("/api/addons/custody/{term_id}")
+def api_addon_custody_update(
+    term_id: str,
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "asset_custody", tenant_id)
+    status_val = str(payload.get("status") or "").strip()
+    if not addons.update_custody_status(tid, term_id, status_val):
+        raise HTTPException(status_code=404, detail="Termo não encontrado ou status inválido.")
+    return {"ok": True}
+
+
+@app.delete("/api/addons/custody/{term_id}")
+def api_addon_custody_delete(
+    term_id: str,
+    request: Request,
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "asset_custody", tenant_id)
+    if not addons.delete_custody_term(tid, term_id):
+        raise HTTPException(status_code=404, detail="Termo não encontrado.")
+    return {"ok": True}
+
+
+@app.get("/api/public/custody/{sign_token}")
+def api_public_custody_get(sign_token: str):
+    term = addons.get_custody_by_token(sign_token)
+    if not term:
+        raise HTTPException(status_code=404, detail="Termo de custódia não encontrado.")
+    return term
+
+
+@app.get("/custody/{sign_token}", response_class=HTMLResponse)
+def page_public_custody(sign_token: str):
+    term = addons.get_custody_by_token(sign_token)
+    if not term:
+        return HTMLResponse(
+            "<!doctype html><html lang='pt-BR'><body style='font-family:sans-serif;background:#0f172a;color:#e2e8f0;padding:48px;text-align:center'><h1>Termo não encontrado</h1><p>Verifique o link de assinatura.</p></body></html>",
+            status_code=404,
+        )
+    return HTMLResponse(addons.render_custody_html(term))
+
+
+@app.post("/custody/{sign_token}/sign", response_class=HTMLResponse)
+async def page_public_custody_sign(sign_token: str, request: Request):
+    term = addons.get_custody_by_token(sign_token)
+    if not term:
+        return HTMLResponse(
+            "<!doctype html><html lang='pt-BR'><body style='font-family:sans-serif;background:#0f172a;color:#e2e8f0;padding:48px;text-align:center'><h1>Termo não encontrado</h1></body></html>",
+            status_code=404,
+        )
+    raw_body = (await request.body()).decode("utf-8", errors="ignore")
+    parsed = parse_qs(raw_body, keep_blank_values=True)
+    signer_name = (parsed.get("signer_name") or [""])[0].strip()
+    signer_doc = (parsed.get("signer_doc") or [""])[0].strip()
+    forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+    client_ip = forwarded or (request.client.host if request.client else "")
+    try:
+        signed_term = addons.sign_custody_by_token(sign_token, signer_name, signer_doc, client_ip=client_ip)
+    except ValueError as exc:
+        return HTMLResponse(addons.render_custody_html(term, error_msg=str(exc)), status_code=400)
+    return HTMLResponse(addons.render_custody_html(signed_term, just_signed=True))
+
+
+# --- Add-on 6: Controle de Endpoints (Bloqueio USB, Energia & Pop-ups) ---
+
+@app.get("/api/addons/endpoint-control")
+def api_addon_endpoint_control_list(request: Request, tenant_id: Optional[str] = Query(default=None)):
+    tid = _require_addon_access(request, "endpoint_control", tenant_id)
+    return addons.list_endpoint_control(tid)
+
+
+@app.post("/api/addons/endpoint-control/policies")
+def api_addon_endpoint_control_policy_upsert(
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "endpoint_control", tenant_id)
+    try:
+        policy = addons.upsert_endpoint_policy(tid, payload, updated_by=_actor_username(request))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "policy": policy}
+
+
+@app.delete("/api/addons/endpoint-control/policies/{policy_id}")
+def api_addon_endpoint_control_policy_delete(
+    policy_id: str,
+    request: Request,
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "endpoint_control", tenant_id)
+    if not addons.delete_endpoint_policy(tid, policy_id):
+        raise HTTPException(status_code=404, detail="Política não encontrada.")
+    return {"ok": True}
+
+
+@app.post("/api/addons/endpoint-control/popup")
+def api_addon_endpoint_control_popup(
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "endpoint_control", tenant_id)
+    try:
+        msg = addons.queue_endpoint_popup(tid, payload, created_by=_actor_username(request))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "message": msg}
+
+
+@app.post("/api/addons/endpoint-control/wol")
+def api_addon_endpoint_control_wol(
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "endpoint_control", tenant_id)
+    try:
+        wol = addons.queue_endpoint_wol(tid, payload, created_by=_actor_username(request))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "wol": wol}
+
+
+# --- Add-on 7: Produtividade & Uso Real de Softwares ---
+
+@app.get("/api/addons/productivity")
+def api_addon_productivity_overview(request: Request, tenant_id: Optional[str] = Query(default=None)):
+    tid = _require_addon_access(request, "productivity_usage", tenant_id)
+    return addons.get_productivity_overview(tid)
 
 
 @app.get("/api/health")

@@ -9,6 +9,7 @@ export type ViewId =
   | "reports"
   | "tasks"
   | "agent"
+  | "addons"
   | "admin"
   | "billing";
 
@@ -184,6 +185,7 @@ export interface Host {
   last_seen?: number;
   status: "online" | "offline";
   has_agent: boolean;
+  tenant_id?: string;
   inventory?: HostInventory;
   extra?: Record<string, unknown>;
 }
@@ -462,6 +464,9 @@ export interface BillingStatus {
     max_assets?: number;
     max_users?: number;
   };
+  enabled_addons?: string[];
+  addons_monthly_cents?: number;
+  total_monthly_cents?: number;
 }
 
 export interface BillingEvent {
@@ -481,6 +486,8 @@ export interface AdminOverview {
   total_hosts: number;
   total_users: number;
   mrr_cents: number;
+  addons_mrr_cents?: number;
+  total_active_addons?: number;
 }
 
 export interface TenantItem {
@@ -513,6 +520,47 @@ export interface TenantItem {
   license_token?: string;
   license_expires_at?: number | null;
   license_issued_at?: number | null;
+  enabled_addons?: string[];
+  addons_count?: number;
+  addons_monthly_cents?: number;
+}
+
+export interface AddonCatalogItem {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  icon: string;
+  price_cents: number;
+  billing_type: string;
+  sort_order: number;
+  is_active: boolean;
+}
+
+export interface TenantAddonItem {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  icon: string;
+  price_cents: number;
+  billing_type: string;
+  sort_order: number;
+  enabled: boolean;
+  custom_price_cents: number | null;
+  effective_price_cents: number;
+  monthly_cost_cents: number;
+  enabled_at?: number | null;
+  enabled_by?: string;
+  updated_at?: number | null;
+}
+
+export interface TenantAddonsState {
+  tenant_id: string;
+  assets_count: number;
+  items: TenantAddonItem[];
+  enabled_ids: string[];
+  addons_monthly_cents: number;
 }
 
 export interface TenantUser {

@@ -114,6 +114,9 @@ def _extract_cookie(headers: Dict[str, str], name: str) -> str:
 
 class SonarGridTestSuite(unittest.TestCase):
     def setUp(self) -> None:
+        import ratelimit as _rl
+        _rl.reset_memory_limits()
+        billing.invalidate_subscription_cache()
         self.db_file = Path(tempfile.mkdtemp(prefix="sg_case_")) / "case.db"
         db.DB_PATH = self.db_file
         db._HOST_LIST_COLS_CACHE.clear()
@@ -675,9 +678,233 @@ class SonarGridTestSuite(unittest.TestCase):
         ):
             self.assertIn(token, text)
 
+        # Verifica hooks dos Add-ons (Help Desk, Pop-ups corporativos, Produtividade)
+        for token in (
+            "Show-SupportTicketDialog",
+            "Check-CorporatePopupMessages",
+            "usage_metrics.json",
+        ):
+            self.assertIn(token, text)
+
         # Verifica que /download/SonarGridAgent.msi responde sem exigir cookie de autenticacao
         code, _, _ = asgi_request("GET", "/download/SonarGridAgent.msi")
         self.assertIn(code, (200, 302))
+
+    def test_addons_one_click_activation_billing_and_all_seven_modules(self) -> None:
+        import tenant_db
+
+        master_token = db.get_agent_token()
+        code, hdrs, _ = asgi_request(
+            "POST",
+            "/api/auth/setup",
+            {"username": "owner", "password": "OwnerPassword123!", "agent_token": master_token},
+        )
+        self.assertEqual(code, 200)
+        owner_cookie = hdrs["set-cookie"].split(";", 1)[0]
+
+        # Cria tenant comercial ativo
+        code, _, res_t = asgi_request(
+            "POST",
+            "/api/admin/tenants",
+            {
+                "name": "Acme Addons",
+                "slug": "acme-addons",
+                "plan_id": "pro_monthly",
+                "status": "active",
+                "period_days": 30,
+                "db_mode": "dedicated_schema",
+                "admin_username": "acme_admin",
+                "admin_password": "AcmePassword123!",
+            },
+            headers={"Cookie": owner_cookie},
+        )
+        self.assertEqual(code, 200)
+        tid = res_t["tenant"]["id"]
+        tok_t = res_t["tenant"]["agent_token"]
+
+        code, hdrs_t, _ = asgi_request(
+            "POST",
+            "/api/auth/login",
+            {"username": "acme_admin", "password": "AcmePassword123!"},
+        )
+        self.assertEqual(code, 200)
+        cookie_t = hdrs_t["set-cookie"].split(";", 1)[0]
+
+        # 1) Catalogo tem exatamente os 7 add-ons (sem add-on 8 remote_access)
+        code, _, cat_res = asgi_request("GET", "/api/admin/addons", headers={"Cookie": owner_cookie})
+        self.assertEqual(code, 200)
+        cat_ids = [c["id"] for c in cat_res["catalog"]]
+        self.assertEqual(len(cat_ids), 7)
+        self.assertNotIn("remote_access", cat_ids)
+
+        # 2) Antes da ativacao, todas as rotas de add-ons retornam 403
+        for path in (
+            "/api/addons/compliance",
+            "/api/addons/licenses",
+            "/api/addons/tickets",
+            "/api/addons/alerts",
+            "/api/addons/custody",
+            "/api/addons/endpoint-control",
+            "/api/addons/productivity",
+        ):
+            code, _, _ = asgi_request("GET", path, headers={"Cookie": cookie_t})
+            self.assertEqual(code, 403, f"Expected 403 before enabling for {path}")
+
+        # 3) Ativacao em 1 clique + billing/MRR/licenca SG-LIC
+        code, _, tog = asgi_request(
+            "POST",
+            f"/api/admin/tenants/{tid}/addons/security_compliance",
+            {"enabled": True},
+            headers={"Cookie": owner_cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertIn("security_compliance", tog["enabled_ids"])
+        self.assertEqual(tog["addons_monthly_cents"], 14900)
+
+        code, _, ov = asgi_request("GET", "/api/admin/overview", headers={"Cookie": owner_cookie})
+        self.assertEqual(code, 200)
+        self.assertGreaterEqual(ov["addons_mrr_cents"], 14900)
+        self.assertGreaterEqual(ov["total_active_addons"], 1)
+
+        t_info = db.get_tenant(tid)
+        lic_check = tenant_db.verify_license_token(t_info["license_token"])
+        self.assertTrue(lic_check["valid"])
+        self.assertIn("security_compliance", lic_check["addons"])
+
+        # 4) Ativa todos os 7 em 1 clique (bulk)
+        code, _, bulk = asgi_request(
+            "POST",
+            f"/api/admin/tenants/{tid}/addons-bulk",
+            {"enabled": True},
+            headers={"Cookie": owner_cookie},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(len(bulk["enabled_ids"]), 7)
+
+        # Heartbeat com inventario para exercitar compliance, alertas, endpoints e produtividade
+        code, _, hb = asgi_request(
+            "POST",
+            "/api/agent/heartbeat",
+            {
+                "host_id": "acme-pc-01",
+                "hostname": "ACME-NB-01",
+                "ip_address": "10.10.0.15",
+                "os_name": "Windows 11 Pro",
+                "cpu_pct": 95.0,
+                "ram_pct": 80.0,
+                "disk_pct": 60.0,
+                "logged_user": "maria.silva",
+                "inventory": {
+                    "antivirus": "",
+                    "antivirus_status": "disabled",
+                    "disks": [{"mountpoint": "C:", "type": "FIXED", "bitlocker": "off"}],
+                    "installed_software": [{"name": "uTorrent 3.5", "version": "3.5"}],
+                },
+                "extra": {
+                    "usage_metrics": {
+                        "date": "2026-12-31",
+                        "active_seconds": 3600,
+                        "idle_seconds": 600,
+                        "top_apps": {"chrome": 2400, "excel": 1200},
+                    }
+                },
+            },
+            headers={"X-Agent-Token": tok_t},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(len(hb.get("addons") or []), 7)
+        self.assertIn("endpoint_control", hb)
+
+        # Add-on 1: Compliance LGPD
+        code, _, comp = asgi_request("GET", "/api/addons/compliance", headers={"Cookie": cookie_t})
+        self.assertEqual(code, 200)
+        self.assertGreaterEqual(comp["summary"]["no_bitlocker"], 1)
+        self.assertGreaterEqual(comp["summary"]["forbidden_software_hits"], 1)
+
+        # Add-on 2: Licencas SAM
+        code, _, lic = asgi_request(
+            "POST",
+            "/api/addons/licenses",
+            {"software_name": "uTorrent", "seats_purchased": 1, "unit_cost_cents": 5000, "billing_cycle": "monthly"},
+            headers={"Cookie": cookie_t},
+        )
+        self.assertEqual(code, 200)
+        self.assertTrue(lic["ok"])
+
+        # Add-on 3: Help Desk via agente (bandeja Windows)
+        code, _, atk = asgi_request(
+            "POST",
+            "/api/agent/tickets",
+            {"host_id": "acme-pc-01", "title": "Impressora sem rede", "priority": "high"},
+            headers={"X-Agent-Token": tok_t},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(atk["ticket"]["source"], "agent_tray")
+        self.assertEqual(atk["ticket"]["host_id"], "acme-pc-01")
+
+        # Add-on 4: Alertas Proativos
+        code, _, alerts = asgi_request("GET", "/api/addons/alerts", headers={"Cookie": cookie_t})
+        self.assertEqual(code, 200)
+        self.assertGreaterEqual(len(alerts["events"]), 1)
+
+        # Add-on 5: Termo de Custodia Digital + pagina publica + assinatura POST form-urlencoded
+        code, _, cst = asgi_request(
+            "POST",
+            "/api/addons/custody",
+            {"host_id": "acme-pc-01", "term_type": "entrega", "employee_name": "Maria Silva", "employee_doc": "123.456.789-00"},
+            headers={"Cookie": cookie_t},
+        )
+        self.assertEqual(code, 200)
+        sign_token = cst["term"]["sign_token"]
+
+        code, _, html_get = asgi_request("GET", f"/custody/{sign_token}")
+        self.assertEqual(code, 200)
+        self.assertIn("<form", str(html_get))
+        self.assertNotIn("<script", str(html_get).lower())
+
+        import addons as _addons
+        signed = _addons.sign_custody_by_token(sign_token, "Maria Silva", "123.456.789-00", client_ip="10.10.0.15")
+        self.assertEqual(signed["status"], "signed")
+        self.assertTrue(len(signed["signature_hash"]) == 64)
+
+        # Add-on 6: Controle de Endpoints + aplicacao local no agente
+        code, _, pol = asgi_request(
+            "POST",
+            "/api/addons/endpoint-control/policies",
+            {"scope_type": "tenant", "usb_storage": "block", "auto_shutdown_time": "23:30"},
+            headers={"Cookie": cookie_t},
+        )
+        self.assertEqual(code, 200)
+        code, _, pop = asgi_request(
+            "POST",
+            "/api/addons/endpoint-control/popup",
+            {"title": "Manutencao", "body": "Salve seus arquivos.", "target_type": "all"},
+            headers={"Cookie": cookie_t},
+        )
+        self.assertEqual(code, 200)
+
+        code, _, hb2 = asgi_request(
+            "POST",
+            "/api/agent/heartbeat",
+            {"host_id": "acme-pc-01", "hostname": "ACME-NB-01"},
+            headers={"X-Agent-Token": tok_t},
+        )
+        self.assertEqual(code, 200)
+        directives = hb2["endpoint_control"]
+        self.assertEqual(directives["usb_storage"], "block")
+        self.assertEqual(directives["auto_shutdown_time"], "23:30")
+        self.assertGreaterEqual(len(directives["popup_messages"]), 1)
+
+        tmp_state = Path(tempfile.mkdtemp(prefix="sg_ep_"))
+        applied = sg_agent._apply_endpoint_control_directives(directives, tmp_state)
+        self.assertTrue(applied["usb_changed"])
+        self.assertGreaterEqual(applied["popups_added"], 1)
+        self.assertTrue((tmp_state / "tray_messages.json").exists())
+
+        # Add-on 7: Produtividade
+        code, _, prod = asgi_request("GET", "/api/addons/productivity", headers={"Cookie": cookie_t})
+        self.assertEqual(code, 200)
+        self.assertGreaterEqual(prod["summary"]["total_active_seconds"], 3600)
 
 
 if __name__ == "__main__":

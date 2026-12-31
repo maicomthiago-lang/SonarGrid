@@ -11,12 +11,14 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   Terminal,
   Trash2,
   Users,
   X,
 } from "lucide-react";
 import { api } from "../api";
+import { AdminAddonsTab } from "../components/AdminAddonsTab";
 import type { AdminOverview, BillingPlan, BillingStatus, TenantItem, TenantUser } from "../types";
 import { formatBRL, formatTime } from "../utils";
 import { BillingView } from "./BillingView";
@@ -81,13 +83,20 @@ function slugify(raw: string): string {
 export function AdminView({
   billingStatus,
   onBillingStatusChange,
+  onOpenAddonModule,
+  initialTab,
+  initialAddonTenantId,
   onToast,
 }: {
   billingStatus: BillingStatus | null;
   onBillingStatusChange: (s: BillingStatus) => void;
+  onOpenAddonModule?: (addonId: string, tenantId: string) => void;
+  initialTab?: "tenants" | "addons" | "billing";
+  initialAddonTenantId?: string;
   onToast: (msg: string) => void;
 }) {
-  const [tab, setTab] = useState<"tenants" | "billing">("tenants");
+  const [tab, setTab] = useState<"tenants" | "addons" | "billing">(initialTab || "tenants");
+  const [addonTenantId, setAddonTenantId] = useState<string>(initialAddonTenantId || "default");
   const [overview, setOverview] = useState<AdminOverview | null>(null);
   const [tenants, setTenants] = useState<TenantItem[]>([]);
   const [plans, setPlans] = useState<BillingPlan[]>([]);
@@ -547,6 +556,18 @@ export function AdminView({
           </button>
           <button
             type="button"
+            onClick={() => setTab("addons")}
+            className={`flex items-center gap-2 rounded-md px-3.5 py-1.5 text-sm font-medium transition ${
+              tab === "addons"
+                ? "bg-emerald-500/15 text-emerald-400"
+                : "text-slate-400 hover:text-white"
+            }`}
+          >
+            <Sparkles size={15} />
+            Add-ons (1 Clique)
+          </button>
+          <button
+            type="button"
             onClick={() => setTab("billing")}
             className={`flex items-center gap-2 rounded-md px-3.5 py-1.5 text-sm font-medium transition ${
               tab === "billing"
@@ -575,7 +596,20 @@ export function AdminView({
         )}
       </div>
 
-      {tab === "billing" ? (
+      {tab === "addons" ? (
+        <AdminAddonsTab
+          tenants={tenants}
+          initialTenantId={addonTenantId}
+          onTenantsReload={async () => {
+            await loadAll();
+            api<BillingStatus>("/api/billing/status")
+              .then((bil) => onBillingStatusChange(bil))
+              .catch(() => {});
+          }}
+          onOpenModule={(aid, tid) => onOpenAddonModule?.(aid, tid)}
+          onToast={onToast}
+        />
+      ) : tab === "billing" ? (
         <BillingView
           status={billingStatus}
           onStatusChange={onBillingStatusChange}
@@ -678,9 +712,26 @@ export function AdminView({
                           <span className="font-medium text-slate-200">{t.plan_name}</span>
                           {tenantStatusBadge(t.subscription_status, t.is_active)}
                         </div>
-                        <div className="text-[11px] text-slate-500">
-                          {formatCents(t.price_cents)}
-                          {t.billing_cycle === "yearly" ? "/ano" : t.billing_cycle === "monthly" ? "/mês" : ""}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-500">
+                          <span>
+                            {formatCents(t.price_cents)}
+                            {t.billing_cycle === "yearly" ? "/ano" : t.billing_cycle === "monthly" ? "/mês" : ""}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setAddonTenantId(t.id);
+                              setTab("addons");
+                            }}
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition ${
+                              (t.addons_count || 0) > 0
+                                ? "bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25"
+                                : "bg-slate-800 text-slate-400 hover:text-emerald-300"
+                            }`}
+                            title="Gerenciar add-ons em 1 clique"
+                          >
+                            +{t.addons_count || 0} add-ons
+                          </button>
                         </div>
                       </td>
                       <td className="px-4 py-3">

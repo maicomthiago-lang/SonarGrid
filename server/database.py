@@ -636,6 +636,8 @@ def init_db() -> None:
                     now,
                 ),
             )
+        import addons
+        addons.init_addons_tables(conn)
 
 
 _pg_local = threading.local()
@@ -2793,6 +2795,12 @@ def list_tenants() -> List[Dict[str, Any]]:
     host_counts = {r["tid"]: int(r["cnt"]) for r in host_counts_rows}
     user_counts = {r["tid"]: int(r["cnt"]) for r in user_counts_rows}
 
+    import addons
+    try:
+        addons_summary = addons.get_all_tenants_addons_summary(host_counts)
+    except Exception:
+        addons_summary = {}
+
     out: List[Dict[str, Any]] = []
     for r in t_rows:
         d = _format_tenant_row(dict(r))
@@ -2800,6 +2808,10 @@ def list_tenants() -> List[Dict[str, Any]]:
         sub = latest_sub.get(tid)
         d["hosts_count"] = host_counts.get(tid, 0)
         d["users_count"] = user_counts.get(tid, 0)
+        add_info = addons_summary.get(tid) or {}
+        d["enabled_addons"] = list(add_info.get("enabled_addons") or [])
+        d["addons_count"] = int(add_info.get("addons_count") or 0)
+        d["addons_monthly_cents"] = int(add_info.get("addons_monthly_cents") or 0)
         if sub:
             period_end = float(sub.get("current_period_end") or 0)
             grace_days = int(sub.get("grace_period_days") or 5)

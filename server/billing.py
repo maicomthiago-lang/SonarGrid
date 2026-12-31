@@ -11,6 +11,7 @@ import secrets
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
+import addons
 import database as db
 
 ENFORCE_BILLING = os.environ.get("SONARGRID_ENFORCE_BILLING", "true").strip().lower() in ("1", "true", "yes")
@@ -107,6 +108,18 @@ def evaluate_subscription_access(tenant_id: str = "default", use_cache: bool = F
 
     sub = get_tenant_subscription(tenant_id)
     usage = get_tenant_usage(tenant_id)
+    try:
+        addon_state = addons.get_tenant_addons_state(tenant_id, assets_count=usage["assets_count"])
+    except Exception:
+        addon_state = {"enabled_ids": [], "addons_monthly_cents": 0}
+    enabled_addons = list(addon_state.get("enabled_ids") or [])
+    addons_monthly_cents = int(addon_state.get("addons_monthly_cents") or 0)
+    base_monthly_cents = (
+        (int(sub["price_cents"] / 12) if sub.get("billing_cycle") == "yearly" else int(sub.get("price_cents") or 0))
+        if sub
+        else 0
+    )
+    total_monthly_cents = base_monthly_cents + addons_monthly_cents
 
     if not sub:
         res = {
@@ -121,6 +134,9 @@ def evaluate_subscription_access(tenant_id: str = "default", use_cache: bool = F
             "subscription": None,
             "limits": {"max_assets": 0, "max_users": 0},
             "usage": usage,
+            "enabled_addons": enabled_addons,
+            "addons_monthly_cents": addons_monthly_cents,
+            "total_monthly_cents": total_monthly_cents,
         }
         _ACCESS_CACHE[tenant_id] = (now, res)
         return res
@@ -184,6 +200,9 @@ def evaluate_subscription_access(tenant_id: str = "default", use_cache: bool = F
         "subscription": sub,
         "limits": limits,
         "usage": usage,
+        "enabled_addons": enabled_addons,
+        "addons_monthly_cents": addons_monthly_cents,
+        "total_monthly_cents": total_monthly_cents,
     }
     _ACCESS_CACHE[tenant_id] = (now, res)
     return res

@@ -56,6 +56,7 @@ def generate_license_token(
     expires_at: float,
     db_mode: str = "dedicated_schema",
     db_ref: str = "",
+    addons: Optional[list] = None,
 ) -> str:
     now = int(time.time())
     payload = {
@@ -68,6 +69,7 @@ def generate_license_token(
         "iat": now,
         "dbm": db_mode or "dedicated_schema",
         "dbr": db_ref or "",
+        "addons": list(addons or []),
     }
     raw = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
     sig = hmac.new(auth._session_secret(), raw, hashlib.sha256).digest()
@@ -103,6 +105,7 @@ def verify_license_token(token: str) -> Dict[str, Any]:
             "expires_at": exp,
             "db_mode": data.get("dbm"),
             "db_ref": data.get("dbr"),
+            "addons": data.get("addons") or [],
         }
     except Exception:
         return {"valid": False, "error": "Licença corrompida ou inválida."}

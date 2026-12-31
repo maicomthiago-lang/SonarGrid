@@ -70,6 +70,10 @@ interface SidebarProps {
   selectedReportId?: string | null;
   onSelectReport?: (id: string | null) => void;
   onDeleteReport?: (id: string, name: string) => void;
+  // Add-ons
+  addonsCount?: number;
+  selectedAddonId?: string;
+  onSelectAddon?: (addonId: string) => void;
 }
 
 const SW_CATS: { id: SoftwareCategoryFilter; label: string }[] = [
@@ -110,6 +114,9 @@ export function Sidebar({
   selectedReportId = null,
   onSelectReport,
   onDeleteReport,
+  addonsCount = 0,
+  selectedAddonId = "security_compliance",
+  onSelectAddon,
 }: SidebarProps) {
   const [openComputers, setOpenComputers] = useState(false);
   const [openSoftware, setOpenSoftware] = useState(false);
@@ -118,6 +125,7 @@ export function Sidebar({
   const [openDiscStatus, setOpenDiscStatus] = useState(false);
   const [openDiscIssues, setOpenDiscIssues] = useState(false);
   const [openReports, setOpenReports] = useState(false);
+  const [openAddons, setOpenAddons] = useState(false);
 
   const items: { id: ViewId; label: string; icon: typeof LayoutGrid; hidden?: boolean }[] = [
     { id: "overview", label: "Visão Geral", icon: LayoutGrid },
@@ -125,6 +133,7 @@ export function Sidebar({
     { id: "hosts", label: "Computadores", icon: Monitor },
     { id: "updates", label: "Update", icon: ArrowUpCircle },
     { id: "discovery", label: "Descoberta de Rede", icon: Globe },
+    { id: "addons", label: addonsCount > 0 ? `Add-ons (${addonsCount})` : "Add-ons & Módulos", icon: Sparkles },
     { id: "tasks", label: "Tarefas & Deploy", icon: Terminal, hidden: !showTasks },
     { id: "agent", label: "Agente (MSI / APK)", icon: Download },
     { id: "admin", label: "Administração", icon: Building2, hidden: !isSuperadmin },
@@ -489,6 +498,56 @@ export function Sidebar({
                         </button>
                       )}
                     </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* ADD-ONS & MÓDULOS */}
+            <div className="w-full">
+              <button
+                type="button"
+                onClick={() => {
+                  onSelect("addons");
+                  setOpenAddons((v) => !v);
+                }}
+                className={btnCls(isActive("addons"))}
+              >
+                <Sparkles size={17} />
+                <span className="flex-1">Add-ons &amp; Módulos</span>
+                {addonsCount > 0 && (
+                  <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
+                    {addonsCount}
+                  </span>
+                )}
+                {openAddons ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+              </button>
+              {openAddons && (
+                <div className="ml-3 mt-1 space-y-0.5 border-l border-slate-800 pl-2.5 text-[11px]">
+                  {[
+                    ["security_compliance", "Compliance LGPD"],
+                    ["license_management", "Licenças & SAM"],
+                    ["helpdesk_tickets", "Help Desk"],
+                    ["proactive_alerts", "Alertas Proativos"],
+                    ["asset_custody", "Custódia Digital"],
+                    ["endpoint_control", "Controle Endpoints"],
+                    ["productivity_usage", "Produtividade"],
+                  ].map(([aid, label]) => (
+                    <button
+                      key={aid}
+                      type="button"
+                      onClick={() => {
+                        onSelectAddon?.(aid);
+                        onSelect("addons");
+                      }}
+                      className={`block w-full rounded px-2 py-1 text-left transition ${
+                        currentView === "addons" && selectedAddonId === aid
+                          ? "bg-emerald-500/15 font-semibold text-emerald-300"
+                          : "text-slate-400 hover:bg-slate-800/40 hover:text-slate-200"
+                      }`}
+                    >
+                      {label}
+                    </button>
                   ))}
                 </div>
               )}
