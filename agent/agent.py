@@ -1542,12 +1542,13 @@ def http_json(
             except Exception:
                 pass
             if detail:
-                exc.reason = f"{exc.reason} ({detail})"
+                new_reason = f"{exc.reason} ({detail})"
+                exc = urllib.error.HTTPError(exc.url, exc.code, new_reason, exc.headers, None)
             if exc.code in retryable_codes and attempt < attempts:
                 time.sleep(1.2 * attempt)
                 last_exc = exc
                 continue
-            raise
+            raise exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             last_exc = exc
             if attempt < attempts:
