@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, ArrowUpCircle, Download, Pencil, Printer, RefreshCw, Trash2, X } from "lucide-react";
+import { ArrowDown, ArrowUp, ArrowUpCircle, Download, Monitor, Pencil, Printer, RefreshCw, Trash2, X } from "lucide-react";
 import { api } from "../api";
 import { PerfBadge, StatusBadge } from "../components/Charts";
 import { type ColumnOption, ColumnPicker, useColumnVisibility } from "../components/ColumnPicker";
@@ -100,6 +100,35 @@ export function ComputersView({
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [updatingAll, setUpdatingAll] = useState(false);
   const [cleaning, setCleaning] = useState(false);
+  const [remoteEnabled, setRemoteEnabled] = useState(false);
+  const [remoteMap, setRemoteMap] = useState<
+    Record<string, { rustdesk_id: string; anydesk_id: string; preferred_provider: string }>
+  >({});
+  const [remoteModalHost, setRemoteModalHost] = useState<Host | null>(null);
+  const [rdInput, setRdInput] = useState("");
+  const [adInput, setAdInput] = useState("");
+  const [savingRemote, setSavingRemote] = useState(false);
+
+  const loadRemoteAccess = () => {
+    api<{
+      hosts?: { host_id: string; rustdesk_id?: string; anydesk_id?: string; preferred_provider?: string }[];
+    }>("/api/addons/remote-access")
+      .then((res) => {
+        const next: Record<string, { rustdesk_id: string; anydesk_id: string; preferred_provider: string }> = {};
+        for (const r of res.hosts || []) {
+          next[r.host_id] = {
+            rustdesk_id: r.rustdesk_id || "",
+            anydesk_id: r.anydesk_id || "",
+            preferred_provider: r.preferred_provider || "rustdesk",
+          };
+        }
+        setRemoteMap(next);
+        setRemoteEnabled(true);
+      })
+      .catch(() => {
+        setRemoteEnabled(false);
+      });
+  };
 
   useEffect(() => {
     api<{ version?: string; tag?: string }>("/api/agent/latest")
@@ -110,7 +139,89 @@ export function ComputersView({
       .catch(() => {
         // silencioso se offline
       });
+    loadRemoteAccess();
   }, [hosts]);
+
+  const handleRemoteConnect = async (h: Host) => {
+    const info = remoteMap[h.id];
+    const hasId = Boolean(info?.rustdesk_id || info?.anydesk_id);
+    if (!hasId) {
+      setRemoteModalHost(h);
+      setRdInput(info?.rustdesk_id || "");
+      setAdInput(info?.anydesk_id || "");
+      return;
+    }
+    const prov =
+      info.preferred_provider === "anydesk" && info.anydesk_id
+        ? "anydesk"
+        : info.rustdesk_id
+          ? "rustdesk"
+          : "anydesk";
+    try {
+      const res = await api<{
+        ok: boolean;
+        session: { connect_uri: string; provider: string; remote_id: string };
+      }>(`/api/addons/remote-access/hosts/${encodeURIComponent(h.id)}/connect`, {
+        method: "POST",
+        body: JSON.stringify({ provider: prov }),
+      });
+      if (res.session?.connect_uri) {
+        window.location.href = res.session.connect_uri;
+      }
+      onToast(
+        `Abrindo ${res.session.provider.toUpperCase()} em ${h.alias || h.hostname} (${res.session.remote_id})...`,
+      );
+    } catch (err) {
+      onToast(`Erro ao conectar: ${(err as Error).message}`);
+    }
+  };
+
+  const saveRemoteIds = async (andConnect: boolean) => {
+    if (!remoteModalHost) return;
+    setSavingRemote(true);
+    try {
+      const pref = rdInput.trim() ? "rustdesk" : "anydesk";
+      await api(`/api/addons/remote-access/hosts/${encodeURIComponent(remoteModalHost.id)}`, {
+        method: "POST",
+        body: JSON.stringify({
+          rustdesk_id: rdInput.trim(),
+          anydesk_id: adInput.trim(),
+          preferred_provider: pref,
+        }),
+      });
+      const updatedHost = remoteModalHost;
+      setRemoteMap((prev) => ({
+        ...prev,
+        [updatedHost.id]: {
+          rustdesk_id: rdInput.trim(),
+          anydesk_id: adInput.trim(),
+          preferred_provider: pref,
+        },
+      }));
+      setRemoteModalHost(null);
+      if (andConnect && (rdInput.trim() || adInput.trim())) {
+        const res = await api<{
+          ok: boolean;
+          session: { connect_uri: string; provider: string; remote_id: string };
+        }>(`/api/addons/remote-access/hosts/${encodeURIComponent(updatedHost.id)}/connect`, {
+          method: "POST",
+          body: JSON.stringify({ provider: pref }),
+        });
+        if (res.session?.connect_uri) {
+          window.location.href = res.session.connect_uri;
+        }
+        onToast(
+          `Salvo e conectando via ${res.session.provider.toUpperCase()} (${res.session.remote_id})...`,
+        );
+      } else {
+        onToast("IDs de acesso remoto salvos!");
+      }
+    } catch (err) {
+      onToast(`Erro ao salvar IDs: ${(err as Error).message}`);
+    } finally {
+      setSavingRemote(false);
+    }
+  };
 
   const outdatedCount = useMemo(() => {
     if (!latestVersion) return 0;
@@ -747,9 +858,29 @@ export function ComputersView({
                         const isWin = /win/i.test(h.os_name || "");
                         const winOutdated =
                           isWin && h.has_agent && Boolean(latestVersion) && isVersionOutdated(h.agent_version, latestVersion);
+                        const rInfo = remoteMap[h.id];
+                        const hasRemoteId = Boolean(rInfo?.rustdesk_id || rInfo?.anydesk_id);
                         return (
                           <td key={key} className="no-print px-3 py-2.5 text-right whitespace-nowrap">
                             <div className="inline-flex items-center gap-1">
+                              {remoteEnabled && (
+                                <button
+                                  type="button"
+                                  className={
+                                    hasRemoteId
+                                      ? "sg-btn sg-btn-sm border-emerald-500/35 text-emerald-300 hover:bg-emerald-500/15"
+                                      : "sg-btn sg-btn-sm text-slate-400 hover:text-emerald-300"
+                                  }
+                                  title={
+                                    hasRemoteId
+                                      ? `Acesso Remoto 1-Clique (${rInfo.rustdesk_id ? `RustDesk: ${rInfo.rustdesk_id}` : `AnyDesk: ${rInfo.anydesk_id}`})`
+                                      : "Configurar ID RustDesk / AnyDesk para acesso remoto"
+                                  }
+                                  onClick={() => handleRemoteConnect(h)}
+                                >
+                                  <Monitor size={13} />
+                                </button>
+                              )}
                               {isWin && (
                                 <a
                                   href="/download/SonarGridAgent.msi"
@@ -959,6 +1090,78 @@ export function ComputersView({
                 disabled={saving}
               >
                 {saving ? "Salvando..." : "Salvar alterações"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {remoteModalHost && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-xl border border-slate-700 bg-sg-surface p-5 shadow-2xl">
+            <div className="mb-3 flex items-center justify-between border-b border-slate-800 pb-2.5">
+              <div className="flex items-center gap-2">
+                <Monitor size={16} className="text-emerald-400" />
+                <h3 className="text-sm font-semibold text-white">
+                  Acesso Remoto — {remoteModalHost.alias || remoteModalHost.hostname}
+                </h3>
+              </div>
+              <button
+                type="button"
+                className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-white"
+                onClick={() => setRemoteModalHost(null)}
+              >
+                <X size={16} />
+              </button>
+            </div>
+            <p className="mb-3 text-xs text-slate-400">
+              Informe o ID do <strong>RustDesk</strong> ou <strong>AnyDesk</strong> deste equipamento (eles também são
+              preenchidos automaticamente pelo agente v3.4.21+).
+            </p>
+            <div className="space-y-3 text-xs">
+              <label className="block">
+                <span className="mb-1 block text-slate-300">ID RustDesk</span>
+                <input
+                  className="sg-input w-full font-mono"
+                  placeholder="Ex: 123456789"
+                  value={rdInput}
+                  onChange={(e) => setRdInput(e.target.value)}
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1 block text-slate-300">ID AnyDesk</span>
+                <input
+                  className="sg-input w-full font-mono"
+                  placeholder="Ex: 987654321"
+                  value={adInput}
+                  onChange={(e) => setAdInput(e.target.value)}
+                />
+              </label>
+            </div>
+            <div className="mt-5 flex items-center justify-end gap-2 border-t border-slate-800 pt-3">
+              <button
+                type="button"
+                className="sg-btn sg-btn-sm"
+                onClick={() => setRemoteModalHost(null)}
+                disabled={savingRemote}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="sg-btn sg-btn-sm"
+                onClick={() => saveRemoteIds(false)}
+                disabled={savingRemote}
+              >
+                Salvar
+              </button>
+              <button
+                type="button"
+                className="sg-btn-primary sg-btn-sm"
+                onClick={() => saveRemoteIds(true)}
+                disabled={savingRemote || (!rdInput.trim() && !adInput.trim())}
+              >
+                {savingRemote ? "Conectando..." : "Salvar & Conectar"}
               </button>
             </div>
           </div>
