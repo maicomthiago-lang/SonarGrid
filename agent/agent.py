@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-AGENT_VERSION = "3.4.16"
+AGENT_VERSION = "3.4.17"
 
 try:
     import psutil  # type: ignore
@@ -1560,14 +1560,82 @@ def http_json(
 
 
 def execute_task(task: Dict[str, Any]) -> Dict[str, Any]:
-    """Execução remota de shell desativada no binário de inventário (política de segurança SaaS)."""
-    _ = task
-    return {
-        "status": "failed",
-        "exit_code": 1,
-        "stdout": "",
-        "stderr": "Execução remota de comandos desativada por política de segurança (agente exclusivo de inventário).",
+    """Executa apenas tarefas oficiais de verificação/atualização de software (upd_/updchk_).
+
+    Qualquer outro comando remoto permanece bloqueado por política de segurança.
+    """
+    tid = str(task.get("id") or "").strip()
+    if not tid.startswith(("upd_", "updchk_")):
+        return {
+            "status": "failed",
+            "exit_code": 1,
+            "stdout": "",
+            "stderr": "Execução remota de comandos desativada por política de segurança (agente exclusivo de inventário).",
+        }
+
+    command = str(task.get("command") or "").strip()
+    if not command:
+        return {
+            "status": "failed",
+            "exit_code": 1,
+            "stdout": "",
+            "stderr": "Comando de atualização vazio.",
+        }
+
+    shell = str(task.get("shell") or "").strip().lower()
+    try:
+        timeout_sec = int(task.get("timeout_seconds") or 300)
+    except Exception:
+        timeout_sec = 300
+    timeout_sec = max(30, min(600, timeout_sec))
+
+    is_win = platform.system().lower() == "windows"
+    if is_win or shell == "powershell":
+        cmd_argv = [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-Command",
+            command,
+        ]
+    else:
+        cmd_argv = ["/bin/bash", "-c", command]
+
+    popen_kwargs: Dict[str, Any] = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "timeout": timeout_sec,
+        "check": False,
     }
+    if is_win:
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+
+    try:
+        proc = subprocess.run(cmd_argv, **popen_kwargs)
+        stdout = (proc.stdout or b"").decode("utf-8", errors="replace")[:20000]
+        stderr = (proc.stderr or b"").decode("utf-8", errors="replace")[:20000]
+        return {
+            "status": "success" if proc.returncode == 0 else "failed",
+            "exit_code": int(proc.returncode),
+            "stdout": stdout,
+            "stderr": stderr,
+        }
+    except subprocess.TimeoutExpired:
+        return {
+            "status": "timeout",
+            "exit_code": -1,
+            "stdout": "",
+            "stderr": f"Tempo limite excedido ({timeout_sec}s) ao executar atualização.",
+        }
+    except Exception as exc:
+        return {
+            "status": "failed",
+            "exit_code": 1,
+            "stdout": "",
+            "stderr": f"Falha ao executar tarefa de atualização: {exc}",
+        }
 
 
 _AGENT_LOG_FILE: Optional[Any] = None
