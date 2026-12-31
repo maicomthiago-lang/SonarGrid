@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-AGENT_VERSION = "3.4.21"
+AGENT_VERSION = "3.4.22"
 
 try:
     import psutil  # type: ignore
@@ -2574,6 +2574,14 @@ def _run_heartbeat_cycle(
             _apply_endpoint_control_directives(out["endpoint_control"], state_dir)
         except Exception as exc:
             _safe_print(f"[ENDPOINT] Falha ao aplicar diretivas: {exc}", is_error=True)
+    if isinstance(out.get("ticket_alerts"), list):
+        try:
+            (state_dir / "ticket_alerts.json").write_text(
+                json.dumps(out["ticket_alerts"], ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception:
+            pass
     if out.get("update"):
         if _maybe_apply_windows_update(out.get("update"), state_dir):
             out["_updating_now"] = True

@@ -643,6 +643,26 @@ function TicketsPanel({
     try {
       const res = await api<any>(`/api/addons/tickets/${encodeURIComponent(tid)}${tQuery}`);
       setDetail(res);
+      setData((prev: any) => {
+        if (!prev?.items) return prev;
+        let dec = 0;
+        const nextItems = prev.items.map((it: any) => {
+          if (it.id === tid && it.unread_for_admin) {
+            dec = 1;
+            return { ...it, unread_for_admin: false };
+          }
+          return it;
+        });
+        if (!dec) return prev;
+        return {
+          ...prev,
+          items: nextItems,
+          summary: {
+            ...(prev.summary || {}),
+            unread_admin_count: Math.max(0, Number(prev.summary?.unread_admin_count || 0) - 1),
+          },
+        };
+      });
     } catch {}
   }, [tQuery]);
 
@@ -696,6 +716,7 @@ function TicketsPanel({
       });
       setComment("");
       await loadDetail(selectedId);
+      onToast("Resposta enviada! O usuário será alertado na bandeja do Windows.");
     } catch (err) {
       onToast(`Erro: ${(err as Error).message}`);
     }
@@ -704,8 +725,9 @@ function TicketsPanel({
   const sum = data?.summary || {};
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-6">
         <KpiCard label="Total" value={sum.total ?? 0} />
+        <KpiCard label="Não lidos (TI)" value={sum.unread_admin_count ?? 0} tone={sum.unread_admin_count ? "amber" : undefined} />
         <KpiCard label="Abertos" value={sum.open ?? 0} tone="amber" />
         <KpiCard label="Em Atendimento" value={sum.in_progress ?? 0} />
         <KpiCard label="Resolvidos" value={sum.resolved ?? 0} tone="emerald" />
@@ -749,10 +771,30 @@ function TicketsPanel({
                 <tr
                   key={tk.id}
                   onClick={() => setSelectedId(tk.id)}
-                  className={`cursor-pointer hover:bg-slate-800/40 ${selectedId === tk.id ? "bg-emerald-500/10" : ""}`}
+                  className={`cursor-pointer hover:bg-slate-800/40 ${
+                    selectedId === tk.id
+                      ? "bg-emerald-500/10"
+                      : tk.unread_for_admin
+                        ? "bg-amber-500/5"
+                        : ""
+                  }`}
                 >
                   <td className="px-3 py-2 font-mono text-slate-400">#{tk.ticket_number}</td>
-                  <td className="px-3 py-2 font-medium text-white">{tk.title}</td>
+                  <td className="px-3 py-2 font-medium text-white">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span>{tk.title}</span>
+                      {tk.unread_for_admin && (
+                        <span className="rounded border border-amber-500/40 bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
+                          Nova resposta
+                        </span>
+                      )}
+                      {!tk.unread_for_admin && tk.unread_for_user && (
+                        <span className="rounded border border-sky-500/30 bg-sky-500/15 px-1.5 py-0.5 text-[10px] text-sky-300">
+                          Aguard. leitura
+                        </span>
+                      )}
+                    </div>
+                  </td>
                   <td className="px-3 py-2 text-slate-300">{tk.host_name || "—"}</td>
                   <td className="px-3 py-2 text-[11px] text-slate-400">{tk.source === "agent_tray" ? "Bandeja Win" : "Web"}</td>
                   <td className="px-3 py-2"><span className="sg-badge border border-slate-700 bg-slate-800 text-slate-200">{tk.status}</span></td>

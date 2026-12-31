@@ -839,7 +839,7 @@ class SonarGridTestSuite(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertTrue(lic["ok"])
 
-        # Add-on 3: Help Desk via agente (bandeja Windows)
+        # Add-on 3: Help Desk via agente (bandeja Windows) + alertas bidirecionais
         code, _, atk = asgi_request(
             "POST",
             "/api/agent/tickets",
@@ -849,6 +849,40 @@ class SonarGridTestSuite(unittest.TestCase):
         self.assertEqual(code, 200)
         self.assertEqual(atk["ticket"]["source"], "agent_tray")
         self.assertEqual(atk["ticket"]["host_id"], "acme-pc-01")
+        tk_id = atk["ticket"]["id"]
+
+        code, _, tlist1 = asgi_request("GET", "/api/addons/tickets", headers={"Cookie": cookie_t})
+        self.assertEqual(code, 200)
+        self.assertEqual(tlist1["summary"]["unread_admin_count"], 1)
+
+        # Admin abre o chamado -> marca como lido para admin
+        code, _, tdet = asgi_request("GET", f"/api/addons/tickets/{tk_id}", headers={"Cookie": cookie_t})
+        self.assertEqual(code, 200)
+        self.assertFalse(tdet["unread_for_admin"])
+
+        # Admin responde -> gera alerta para a bandeja do usuario
+        code, _, adm_rep = asgi_request(
+            "POST",
+            f"/api/addons/tickets/{tk_id}/comments",
+            {"body": "Pode reiniciar a impressora?"},
+            headers={"Cookie": cookie_t},
+        )
+        self.assertEqual(code, 200)
+
+        code, _, host_tks = asgi_request("GET", "/api/agent/tickets/acme-pc-01", headers={"X-Agent-Token": tok_t})
+        self.assertEqual(code, 200)
+        self.assertEqual(host_tks["unread_user_count"], 1)
+
+        # Usuario responde pela bandeja -> alerta volta para o admin
+        code, _, usr_rep = asgi_request(
+            "POST",
+            f"/api/agent/tickets/{tk_id}/comments",
+            {"author": "Maria", "body": "Reiniciei e voltou a imprimir!"},
+            headers={"X-Agent-Token": tok_t},
+        )
+        self.assertEqual(code, 200)
+        self.assertFalse(usr_rep["ticket"]["unread_for_user"])
+        self.assertTrue(usr_rep["ticket"]["unread_for_admin"])
 
         # Add-on 4: Alertas Proativos
         code, _, alerts = asgi_request("GET", "/api/addons/alerts", headers={"Cookie": cookie_t})

@@ -48,7 +48,7 @@ APK_GITHUB_RELEASE_URL = os.environ.get(
 # v1: Foco em inventário e descoberta de rede (execução remota desabilitada por padrão no SaaS)
 ENABLE_REMOTE_TASKS = os.environ.get("SONARGRID_ENABLE_REMOTE_TASKS", "false").strip().lower() in ("1", "true", "yes")
 
-APP_VERSION = "3.4.21"
+APP_VERSION = "3.4.22"
 
 app = FastAPI(title="SonarGrid API", version=APP_VERSION)
 
@@ -3518,7 +3518,7 @@ def api_addon_tickets_detail(
     tenant_id: Optional[str] = Query(default=None),
 ):
     tid = _require_addon_access(request, "helpdesk_tickets", tenant_id)
-    detail = addons.get_ticket_detail(tid, ticket_id)
+    detail = addons.get_ticket_detail(tid, ticket_id, mark_read_for="admin")
     if not detail:
         raise HTTPException(status_code=404, detail="Chamado não encontrado.")
     return detail
@@ -3592,6 +3592,41 @@ def api_agent_create_ticket(payload: AgentTicketPayload, request: Request):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True, "ticket": ticket}
+
+
+@app.get("/api/agent/tickets/{host_id}", dependencies=[Depends(verify_agent_token)])
+def api_agent_list_host_tickets(host_id: str, request: Request):
+    tenant_id = getattr(request.state, "agent_tenant_id", None) or request.headers.get("x-tenant-id", "default").strip() or "default"
+    if not addons.is_addon_enabled(tenant_id, "helpdesk_tickets"):
+        return {"items": [], "unread_user_count": 0}
+    return addons.list_host_tickets_with_comments(tenant_id, host_id)
+
+
+@app.post("/api/agent/tickets/{ticket_id}/comments", dependencies=[Depends(verify_agent_token)])
+def api_agent_ticket_reply(
+    ticket_id: str,
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+):
+    tenant_id = getattr(request.state, "agent_tenant_id", None) or request.headers.get("x-tenant-id", "default").strip() or "default"
+    if not addons.is_addon_enabled(tenant_id, "helpdesk_tickets"):
+        raise HTTPException(status_code=403, detail="Módulo Help Desk não está habilitado para este tenant.")
+    body = str(payload.get("body") or "").strip()
+    if not body:
+        raise HTTPException(status_code=400, detail="Informe o texto da resposta.")
+    author = str(payload.get("author") or "Usuário").strip()[:120]
+    detail = addons.add_ticket_comment(tenant_id, ticket_id, author=author, role="user", body=body)
+    if not detail:
+        raise HTTPException(status_code=404, detail="Chamado não encontrado.")
+    return {"ok": True, "ticket": detail}
+
+
+@app.post("/api/agent/tickets/{ticket_id}/read", dependencies=[Depends(verify_agent_token)])
+def api_agent_ticket_mark_read(ticket_id: str, request: Request):
+    tenant_id = getattr(request.state, "agent_tenant_id", None) or request.headers.get("x-tenant-id", "default").strip() or "default"
+    if not addons.is_addon_enabled(tenant_id, "helpdesk_tickets"):
+        return {"ok": False}
+    return {"ok": addons.mark_ticket_read(tenant_id, ticket_id, reader="user")}
 
 
 # --- Add-on 4: Alertas Proativos (WhatsApp, Teams, Telegram, Webhook) ---

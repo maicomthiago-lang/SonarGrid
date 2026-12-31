@@ -223,6 +223,11 @@ def init_addons_tables(conn: Any) -> None:
                 diagnostics_json TEXT DEFAULT '{}',
                 sla_due_at REAL,
                 resolved_at REAL,
+                unread_for_admin INTEGER NOT NULL DEFAULT 0,
+                unread_for_user INTEGER NOT NULL DEFAULT 0,
+                last_comment_by TEXT DEFAULT '',
+                last_comment_body TEXT DEFAULT '',
+                last_comment_at REAL,
                 created_at REAL NOT NULL,
                 updated_at REAL NOT NULL
             );
@@ -357,6 +362,17 @@ def init_addons_tables(conn: Any) -> None:
             """
         )
     )
+    for alter_sql in (
+        "ALTER TABLE support_tickets ADD COLUMN unread_for_admin INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE support_tickets ADD COLUMN unread_for_user INTEGER NOT NULL DEFAULT 0",
+        "ALTER TABLE support_tickets ADD COLUMN last_comment_by TEXT DEFAULT ''",
+        "ALTER TABLE support_tickets ADD COLUMN last_comment_body TEXT DEFAULT ''",
+        "ALTER TABLE support_tickets ADD COLUMN last_comment_at REAL",
+    ):
+        try:
+            conn.execute(alter_sql)
+        except Exception:
+            pass
     for item in DEFAULT_ADDONS_CATALOG:
         conn.execute(
             """
@@ -1083,11 +1099,11 @@ def list_tickets(tenant_id: str, status_filter: str = "", host_id: str = "") -> 
     where_sql = " AND ".join(clauses)
     with db.get_conn() as conn:
         rows = conn.execute(
-            f"SELECT * FROM support_tickets WHERE {where_sql} ORDER BY created_at DESC LIMIT 150",
+            f"SELECT * FROM support_tickets WHERE {where_sql} ORDER BY COALESCE(unread_for_admin, 0) DESC, updated_at DESC LIMIT 150",
             tuple(params),
         ).fetchall()
         all_rows = conn.execute(
-            "SELECT status, sla_due_at FROM support_tickets WHERE tenant_id = ?",
+            "SELECT status, sla_due_at, COALESCE(unread_for_admin, 0) AS unread_for_admin, COALESCE(unread_for_user, 0) AS unread_for_user FROM support_tickets WHERE tenant_id = ?",
             (tid,),
         ).fetchall()
 
@@ -1096,6 +1112,8 @@ def list_tickets(tenant_id: str, status_filter: str = "", host_id: str = "") -> 
     for r in rows:
         d = dict(r)
         d["diagnostics"] = _parse_json_dict(d.pop("diagnostics_json", "{}"))
+        d["unread_for_admin"] = bool(d.get("unread_for_admin", 0))
+        d["unread_for_user"] = bool(d.get("unread_for_user", 0))
         d["sla_breached"] = bool(
             d.get("status") not in ("resolved", "closed")
             and d.get("sla_due_at")
@@ -1108,6 +1126,8 @@ def list_tickets(tenant_id: str, status_filter: str = "", host_id: str = "") -> 
         "open": sum(1 for r in all_rows if r["status"] == "open"),
         "in_progress": sum(1 for r in all_rows if r["status"] == "in_progress"),
         "resolved": sum(1 for r in all_rows if r["status"] in ("resolved", "closed")),
+        "unread_admin_count": sum(1 for r in all_rows if int(r["unread_for_admin"] or 0) == 1),
+        "unread_user_count": sum(1 for r in all_rows if int(r["unread_for_user"] or 0) == 1),
         "sla_breached": sum(
             1 for r in all_rows
             if r["status"] not in ("resolved", "closed") and r["sla_due_at"] and now > float(r["sla_due_at"])
@@ -1116,9 +1136,30 @@ def list_tickets(tenant_id: str, status_filter: str = "", host_id: str = "") -> 
     return {"items": items, "summary": summary}
 
 
-def get_ticket_detail(tenant_id: str, ticket_id: str) -> Optional[Dict[str, Any]]:
+def mark_ticket_read(tenant_id: str, ticket_id: str, reader: str = "admin") -> bool:
+    tid = _clean_tenant_id(tenant_id)
+    col = "unread_for_user" if reader == "user" else "unread_for_admin"
+    with db.get_conn() as conn:
+        cur = conn.execute(
+            f"UPDATE support_tickets SET {col} = 0 WHERE id = ? AND tenant_id = ?",
+            (ticket_id, tid),
+        )
+        return cur.rowcount > 0
+
+
+def get_ticket_detail(tenant_id: str, ticket_id: str, mark_read_for: str = "") -> Optional[Dict[str, Any]]:
     tid = _clean_tenant_id(tenant_id)
     with db.get_conn() as conn:
+        if mark_read_for == "admin":
+            conn.execute(
+                "UPDATE support_tickets SET unread_for_admin = 0 WHERE id = ? AND tenant_id = ?",
+                (ticket_id, tid),
+            )
+        elif mark_read_for == "user":
+            conn.execute(
+                "UPDATE support_tickets SET unread_for_user = 0 WHERE id = ? AND tenant_id = ?",
+                (ticket_id, tid),
+            )
         row = conn.execute(
             "SELECT * FROM support_tickets WHERE id = ? AND tenant_id = ?",
             (ticket_id, tid),
@@ -1131,8 +1172,62 @@ def get_ticket_detail(tenant_id: str, ticket_id: str) -> Optional[Dict[str, Any]
         ).fetchall()
     d = dict(row)
     d["diagnostics"] = _parse_json_dict(d.pop("diagnostics_json", "{}"))
+    d["unread_for_admin"] = bool(d.get("unread_for_admin", 0))
+    d["unread_for_user"] = bool(d.get("unread_for_user", 0))
     d["comments"] = [dict(c) for c in comments]
     return d
+
+
+def list_host_tickets_with_comments(tenant_id: str, host_id: str, limit: int = 30) -> Dict[str, Any]:
+    tid = _clean_tenant_id(tenant_id)
+    hid = str(host_id or "").strip()
+    if not hid:
+        return {"items": [], "unread_user_count": 0}
+    with db.get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT * FROM support_tickets
+            WHERE tenant_id = ? AND host_id = ?
+            ORDER BY COALESCE(unread_for_user, 0) DESC, updated_at DESC
+            LIMIT ?
+            """,
+            (tid, hid, max(1, min(60, int(limit)))),
+        ).fetchall()
+        items: List[Dict[str, Any]] = []
+        for r in rows:
+            d = dict(r)
+            d["diagnostics"] = _parse_json_dict(d.pop("diagnostics_json", "{}"))
+            d["unread_for_admin"] = bool(d.get("unread_for_admin", 0))
+            d["unread_for_user"] = bool(d.get("unread_for_user", 0))
+            comments = conn.execute(
+                "SELECT * FROM support_ticket_comments WHERE ticket_id = ? ORDER BY created_at ASC LIMIT 60",
+                (d["id"],),
+            ).fetchall()
+            d["comments"] = [dict(c) for c in comments]
+            items.append(d)
+    return {
+        "items": items,
+        "unread_user_count": sum(1 for x in items if x["unread_for_user"]),
+    }
+
+
+def get_host_ticket_alerts(tenant_id: str, host_id: str) -> List[Dict[str, Any]]:
+    tid = _clean_tenant_id(tenant_id)
+    hid = str(host_id or "").strip()
+    if not hid:
+        return []
+    with db.get_conn() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, ticket_number, title, status, last_comment_by, last_comment_body, last_comment_at
+            FROM support_tickets
+            WHERE tenant_id = ? AND host_id = ? AND COALESCE(unread_for_user, 0) = 1
+            ORDER BY COALESCE(last_comment_at, updated_at) DESC
+            LIMIT 10
+            """,
+            (tid, hid),
+        ).fetchall()
+    return [dict(r) for r in rows]
 
 
 def create_ticket(tenant_id: str, data: Dict[str, Any], source: str = "web") -> Dict[str, Any]:
@@ -1167,6 +1262,7 @@ def create_ticket(tenant_id: str, data: Dict[str, Any], source: str = "web") -> 
     now = time.time()
     sla_due = now + (_SLA_HOURS_BY_PRIORITY[priority] * 3600)
     tk_id = f"tk_{secrets.token_hex(6)}"
+    unread_admin = 1 if source == "agent_tray" else 0
     with db.get_conn() as conn:
         num_row = conn.execute(
             "SELECT COALESCE(MAX(ticket_number), 1000) + 1 FROM support_tickets WHERE tenant_id = ?",
@@ -1178,8 +1274,10 @@ def create_ticket(tenant_id: str, data: Dict[str, Any], source: str = "web") -> 
             INSERT INTO support_tickets (
                 id, ticket_number, tenant_id, host_id, host_name, requester_name,
                 requester_email, category, priority, status, title, description,
-                assigned_to, source, diagnostics_json, sla_due_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, ?)
+                assigned_to, source, diagnostics_json, sla_due_at,
+                unread_for_admin, unread_for_user, last_comment_by, last_comment_body, last_comment_at,
+                created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?, ?, ?, ?, 0, '', '', NULL, ?, ?)
             """,
             (
                 tk_id,
@@ -1197,6 +1295,7 @@ def create_ticket(tenant_id: str, data: Dict[str, Any], source: str = "web") -> 
                 source[:30],
                 json.dumps(diagnostics, ensure_ascii=False),
                 sla_due,
+                unread_admin,
                 now,
                 now,
             ),
@@ -1242,6 +1341,10 @@ def add_ticket_comment(tenant_id: str, ticket_id: str, author: str, role: str, b
     if not clean_body:
         raise ValueError("Digite a mensagem do comentário.")
     now = time.time()
+    is_user_reply = str(role or "").strip().lower() in ("user", "requester", "agent_tray")
+    unread_admin = 1 if is_user_reply else 0
+    unread_user = 0 if is_user_reply else 1
+    clean_author = (author or ("Usuário" if is_user_reply else "Suporte"))[:120]
     with db.get_conn() as conn:
         exists = conn.execute(
             "SELECT 1 FROM support_tickets WHERE id = ? AND tenant_id = ?",
@@ -1251,9 +1354,21 @@ def add_ticket_comment(tenant_id: str, ticket_id: str, author: str, role: str, b
             return None
         conn.execute(
             "INSERT INTO support_ticket_comments (ticket_id, author, role, body, created_at) VALUES (?, ?, ?, ?, ?)",
-            (ticket_id, (author or "Suporte")[:120], role[:30], clean_body[:4000], now),
+            (ticket_id, clean_author, role[:30], clean_body[:4000], now),
         )
-        conn.execute("UPDATE support_tickets SET updated_at = ? WHERE id = ?", (now, ticket_id))
+        conn.execute(
+            """
+            UPDATE support_tickets
+            SET updated_at = ?,
+                unread_for_admin = ?,
+                unread_for_user = ?,
+                last_comment_by = ?,
+                last_comment_body = ?,
+                last_comment_at = ?
+            WHERE id = ?
+            """,
+            (now, unread_admin, unread_user, clean_author, clean_body[:240], now, ticket_id),
+        )
     return get_ticket_detail(tid, ticket_id)
 
 
@@ -2482,5 +2597,11 @@ def process_heartbeat_addons(tenant_id: str, host_id: str, heartbeat_data: Dict[
             )
         except Exception:
             pass
+
+    if "helpdesk_tickets" in enabled_ids:
+        try:
+            out["ticket_alerts"] = get_host_ticket_alerts(tid, host_id)
+        except Exception:
+            out["ticket_alerts"] = []
 
     return out

@@ -27,6 +27,7 @@ $UpdatingFromPath = Join-Path $DataDir "updating_from.json"
 $UpdateCompletedPath = Join-Path $DataDir "update_completed.json"
 $StatusPath = Join-Path $DataDir "agent_status.json"
 $TrayMessagesPath = Join-Path $DataDir "tray_messages.json"
+$TicketAlertsPath = Join-Path $DataDir "ticket_alerts.json"
 $UsageMetricsPath = Join-Path $DataDir "usage_metrics.json"
 $LogPath = Join-Path $DataDir "agent.log"
 
@@ -73,6 +74,12 @@ $itemTicket.Enabled = $true
 $itemTicket.Visible = $false
 $itemTicket.Font = $fontRegular
 [void]$menu.Items.Add($itemTicket)
+
+$itemMyTickets = New-Object System.Windows.Forms.ToolStripMenuItem("Meus chamados / Respostas TI...")
+$itemMyTickets.Enabled = $true
+$itemMyTickets.Visible = $false
+$itemMyTickets.Font = $fontRegular
+[void]$menu.Items.Add($itemMyTickets)
 
 [void]$menu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
 
@@ -126,6 +133,8 @@ $script:usageApps = @{}
 $script:lastUsageSampleAt = [DateTime]::UtcNow
 $script:lastUsageFlushAt = [DateTime]::MinValue
 $script:openPopupForms = New-Object System.Collections.ArrayList
+$script:notifiedTicketReplyKeys = @{}
+$script:unreadTicketRepliesCount = 0
 
 function Load-AgentConfig {
     $candidates = @($ConfigPath, (Join-Path $ScriptDir "config.json"))
@@ -902,7 +911,209 @@ function Update-ProductivitySample {
 
 $itemUpdate.add_Click({ Trigger-ApplyUpdate })
 $itemDownload.add_Click({ Trigger-DownloadInstaller })
+function Check-TicketReplyAlerts {
+    if (-not $script:helpdeskEnabled) {
+        $script:unreadTicketRepliesCount = 0
+        $itemMyTickets.Visible = $false
+        return
+    }
+    $itemMyTickets.Visible = $true
+    $alerts = @()
+    if (Test-Path $TicketAlertsPath) {
+        try {
+            $raw = [System.IO.File]::ReadAllText($TicketAlertsPath, [System.Text.Encoding]::UTF8)
+            if ($raw) { $raw = $raw.TrimStart([char]0xFEFF) }
+            if ($raw -and $raw.Trim()) {
+                $parsed = $raw | ConvertFrom-Json
+                if ($parsed -is [System.Array]) {
+                    $alerts = $parsed
+                } elseif ($null -ne $parsed) {
+                    $alerts = @($parsed)
+                }
+            }
+        } catch {}
+    }
+    $count = $alerts.Count
+    $script:unreadTicketRepliesCount = $count
+    if ($count -gt 0) {
+        $itemMyTickets.Font = $fontBold
+        $itemMyTickets.Text = "Meus chamados ($count nova(s) resposta(s))..."
+        foreach ($al in $alerts) {
+            if ($null -eq $al -or (-not $al.id)) { continue }
+            $key = "$($al.id)|$($al.last_comment_at)"
+            if (-not $script:notifiedTicketReplyKeys.ContainsKey($key)) {
+                $script:notifiedTicketReplyKeys[$key] = $true
+                $numTxt = if ($al.ticket_number) { "#$($al.ticket_number)" } else { "" }
+                $who = if ($al.last_comment_by) { [string]$al.last_comment_by } else { "Suporte TI" }
+                $snippet = if ($al.last_comment_body) { [string]$al.last_comment_body } else { "Voce recebeu uma nova resposta." }
+                if ($snippet.Length -gt 140) { $snippet = $snippet.Substring(0, 140) + "..." }
+                $script:balloonAction = "open_tickets"
+                $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+                $notify.BalloonTipTitle = "Resposta da TI no chamado $numTxt"
+                $notify.BalloonTipText = "${who}: $snippet (clique para responder)"
+                $notify.ShowBalloonTip(9000)
+                break
+            }
+        }
+    } else {
+        $itemMyTickets.Font = $fontRegular
+        $itemMyTickets.Text = "Meus chamados / Respostas TI..."
+    }
+}
+
+function Show-MyTicketsDialog {
+    Load-AgentConfig
+    $hid = if ($script:hostId) { $script:hostId } else { $env:COMPUTERNAME }
+    $headers = @{ "Content-Type" = "application/json; charset=utf-8" }
+    if ($script:agentToken) { $headers["X-Agent-Token"] = $script:agentToken }
+
+    $tickets = @()
+    try {
+        $resp = Invoke-RestMethod -Method Get -Uri "$($script:serverUrl)/api/agent/tickets/$hid" -Headers $headers -TimeoutSec 12
+        if ($resp -and $resp.items) {
+            if ($resp.items -is [System.Array]) { $tickets = $resp.items } else { $tickets = @($resp.items) }
+        }
+    } catch {
+        [System.Windows.Forms.MessageBox]::Show("Nao foi possivel carregar os chamados: $($_.Exception.Message)", "SonarGrid", "OK", "Error") | Out-Null
+        return
+    }
+
+    $form = New-Object System.Windows.Forms.Form
+    $form.Text = "SonarGrid - Meus Chamados / Respostas TI"
+    $form.Size = New-Object System.Drawing.Size(700, 480)
+    $form.StartPosition = "CenterScreen"
+    $form.FormBorderStyle = "FixedDialog"
+    $form.MaximizeBox = $false
+    $form.MinimizeBox = $false
+    $form.TopMost = $true
+
+    $lst = New-Object System.Windows.Forms.ListBox
+    $lst.Location = New-Object System.Drawing.Point(14, 14)
+    $lst.Size = New-Object System.Drawing.Size(250, 380)
+    foreach ($tk in $tickets) {
+        $flag = if ($tk.unread_for_user) { "[NOVA] " } else { "" }
+        $num = if ($tk.ticket_number) { "#$($tk.ticket_number) " } else { "" }
+        [void]$lst.Items.Add("${flag}${num}$($tk.title)")
+    }
+    $form.Controls.Add($lst)
+
+    $txtHistory = New-Object System.Windows.Forms.TextBox
+    $txtHistory.Location = New-Object System.Drawing.Point(278, 14)
+    $txtHistory.Size = New-Object System.Drawing.Size(392, 270)
+    $txtHistory.Multiline = $true
+    $txtHistory.ReadOnly = $true
+    $txtHistory.ScrollBars = "Vertical"
+    $form.Controls.Add($txtHistory)
+
+    $lblReply = New-Object System.Windows.Forms.Label
+    $lblReply.Text = "Sua resposta / questionamento:"
+    $lblReply.Location = New-Object System.Drawing.Point(278, 294)
+    $lblReply.AutoSize = $true
+    $form.Controls.Add($lblReply)
+
+    $txtReply = New-Object System.Windows.Forms.TextBox
+    $txtReply.Location = New-Object System.Drawing.Point(278, 314)
+    $txtReply.Size = New-Object System.Drawing.Size(392, 78)
+    $txtReply.Multiline = $true
+    $txtReply.ScrollBars = "Vertical"
+    $form.Controls.Add($txtReply)
+
+    $btnReply = New-Object System.Windows.Forms.Button
+    $btnReply.Text = "Enviar resposta"
+    $btnReply.Location = New-Object System.Drawing.Point(530, 402)
+    $btnReply.Size = New-Object System.Drawing.Size(140, 28)
+    $form.Controls.Add($btnReply)
+
+    $btnClose = New-Object System.Windows.Forms.Button
+    $btnClose.Text = "Fechar"
+    $btnClose.Location = New-Object System.Drawing.Point(430, 402)
+    $btnClose.Size = New-Object System.Drawing.Size(90, 28)
+    $btnClose.add_Click({
+        param($s, $ev)
+        $null = $ev
+        $pf = $s.FindForm()
+        if ($pf) { $pf.Close() }
+    })
+    $form.Controls.Add($btnClose)
+
+    $script:dlgTickets = $tickets
+    $renderSelected = {
+        $idx = $lst.SelectedIndex
+        if ($idx -lt 0 -or $idx -ge $script:dlgTickets.Count) {
+            $txtHistory.Text = "Nenhum chamado selecionado."
+            return
+        }
+        $tk = $script:dlgTickets[$idx]
+        $lines = @()
+        $lines += "Chamado #$($tk.ticket_number) - $($tk.title)"
+        $lines += "Status: $($tk.status) | Prioridade: $($tk.priority)"
+        $lines += "----------------------------------------"
+        if ($tk.description) {
+            $lines += "[Abertura] $($tk.description)"
+            $lines += ""
+        }
+        $comments = @()
+        if ($tk.comments) {
+            if ($tk.comments -is [System.Array]) { $comments = $tk.comments } else { $comments = @($tk.comments) }
+        }
+        foreach ($c in $comments) {
+            $roleTag = if ($c.role -eq "user") { "Voce" } else { "TI" }
+            $lines += "[$roleTag - $($c.author)]: $($c.body)"
+        }
+        $txtHistory.Text = ($lines -join "`r`n")
+        if ($tk.unread_for_user) {
+            try {
+                Invoke-RestMethod -Method Post -Uri "$($script:serverUrl)/api/agent/tickets/$($tk.id)/read" -Headers $headers -TimeoutSec 8 | Out-Null
+                $tk.unread_for_user = $false
+            } catch {}
+        }
+    }
+
+    $lst.add_SelectedIndexChanged($renderSelected)
+    $btnReply.add_Click({
+        $idx = $lst.SelectedIndex
+        if ($idx -lt 0 -or $idx -ge $script:dlgTickets.Count) { return }
+        $replyBody = $txtReply.Text.Trim()
+        if (-not $replyBody) {
+            [System.Windows.Forms.MessageBox]::Show("Digite sua resposta ou questionamento.", "SonarGrid", "OK", "Warning") | Out-Null
+            return
+        }
+        $tk = $script:dlgTickets[$idx]
+        try {
+            $pObj = @{ author = "$env:USERNAME"; body = $replyBody }
+            $jb = [System.Text.Encoding]::UTF8.GetBytes(($pObj | ConvertTo-Json -Compress))
+            $r = Invoke-RestMethod -Method Post -Uri "$($script:serverUrl)/api/agent/tickets/$($tk.id)/comments" -Headers $headers -Body $jb -TimeoutSec 12
+            if ($r -and $r.ticket) {
+                $script:dlgTickets[$idx] = $r.ticket
+            }
+            $txtReply.Text = ""
+            & $renderSelected
+            $notify.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]::Info
+            $notify.BalloonTipTitle = "Resposta enviada"
+            $notify.BalloonTipText = "A equipe de TI foi alertada no chamado #$($tk.ticket_number)."
+            $notify.ShowBalloonTip(5000)
+        } catch {
+            [System.Windows.Forms.MessageBox]::Show("Erro ao enviar resposta: $($_.Exception.Message)", "SonarGrid", "OK", "Error") | Out-Null
+        }
+    })
+
+    if ($tickets.Count -gt 0) {
+        $lst.SelectedIndex = 0
+        & $renderSelected
+    } else {
+        $txtHistory.Text = "Nenhum chamado encontrado para este equipamento."
+    }
+
+    try {
+        [void]$form.ShowDialog()
+    } finally {
+        $form.Dispose()
+    }
+    Check-TicketReplyAlerts
+}
+
 $itemTicket.add_Click({ Show-SupportTicketDialog })
+$itemMyTickets.add_Click({ Show-MyTicketsDialog })
 $itemCheckNow.add_Click({
     $script:lastRemoteCheck = [DateTime]::MinValue
     $script:lastNotifiedVersion = ""
@@ -914,7 +1125,9 @@ $itemStatus.add_Click({
     }
 })
 $notify.add_BalloonTipClicked({
-    if ($script:balloonAction -eq "download_msi") {
+    if ($script:balloonAction -eq "open_tickets") {
+        Show-MyTicketsDialog
+    } elseif ($script:balloonAction -eq "download_msi") {
         Trigger-DownloadInstaller
     } elseif ($script:balloonAction -eq "open_downloaded_msi") {
         if ($script:lastDownloadedMsiPath -and (Test-Path $script:lastDownloadedMsiPath)) {
@@ -987,6 +1200,7 @@ function Update-TrayState {
         } catch {}
     }
     $itemTicket.Visible = $script:helpdeskEnabled
+    Check-TicketReplyAlerts
     Update-ProductivitySample
 
     if ($agentProc) {

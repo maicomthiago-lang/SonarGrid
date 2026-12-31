@@ -74,6 +74,7 @@ interface SidebarProps {
   addonsCount?: number;
   selectedAddonId?: string;
   onSelectAddon?: (addonId: string) => void;
+  unreadTicketsCount?: number;
 }
 
 const SW_CATS: { id: SoftwareCategoryFilter; label: string }[] = [
@@ -117,6 +118,7 @@ export function Sidebar({
   addonsCount = 0,
   selectedAddonId = "security_compliance",
   onSelectAddon,
+  unreadTicketsCount = 0,
 }: SidebarProps) {
   const [openComputers, setOpenComputers] = useState(false);
   const [openSoftware, setOpenSoftware] = useState(false);
@@ -133,7 +135,16 @@ export function Sidebar({
     { id: "hosts", label: "Computadores", icon: Monitor },
     { id: "updates", label: "Update", icon: ArrowUpCircle },
     { id: "discovery", label: "Descoberta de Rede", icon: Globe },
-    { id: "addons", label: addonsCount > 0 ? `Add-ons (${addonsCount})` : "Add-ons & Módulos", icon: Sparkles },
+    {
+      id: "addons",
+      label:
+        unreadTicketsCount > 0
+          ? `Add-ons (${unreadTicketsCount} novo)`
+          : addonsCount > 0
+            ? `Add-ons (${addonsCount})`
+            : "Add-ons & Módulos",
+      icon: Sparkles,
+    },
     { id: "tasks", label: "Tarefas & Deploy", icon: Terminal, hidden: !showTasks },
     { id: "agent", label: "Agente (MSI / APK)", icon: Download },
     { id: "admin", label: "Administração", icon: Building2, hidden: !isSuperadmin },
@@ -515,11 +526,15 @@ export function Sidebar({
               >
                 <Sparkles size={17} />
                 <span className="flex-1">Add-ons &amp; Módulos</span>
-                {addonsCount > 0 && (
+                {unreadTicketsCount > 0 ? (
+                  <span className="rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                    {unreadTicketsCount}
+                  </span>
+                ) : addonsCount > 0 ? (
                   <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300">
                     {addonsCount}
                   </span>
-                )}
+                ) : null}
                 {openAddons ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
               </button>
               {openAddons && (
@@ -541,13 +556,18 @@ export function Sidebar({
                         onSelectAddon?.(aid);
                         onSelect("addons");
                       }}
-                      className={`block w-full rounded px-2 py-1 text-left transition ${
+                      className={`flex w-full items-center justify-between rounded px-2 py-1 text-left transition ${
                         currentView === "addons" && selectedAddonId === aid
                           ? "bg-emerald-500/15 font-semibold text-emerald-300"
                           : "text-slate-400 hover:bg-slate-800/40 hover:text-slate-200"
                       }`}
                     >
-                      {label}
+                      <span>{label}</span>
+                      {aid === "helpdesk_tickets" && unreadTicketsCount > 0 && (
+                        <span className="rounded bg-amber-500/25 px-1.5 py-0.5 text-[9.5px] font-bold text-amber-200">
+                          {unreadTicketsCount}
+                        </span>
+                      )}
                     </button>
                   ))}
                 </div>

@@ -99,6 +99,7 @@ export function App() {
   const [selectedAddonTenantId, setSelectedAddonTenantId] = useState<string>("");
   const [adminInitialTab, setAdminInitialTab] = useState<"tenants" | "addons" | "billing">("tenants");
   const [addonsCount, setAddonsCount] = useState<number>(0);
+  const [unreadTicketsCount, setUnreadTicketsCount] = useState<number>(0);
 
   const handleAddonsStateChange = useCallback((state: TenantAddonsState) => {
     setAddonsCount(state.enabled_ids.length);
@@ -235,6 +236,35 @@ export function App() {
       if (timerId) window.clearInterval(timerId);
     };
   }, [checkAuth, refreshAll]);
+
+  useEffect(() => {
+    const hdEnabled = Boolean(billingStatus?.enabled_addons?.includes("helpdesk_tickets"));
+    if (!hdEnabled) {
+      setUnreadTicketsCount(0);
+      return;
+    }
+    let active = true;
+    const pollUnread = () => {
+      api<{ summary?: { unread_admin_count?: number } }>("/api/addons/tickets?status=all")
+        .then((res) => {
+          if (!active) return;
+          const cnt = Number(res?.summary?.unread_admin_count || 0);
+          setUnreadTicketsCount((prev) => {
+            if (cnt > prev) {
+              showToast(`🔔 Você tem ${cnt} chamado(s)/resposta(s) não lido(s) no Help Desk!`);
+            }
+            return cnt;
+          });
+        })
+        .catch(() => {});
+    };
+    pollUnread();
+    const id = window.setInterval(pollUnread, 30000);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+    };
+  }, [billingStatus?.enabled_addons, showToast]);
 
   const discoveryCounts: DiscoveryCounts = useMemo(() => {
     const list = discovery?.results || [];
@@ -386,6 +416,10 @@ export function App() {
         selectedReportId={selectedReportId}
         onSelectReport={setSelectedReportId}
         onDeleteReport={handleDeleteReportTemplate}
+        addonsCount={addonsCount}
+        selectedAddonId={selectedAddonId}
+        onSelectAddon={setSelectedAddonId}
+        unreadTicketsCount={unreadTicketsCount}
       />
 
       <main className="min-w-0 flex-1 p-4 pb-12 lg:p-6">
