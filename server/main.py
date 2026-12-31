@@ -4,6 +4,7 @@ Inspirado no Zabbix, com foco em laboratórios/redes locais de alunos.
 """
 
 import hmac
+import html as _html
 import json
 import os
 import secrets
@@ -14,7 +15,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, quote
 
 from fastapi import Body, Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -1064,6 +1065,80 @@ def download_agent_apk():
     except Exception:
         pass
     return RedirectResponse(url=APK_GITHUB_RELEASE_URL, status_code=302)
+
+
+@app.get("/android-enroll", response_class=HTMLResponse)
+def page_android_enroll(
+    request: Request,
+    server: str = Query(default=""),
+    token: str = Query(default=""),
+    group: str = Query(default="Geral"),
+):
+    """Pagina publica aberta ao escanear o QR Code Android: inicia o download do APK e oferece configuracao em 1 clique."""
+    proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+    host = request.headers.get("x-forwarded-host", request.headers.get("host", "sonargrid-agent.vercel.app"))
+    origin = f"{proto}://{host}".rstrip("/")
+    clean_server = (server or origin).strip().rstrip("/")
+    if not clean_server.startswith(("http://", "https://")):
+        clean_server = origin
+    clean_token = (token or "").strip()
+    clean_group = (group or "Geral").strip()[:80] or "Geral"
+    deep_link = (
+        f"sonargrid://setup?server={quote(clean_server, safe='')}"
+        f"&token={quote(clean_token, safe='')}"
+        f"&group={quote(clean_group, safe='')}"
+    )
+    esc = _html.escape
+    apk_href = "/download/SonarGridAgent.apk"
+    ver_label = f"v{APP_VERSION}"
+    meta_refresh = f'<meta http-equiv="refresh" content="1;url={apk_href}" />'
+    token_block = (
+        f'<div class="meta"><span>Token</span><code>{esc(clean_token)}</code></div>'
+        if clean_token
+        else ""
+    )
+    html_doc = f"""<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+{meta_refresh}
+<title>Instalar SonarGrid Android {esc(ver_label)}</title>
+<style>
+  body {{ font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif; background:#0b1120; color:#e2e8f0; margin:0; padding:24px 16px; }}
+  .card {{ max-width:480px; margin:0 auto; background:#111827; border:1px solid #1e293b; border-radius:16px; padding:26px 22px; box-shadow:0 16px 40px rgba(0,0,0,.45); }}
+  .badge {{ display:inline-block; font-size:11px; font-weight:700; color:#34d399; background:rgba(16,185,129,.12); border:1px solid rgba(16,185,129,.35); padding:4px 10px; border-radius:999px; margin-bottom:12px; }}
+  h1 {{ margin:0 0 8px; font-size:20px; color:#fff; }}
+  p {{ margin:0 0 18px; font-size:13.5px; line-height:1.5; color:#94a3b8; }}
+  .btn {{ display:block; text-align:center; text-decoration:none; border-radius:10px; padding:13px 16px; font-size:14px; font-weight:700; margin-bottom:10px; }}
+  .btn-primary {{ background:#10b981; color:#052e16; }}
+  .btn-secondary {{ background:#1e293b; color:#e2e8f0; border:1px solid #334155; }}
+  .steps {{ margin:18px 0; padding:14px; border-radius:10px; background:#0f172a; border:1px solid #1e293b; font-size:12.5px; color:#cbd5e1; }}
+  .steps div {{ margin-bottom:8px; }}
+  .steps div:last-child {{ margin-bottom:0; }}
+  .meta {{ background:#0f172a; border:1px solid #1e293b; border-radius:8px; padding:10px 12px; margin-bottom:8px; font-size:12px; }}
+  .meta span {{ display:block; color:#64748b; font-size:10.5px; text-transform:uppercase; margin-bottom:2px; }}
+  code {{ color:#6ee7b7; word-break:break-all; font-family:ui-monospace,SFMono-Regular,Menlo,monospace; font-size:11.5px; }}
+</style>
+</head>
+<body>
+<div class="card">
+  <span class="badge">SonarGrid Android {esc(ver_label)}</span>
+  <h1>Download do APK iniciado!</h1>
+  <p>Se o download do aplicativo não começar automaticamente em 1 segundo, toque no botão abaixo.</p>
+  <a class="btn btn-primary" href="{apk_href}">1. Baixar SonarGridAgent.apk</a>
+  <a class="btn btn-secondary" href="{esc(deep_link)}">2. Configurar App em 1 Clique</a>
+  <div class="steps">
+    <div><strong>Passo 1:</strong> Instale o arquivo <code>SonarGridAgent.apk</code> baixado.</div>
+    <div><strong>Passo 2:</strong> Volte a esta tela e toque em <strong>Configurar App em 1 Clique</strong> para preencher automaticamente servidor, token e grupo.</div>
+  </div>
+  <div class="meta"><span>Servidor</span><code>{esc(clean_server)}</code></div>
+  <div class="meta"><span>Grupo</span><code>{esc(clean_group)}</code></div>
+  {token_block}
+</div>
+</body>
+</html>"""
+    return HTMLResponse(html_doc)
 
 
 @app.get("/download/agent.py")
