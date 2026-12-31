@@ -115,8 +115,13 @@ if (Test-Path $ConfigPath) {
         if ((-not $cleanServer -or $cleanServer -match "seu-servidor\.sonargrid\.app") -and $prev.server_url) {
             $cleanServer = ([string]$prev.server_url).Trim().TrimEnd("/")
         }
-        if ((-not $cleanToken) -and $prev.agent_token) {
-            $cleanToken = ([string]$prev.agent_token).Trim()
+        $prevTok = if ($prev.agent_token) { ([string]$prev.agent_token).Trim() } else { "" }
+        $prevTokLooksValid = ($prevTok -and ($prevTok -ne "COLE_O_NOVO_TOKEN_AQUI") -and ($prevTok.Length -ge 24))
+        if ($prevTokLooksValid) {
+            $cleanToken = $prevTok
+            Write-InstallLog "Token existente preservado de config.json (len=$($prevTok.Length))."
+        } elseif ((-not $cleanToken) -and $prevTok) {
+            $cleanToken = $prevTok
         }
         if (($cleanGroup -eq "Geral") -and $prev.group_name -and ([string]$prev.group_name -ne "Geral")) {
             $cleanGroup = ([string]$prev.group_name).Trim()
