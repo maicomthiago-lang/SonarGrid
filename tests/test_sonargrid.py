@@ -733,12 +733,12 @@ class SonarGridTestSuite(unittest.TestCase):
         self.assertEqual(code, 200)
         cookie_t = hdrs_t["set-cookie"].split(";", 1)[0]
 
-        # 1) Catalogo tem exatamente os 7 add-ons (sem add-on 8 remote_access)
+        # 1) Catalogo tem exatamente os 8 add-ons (incluindo add-on 8 remote_access)
         code, _, cat_res = asgi_request("GET", "/api/admin/addons", headers={"Cookie": owner_cookie})
         self.assertEqual(code, 200)
         cat_ids = [c["id"] for c in cat_res["catalog"]]
-        self.assertEqual(len(cat_ids), 7)
-        self.assertNotIn("remote_access", cat_ids)
+        self.assertEqual(len(cat_ids), 8)
+        self.assertIn("remote_access", cat_ids)
 
         # 2) Antes da ativacao, todas as rotas de add-ons retornam 403
         for path in (
@@ -749,6 +749,7 @@ class SonarGridTestSuite(unittest.TestCase):
             "/api/addons/custody",
             "/api/addons/endpoint-control",
             "/api/addons/productivity",
+            "/api/addons/remote-access",
         ):
             code, _, _ = asgi_request("GET", path, headers={"Cookie": cookie_t})
             self.assertEqual(code, 403, f"Expected 403 before enabling for {path}")
@@ -774,7 +775,7 @@ class SonarGridTestSuite(unittest.TestCase):
         self.assertTrue(lic_check["valid"])
         self.assertIn("security_compliance", lic_check["addons"])
 
-        # 4) Ativa todos os 7 em 1 clique (bulk)
+        # 4) Ativa todos os 8 em 1 clique (bulk)
         code, _, bulk = asgi_request(
             "POST",
             f"/api/admin/tenants/{tid}/addons-bulk",
@@ -782,9 +783,9 @@ class SonarGridTestSuite(unittest.TestCase):
             headers={"Cookie": owner_cookie},
         )
         self.assertEqual(code, 200)
-        self.assertEqual(len(bulk["enabled_ids"]), 7)
+        self.assertEqual(len(bulk["enabled_ids"]), 8)
 
-        # Heartbeat com inventario para exercitar compliance, alertas, endpoints e produtividade
+        # Heartbeat com inventario para exercitar compliance, alertas, endpoints, produtividade e acesso remoto
         code, _, hb = asgi_request(
             "POST",
             "/api/agent/heartbeat",
@@ -809,13 +810,17 @@ class SonarGridTestSuite(unittest.TestCase):
                         "active_seconds": 3600,
                         "idle_seconds": 600,
                         "top_apps": {"chrome": 2400, "excel": 1200},
-                    }
+                    },
+                    "remote_access": {
+                        "rustdesk_id": "123456789",
+                        "anydesk_id": "987654321",
+                    },
                 },
             },
             headers={"X-Agent-Token": tok_t},
         )
         self.assertEqual(code, 200)
-        self.assertEqual(len(hb.get("addons") or []), 7)
+        self.assertEqual(len(hb.get("addons") or []), 8)
         self.assertIn("endpoint_control", hb)
 
         # Add-on 1: Compliance LGPD
@@ -908,6 +913,23 @@ class SonarGridTestSuite(unittest.TestCase):
         code, _, prod = asgi_request("GET", "/api/addons/productivity", headers={"Cookie": cookie_t})
         self.assertEqual(code, 200)
         self.assertGreaterEqual(prod["summary"]["total_active_seconds"], 3600)
+
+        # Add-on 8: Acesso Remoto 1-Clique (RustDesk / AnyDesk)
+        code, _, ra = asgi_request("GET", "/api/addons/remote-access", headers={"Cookie": cookie_t})
+        self.assertEqual(code, 200)
+        self.assertEqual(ra["summary"]["with_rustdesk"], 1)
+        self.assertEqual(ra["summary"]["with_anydesk"], 1)
+        code, _, conn_res = asgi_request(
+            "POST",
+            "/api/addons/remote-access/hosts/acme-pc-01/connect",
+            {"provider": "rustdesk"},
+            headers={"Cookie": cookie_t},
+        )
+        self.assertEqual(code, 200)
+        self.assertEqual(conn_res["session"]["connect_uri"], "rustdesk://123456789")
+        code, _, ra2 = asgi_request("GET", "/api/addons/remote-access", headers={"Cookie": cookie_t})
+        self.assertEqual(code, 200)
+        self.assertEqual(ra2["summary"]["total_sessions"], 1)
 
 
 if __name__ == "__main__":

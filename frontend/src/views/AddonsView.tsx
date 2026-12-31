@@ -9,6 +9,7 @@ import {
   KeyRound,
   LifeBuoy,
   Lock,
+  Monitor,
   Plus,
   RefreshCw,
   Send,
@@ -50,6 +51,8 @@ function addonIcon(id: string) {
       return SlidersHorizontal;
     case "productivity_usage":
       return Activity;
+    case "remote_access":
+      return Monitor;
     default:
       return ShieldCheck;
   }
@@ -143,12 +146,12 @@ export function AddonsView({
 
   return (
     <div className="space-y-4">
-      {/* Barra superior com seletor de tenant (superadmin) + abas dos 7 add-ons */}
+      {/* Barra superior com seletor de tenant (superadmin) + abas dos 8 add-ons */}
       <div className="sg-panel p-3.5">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
             <span className="font-semibold text-white">
-              Módulos ativos: {addonsState?.enabled_ids.length ?? 0}/{items.length || 7}
+              Módulos ativos: {addonsState?.enabled_ids.length ?? 0}/{items.length || 8}
             </span>
             {addonsState && addonsState.addons_monthly_cents > 0 && (
               <span className="rounded bg-emerald-500/15 px-2 py-0.5 text-[11px] font-medium text-emerald-300">
@@ -272,6 +275,9 @@ export function AddonsView({
       )}
       {activeItem && activeItem.enabled && activeId === "productivity_usage" && (
         <ProductivityPanel tQuery={tQuery} onOpenHost={onOpenHost} onToast={onToast} />
+      )}
+      {activeItem && activeItem.enabled && activeId === "remote_access" && (
+        <RemoteAccessPanel tQuery={tQuery} onOpenHost={onOpenHost} onToast={onToast} />
       )}
     </div>
   );
@@ -1309,6 +1315,338 @@ function ProductivityPanel({
             </tbody>
           </table>
         </div>
+      </div>
+    </div>
+  );
+}
+
+/* ============================================================================
+ * 8. Acesso Remoto 1-Clique (RustDesk / AnyDesk)
+ * ============================================================================ */
+function RemoteAccessPanel({
+  tQuery,
+  onOpenHost,
+  onToast,
+}: {
+  tQuery: string;
+  onOpenHost: (id: string) => void;
+  onToast: (msg: string) => void;
+}) {
+  const [data, setData] = useState<any>(null);
+  const [cfg, setCfg] = useState<any>({ default_provider: "rustdesk", rustdesk_server: "", rustdesk_key: "", auto_detect: true });
+  const [savingCfg, setSavingCfg] = useState(false);
+  const [editingHostId, setEditingHostId] = useState<string | null>(null);
+  const [rdInput, setRdInput] = useState("");
+  const [adInput, setAdInput] = useState("");
+  const [prefInput, setPrefInput] = useState("rustdesk");
+
+  const load = useCallback(async () => {
+    try {
+      const res = await api<any>(`/api/addons/remote-access${tQuery}`);
+      setData(res);
+      setCfg(res.config || { default_provider: "rustdesk", rustdesk_server: "", rustdesk_key: "", auto_detect: true });
+    } catch (err) {
+      onToast(`Erro: ${(err as Error).message}`);
+    }
+  }, [tQuery, onToast]);
+
+  useEffect(() => {
+    load();
+  }, [load]);
+
+  const handleSaveConfig = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSavingCfg(true);
+    try {
+      await api(`/api/addons/remote-access/config${tQuery}`, {
+        method: "POST",
+        body: JSON.stringify(cfg),
+      });
+      await load();
+      onToast("Configuração de acesso remoto salva!");
+    } catch (err) {
+      onToast(`Erro: ${(err as Error).message}`);
+    } finally {
+      setSavingCfg(false);
+    }
+  };
+
+  const handleSaveHostIds = async (hostId: string) => {
+    try {
+      await api(`/api/addons/remote-access/hosts/${encodeURIComponent(hostId)}${tQuery}`, {
+        method: "POST",
+        body: JSON.stringify({
+          rustdesk_id: rdInput.trim(),
+          anydesk_id: adInput.trim(),
+          preferred_provider: prefInput,
+        }),
+      });
+      setEditingHostId(null);
+      await load();
+      onToast("IDs de acesso remoto atualizados!");
+    } catch (err) {
+      onToast(`Erro: ${(err as Error).message}`);
+    }
+  };
+
+  const handleConnect = async (hostId: string, provider: "rustdesk" | "anydesk") => {
+    try {
+      const res = await api<{ ok: boolean; session: { connect_uri: string; host_name: string; provider: string; remote_id: string } }>(
+        `/api/addons/remote-access/hosts/${encodeURIComponent(hostId)}/connect${tQuery}`,
+        {
+          method: "POST",
+          body: JSON.stringify({ provider }),
+        },
+      );
+      const uri = res.session?.connect_uri;
+      if (uri) {
+        window.location.href = uri;
+      }
+      await load();
+      onToast(`Iniciando sessão ${res.session?.provider.toUpperCase()} em ${res.session?.host_name} (${res.session?.remote_id})...`);
+    } catch (err) {
+      onToast(`Erro ao conectar: ${(err as Error).message}`);
+    }
+  };
+
+  const sum = data?.summary || {};
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <KpiCard label="Equipamentos" value={sum.total_hosts ?? 0} />
+        <KpiCard label="Com RustDesk" value={sum.with_rustdesk ?? 0} tone="emerald" />
+        <KpiCard label="Com AnyDesk" value={sum.with_anydesk ?? 0} tone="emerald" />
+        <KpiCard label="Sessões Auditadas" value={sum.total_sessions ?? 0} />
+      </div>
+
+      <form onSubmit={handleSaveConfig} className="sg-panel space-y-3 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-sm font-semibold text-white">Configuração Global (RustDesk / AnyDesk)</h3>
+          <button type="submit" className="sg-btn-primary sg-btn-sm" disabled={savingCfg}>
+            {savingCfg ? "Salvando..." : "Salvar"}
+          </button>
+        </div>
+        <div className="grid grid-cols-1 gap-3 text-xs md:grid-cols-3">
+          <label className="text-slate-400">
+            Provedor Padrão
+            <select
+              className="sg-input mt-1 text-xs"
+              value={cfg.default_provider || "rustdesk"}
+              onChange={(e) => setCfg({ ...cfg, default_provider: e.target.value })}
+            >
+              <option value="rustdesk">RustDesk (Open Source)</option>
+              <option value="anydesk">AnyDesk</option>
+            </select>
+          </label>
+          <label className="text-slate-400">
+            Servidor RustDesk Próprio (opcional)
+            <input
+              className="sg-input mt-1 text-xs"
+              value={cfg.rustdesk_server || ""}
+              onChange={(e) => setCfg({ ...cfg, rustdesk_server: e.target.value })}
+              placeholder="rs-ny.exemplo.com"
+            />
+          </label>
+          <label className="text-slate-400">
+            Chave Pública RustDesk (opcional)
+            <input
+              className="sg-input mt-1 text-xs"
+              value={cfg.rustdesk_key || ""}
+              onChange={(e) => setCfg({ ...cfg, rustdesk_key: e.target.value })}
+              placeholder="Public Key"
+            />
+          </label>
+        </div>
+      </form>
+
+      <div className="sg-panel overflow-x-auto">
+        <div className="sg-panel-header">
+          <h3 className="text-sm font-semibold text-white">Acesso Rápido por Equipamento</h3>
+        </div>
+        <table className="w-full min-w-[760px] text-left text-xs">
+          <thead className="border-b border-slate-800 bg-sg-input/60 text-[11px] uppercase text-slate-400">
+            <tr>
+              <th className="px-4 py-2">Host</th>
+              <th className="px-4 py-2">Status</th>
+              <th className="px-4 py-2">ID RustDesk</th>
+              <th className="px-4 py-2">ID AnyDesk</th>
+              <th className="px-4 py-2 text-right">Conectar (1 Clique)</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-800/60">
+            {(data?.hosts || []).map((h: any) => {
+              const isEditing = editingHostId === h.host_id;
+              return (
+                <tr key={h.host_id} className="hover:bg-slate-800/30">
+                  <td className="px-4 py-2.5">
+                    <button
+                      type="button"
+                      className="font-semibold text-emerald-400 hover:underline"
+                      onClick={() => onOpenHost(h.host_id)}
+                    >
+                      {h.host_name}
+                    </button>
+                    <div className="text-[11px] text-slate-500">{h.ip_address || h.os_name}</div>
+                  </td>
+                  <td className="px-4 py-2.5">
+                    <span
+                      className={`sg-badge border ${
+                        h.status === "online"
+                          ? "border-emerald-500/35 bg-emerald-500/15 text-emerald-300"
+                          : "border-slate-700 bg-slate-800 text-slate-400"
+                      }`}
+                    >
+                      {h.status === "online" ? "Online" : "Offline"}
+                    </span>
+                  </td>
+                  <td className="px-4 py-2.5">
+                    {isEditing ? (
+                      <input
+                        className="sg-input w-36 py-1 font-mono text-xs"
+                        value={rdInput}
+                        onChange={(e) => setRdInput(e.target.value)}
+                        placeholder="Ex: 123456789"
+                      />
+                    ) : h.rustdesk_id ? (
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 font-mono text-slate-200 hover:text-emerald-300"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(h.rustdesk_id);
+                          onToast("ID RustDesk copiado!");
+                        }}
+                      >
+                        {h.rustdesk_id} <Copy size={11} />
+                      </button>
+                    ) : (
+                      <span className="text-slate-500">—</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-2.5">
+                    {isEditing ? (
+                      <input
+                        className="sg-input w-36 py-1 font-mono text-xs"
+                        value={adInput}
+                        onChange={(e) => setAdInput(e.target.value)}
+                        placeholder="Ex: 987654321"
+                      />
+                    ) : h.anydesk_id ? (
+                      <button
+                        type="button"
+                        className="inline-flex items-center gap-1 font-mono text-slate-200 hover:text-emerald-300"
+                        onClick={() => {
+                          navigator.clipboard?.writeText(h.anydesk_id);
+                          onToast("ID AnyDesk copiado!");
+                        }}
+                      >
+                        {h.anydesk_id} <Copy size={11} />
+                      </button>
+                    ) : (
+                      <span className="text-slate-500">—</span>
+                    )}
+                  </td>
+                  <td className="px-4 py-2.5">
+                    <div className="flex flex-wrap items-center justify-end gap-1.5">
+                      {isEditing ? (
+                        <>
+                          <button
+                            type="button"
+                            className="sg-btn-primary sg-btn-sm py-1 text-[11px]"
+                            onClick={() => handleSaveHostIds(h.host_id)}
+                          >
+                            Salvar
+                          </button>
+                          <button
+                            type="button"
+                            className="sg-btn sg-btn-sm py-1 text-[11px]"
+                            onClick={() => setEditingHostId(null)}
+                          >
+                            Cancelar
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          {h.rustdesk_id && (
+                            <button
+                              type="button"
+                              className="sg-btn-primary sg-btn-sm py-1 text-[11px]"
+                              onClick={() => handleConnect(h.host_id, "rustdesk")}
+                            >
+                              <ExternalLink size={12} /> RustDesk
+                            </button>
+                          )}
+                          {h.anydesk_id && (
+                            <button
+                              type="button"
+                              className="sg-btn sg-btn-sm border-rose-500/35 py-1 text-[11px] text-rose-300 hover:bg-rose-500/15"
+                              onClick={() => handleConnect(h.host_id, "anydesk")}
+                            >
+                              <ExternalLink size={12} /> AnyDesk
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="sg-btn sg-btn-sm py-1 text-[11px]"
+                            onClick={() => {
+                              setEditingHostId(h.host_id);
+                              setRdInput(h.rustdesk_id || "");
+                              setAdInput(h.anydesk_id || "");
+                              setPrefInput(h.preferred_provider || "rustdesk");
+                            }}
+                          >
+                            Editar IDs
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+            {(!data?.hosts || data.hosts.length === 0) && (
+              <tr>
+                <td colSpan={5} className="px-4 py-6 text-center text-slate-500">
+                  Nenhum equipamento encontrado neste tenant.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="sg-panel overflow-x-auto">
+        <div className="sg-panel-header">
+          <h3 className="text-sm font-semibold text-white">Auditoria de Sessões Remotas ({(data?.sessions || []).length})</h3>
+        </div>
+        <table className="w-full min-w-[600px] text-left text-xs">
+          <thead className="border-b border-slate-800 bg-sg-input/60 text-[11px] uppercase text-slate-400">
+            <tr>
+              <th className="px-4 py-2">Data/Hora</th>
+              <th className="px-4 py-2">Operador</th>
+              <th className="px-4 py-2">Equipamento</th>
+              <th className="px-4 py-2">Provedor / ID</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-800/60">
+            {(data?.sessions || []).map((s: any) => (
+              <tr key={s.id}>
+                <td className="px-4 py-2 text-slate-400">{formatTime(s.created_at)}</td>
+                <td className="px-4 py-2 font-medium text-white">{s.initiated_by || "admin"}</td>
+                <td className="px-4 py-2 text-slate-200">{s.host_name || s.host_id}</td>
+                <td className="px-4 py-2 font-mono text-emerald-300">
+                  {String(s.provider || "").toUpperCase()} · {s.remote_id}
+                </td>
+              </tr>
+            ))}
+            {(!data?.sessions || data.sessions.length === 0) && (
+              <tr>
+                <td colSpan={4} className="px-4 py-6 text-center text-slate-500">
+                  Nenhuma sessão remota iniciada ainda.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
       </div>
     </div>
   );

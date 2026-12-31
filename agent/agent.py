@@ -28,7 +28,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-AGENT_VERSION = "3.4.20"
+AGENT_VERSION = "3.4.21"
 
 try:
     import psutil  # type: ignore
@@ -2476,6 +2476,65 @@ def _maybe_apply_windows_update(update_info: Any, state_dir: Path) -> bool:
     return False
 
 
+def _detect_remote_access_ids() -> Dict[str, str]:
+    """Detecta localmente IDs instalados de AnyDesk e RustDesk sem dependencias extras."""
+    out: Dict[str, str] = {}
+    sys_name = platform.system().lower()
+    anydesk_paths: List[Path] = []
+    rustdesk_paths: List[Path] = []
+
+    if sys_name == "windows":
+        prog_data = os.environ.get("ProgramData") or r"C:\ProgramData"
+        app_data = os.environ.get("APPDATA") or ""
+        anydesk_paths.append(Path(prog_data) / "AnyDesk" / "system.conf")
+        if app_data:
+            anydesk_paths.append(Path(app_data) / "AnyDesk" / "system.conf")
+            rustdesk_paths.append(Path(app_data) / "RustDesk" / "config" / "RustDesk.toml")
+        rustdesk_paths.append(Path(r"C:\Windows\ServiceProfiles\LocalService\AppData\Roaming\RustDesk\config\RustDesk.toml"))
+        rustdesk_paths.append(Path(prog_data) / "RustDesk" / "config" / "RustDesk.toml")
+    else:
+        anydesk_paths.extend([Path("/etc/anydesk/system.conf"), Path.home() / ".anydesk" / "system.conf"])
+        rustdesk_paths.extend([
+            Path.home() / ".config" / "rustdesk" / "RustDesk.toml",
+            Path("/root/.config/rustdesk/RustDesk.toml"),
+        ])
+
+    for p in anydesk_paths:
+        try:
+            if not p.exists():
+                continue
+            for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                if line.startswith("ad.anynet.id="):
+                    val = line.split("=", 1)[1].strip()
+                    if val:
+                        out["anydesk_id"] = val[:64]
+                        break
+            if out.get("anydesk_id"):
+                break
+        except Exception:
+            pass
+
+    for p in rustdesk_paths:
+        try:
+            if not p.exists():
+                continue
+            for line in p.read_text(encoding="utf-8", errors="ignore").splitlines():
+                stripped = line.strip()
+                if stripped.startswith("id") and "=" in stripped:
+                    key, raw_val = stripped.split("=", 1)
+                    if key.strip() == "id":
+                        val = raw_val.strip().strip("'\"")
+                        if val:
+                            out["rustdesk_id"] = val[:64]
+                            break
+            if out.get("rustdesk_id"):
+                break
+        except Exception:
+            pass
+
+    return out
+
+
 def _run_heartbeat_cycle(
     collector: MetricsCollector,
     host_id: str,
@@ -2499,6 +2558,14 @@ def _run_heartbeat_cycle(
                 payload["extra"] = extra_obj
         except Exception:
             pass
+    try:
+        rem_ids = _detect_remote_access_ids()
+        if rem_ids:
+            extra_obj = payload.get("extra") if isinstance(payload.get("extra"), dict) else {}
+            extra_obj["remote_access"] = rem_ids
+            payload["extra"] = extra_obj
+    except Exception:
+        pass
     resp = http_json("POST", f"{server_url}/api/agent/heartbeat", token, body=payload, timeout=30)
     out = resp if isinstance(resp, dict) else {}
     _write_agent_status(state_dir, host_id, server_url, active_addons=out.get("addons") if isinstance(out.get("addons"), list) else None)

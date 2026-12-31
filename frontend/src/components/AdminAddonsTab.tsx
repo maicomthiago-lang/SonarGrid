@@ -7,6 +7,7 @@ import {
   FileSignature,
   KeyRound,
   LifeBuoy,
+  Monitor,
   Pencil,
   Power,
   RefreshCw,
@@ -42,6 +43,8 @@ function addonIcon(id: string) {
       return SlidersHorizontal;
     case "productivity_usage":
       return Activity;
+    case "remote_access":
+      return Monitor;
     default:
       return Sparkles;
   }
@@ -302,7 +305,7 @@ export function AdminAddonsTab({
           </div>
           <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/10 px-3 py-2">
             <span className="text-[11px] text-emerald-300">
-              Add-ons Ativos ({state?.enabled_ids.length || 0}/{state?.items.length || 7})
+              Add-ons Ativos ({state?.enabled_ids.length || 0}/{state?.items.length || 8})
             </span>
             <strong className="mt-0.5 block text-base font-bold text-emerald-400">
               + {fmtCents(addonsMonthlyCents)}

@@ -532,6 +532,7 @@ export function Sidebar({
                     ["asset_custody", "Custódia Digital"],
                     ["endpoint_control", "Controle Endpoints"],
                     ["productivity_usage", "Produtividade"],
+                    ["remote_access", "Acesso Remoto"],
                   ].map(([aid, label]) => (
                     <button
                       key={aid}

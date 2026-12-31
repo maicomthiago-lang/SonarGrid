@@ -48,7 +48,7 @@ APK_GITHUB_RELEASE_URL = os.environ.get(
 # v1: Foco em inventário e descoberta de rede (execução remota desabilitada por padrão no SaaS)
 ENABLE_REMOTE_TASKS = os.environ.get("SONARGRID_ENABLE_REMOTE_TASKS", "false").strip().lower() in ("1", "true", "yes")
 
-APP_VERSION = "3.4.20"
+APP_VERSION = "3.4.21"
 
 app = FastAPI(title="SonarGrid API", version=APP_VERSION)
 
@@ -3803,6 +3803,56 @@ def api_addon_endpoint_control_wol(
 def api_addon_productivity_overview(request: Request, tenant_id: Optional[str] = Query(default=None)):
     tid = _require_addon_access(request, "productivity_usage", tenant_id)
     return addons.get_productivity_overview(tid)
+
+
+# --- Add-on 8: Acesso Remoto 1-Clique (RustDesk / AnyDesk) ---
+
+@app.get("/api/addons/remote-access")
+def api_addon_remote_access_get(request: Request, tenant_id: Optional[str] = Query(default=None)):
+    tid = _require_addon_access(request, "remote_access", tenant_id)
+    return addons.get_remote_access_overview(tid)
+
+
+@app.post("/api/addons/remote-access/config")
+def api_addon_remote_access_config(
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "remote_access", tenant_id)
+    cfg = addons.save_remote_access_config(tid, payload)
+    return {"ok": True, "config": cfg}
+
+
+@app.post("/api/addons/remote-access/hosts/{host_id}")
+def api_addon_remote_access_host_upsert(
+    host_id: str,
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "remote_access", tenant_id)
+    try:
+        ep = addons.upsert_host_remote_access(tid, host_id, payload)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return {"ok": True, "endpoint": ep}
+
+
+@app.post("/api/addons/remote-access/hosts/{host_id}/connect")
+def api_addon_remote_access_connect(
+    host_id: str,
+    request: Request,
+    payload: Dict[str, Any] = Body(default={}),
+    tenant_id: Optional[str] = Query(default=None),
+):
+    tid = _require_addon_access(request, "remote_access", tenant_id)
+    provider = str(payload.get("provider") or "").strip().lower()
+    try:
+        sess = addons.record_remote_session(tid, host_id, provider=provider, initiated_by=_actor_username(request))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "session": sess}
 
 
 @app.get("/api/health")

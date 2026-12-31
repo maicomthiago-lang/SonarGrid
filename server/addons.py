@@ -101,6 +101,16 @@ DEFAULT_ADDONS_CATALOG: List[Dict[str, Any]] = [
         "billing_type": "fixed_monthly",
         "sort_order": 7,
     },
+    {
+        "id": "remote_access",
+        "name": "Acesso Remoto 1-Clique (RustDesk / AnyDesk)",
+        "category": "Suporte",
+        "description": "Detecta automaticamente IDs de RustDesk e AnyDesk instalados, permite conexão em 1 clique com auditoria de sessões e suporte a servidor RustDesk próprio.",
+        "icon": "monitor",
+        "price_cents": 16900,
+        "billing_type": "fixed_monthly",
+        "sort_order": 8,
+    },
 ]
 
 ADDON_IDS = {item["id"] for item in DEFAULT_ADDONS_CATALOG}
@@ -127,6 +137,13 @@ DEFAULT_ALERTS_CONFIG: Dict[str, Any] = {
     "telegram_chat_id": "",
     "whatsapp_webhook_url": "",
     "whatsapp_target": "",
+}
+
+DEFAULT_REMOTE_ACCESS_CONFIG: Dict[str, Any] = {
+    "default_provider": "rustdesk",
+    "rustdesk_server": "",
+    "rustdesk_key": "",
+    "auto_detect": True,
 }
 
 _SLA_HOURS_BY_PRIORITY = {
@@ -310,6 +327,33 @@ def init_addons_tables(conn: Any) -> None:
                 updated_at REAL NOT NULL,
                 PRIMARY KEY (host_id, day_date)
             );
+
+            CREATE TABLE IF NOT EXISTS remote_access_endpoints (
+                host_id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                rustdesk_id TEXT DEFAULT '',
+                anydesk_id TEXT DEFAULT '',
+                preferred_provider TEXT DEFAULT 'rustdesk',
+                notes TEXT DEFAULT '',
+                updated_at REAL NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_remote_ep_tenant
+                ON remote_access_endpoints(tenant_id);
+
+            CREATE TABLE IF NOT EXISTS remote_access_sessions (
+                id TEXT PRIMARY KEY,
+                tenant_id TEXT NOT NULL,
+                host_id TEXT NOT NULL,
+                host_name TEXT DEFAULT '',
+                provider TEXT NOT NULL,
+                remote_id TEXT NOT NULL,
+                initiated_by TEXT DEFAULT '',
+                created_at REAL NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_remote_sess_tenant_ts
+                ON remote_access_sessions(tenant_id, created_at DESC);
             """
         )
     )
@@ -2163,6 +2207,231 @@ def get_productivity_overview(tenant_id: str) -> Dict[str, Any]:
 
 
 # -----------------------------------------------------------------------------
+# Add-on 8: Acesso Remoto 1-Clique (RustDesk / AnyDesk)
+# -----------------------------------------------------------------------------
+
+
+def _clean_remote_id(raw: Any) -> str:
+    return re.sub(r"[^a-zA-Z0-9._-]", "", str(raw or "").strip())[:64]
+
+
+def get_remote_access_config(tenant_id: str) -> Dict[str, Any]:
+    return get_addon_config(tenant_id, "remote_access", DEFAULT_REMOTE_ACCESS_CONFIG)
+
+
+def save_remote_access_config(tenant_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    tid = _clean_tenant_id(tenant_id)
+    cur = get_addon_config(tid, "remote_access", DEFAULT_REMOTE_ACCESS_CONFIG)
+    prov = str(data.get("default_provider") or cur.get("default_provider") or "rustdesk").strip().lower()
+    if prov not in ("rustdesk", "anydesk"):
+        prov = "rustdesk"
+    cur["default_provider"] = prov
+    if "rustdesk_server" in data and data["rustdesk_server"] is not None:
+        cur["rustdesk_server"] = str(data["rustdesk_server"]).strip()[:200]
+    if "rustdesk_key" in data and data["rustdesk_key"] is not None:
+        cur["rustdesk_key"] = str(data["rustdesk_key"]).strip()[:200]
+    if "auto_detect" in data:
+        cur["auto_detect"] = bool(data["auto_detect"])
+    save_addon_config(tid, "remote_access", cur)
+    return cur
+
+
+def ingest_host_remote_ids(tenant_id: str, host_id: str, remote_data: Optional[Dict[str, Any]]) -> None:
+    if not isinstance(remote_data, dict):
+        return
+    rd_id = _clean_remote_id(remote_data.get("rustdesk_id"))
+    ad_id = _clean_remote_id(remote_data.get("anydesk_id"))
+    if not rd_id and not ad_id:
+        return
+    tid = _clean_tenant_id(tenant_id)
+    now = time.time()
+    with db.get_conn() as conn:
+        existing = conn.execute(
+            "SELECT rustdesk_id, anydesk_id, preferred_provider, notes FROM remote_access_endpoints WHERE host_id = ?",
+            (host_id,),
+        ).fetchone()
+        ex = dict(existing) if existing else {}
+        final_rd = rd_id or str(ex.get("rustdesk_id") or "")
+        final_ad = ad_id or str(ex.get("anydesk_id") or "")
+        pref = str(ex.get("preferred_provider") or ("rustdesk" if final_rd else "anydesk"))
+        notes = str(ex.get("notes") or "")
+        conn.execute(
+            """
+            INSERT INTO remote_access_endpoints (
+                host_id, tenant_id, rustdesk_id, anydesk_id, preferred_provider, notes, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(host_id) DO UPDATE SET
+                tenant_id = excluded.tenant_id,
+                rustdesk_id = excluded.rustdesk_id,
+                anydesk_id = excluded.anydesk_id,
+                preferred_provider = excluded.preferred_provider,
+                updated_at = excluded.updated_at
+            """,
+            (host_id, tid, final_rd, final_ad, pref, notes, now),
+        )
+
+
+def upsert_host_remote_access(tenant_id: str, host_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
+    tid = _clean_tenant_id(tenant_id)
+    h = db.get_host(host_id)
+    if not h or ((h.get("tenant_id") or "default").strip() or "default") != tid:
+        raise ValueError("Equipamento não encontrado neste tenant.")
+    rd_id = _clean_remote_id(data.get("rustdesk_id"))
+    ad_id = _clean_remote_id(data.get("anydesk_id"))
+    pref = str(data.get("preferred_provider") or ("rustdesk" if rd_id else "anydesk")).strip().lower()
+    if pref not in ("rustdesk", "anydesk"):
+        pref = "rustdesk"
+    notes = str(data.get("notes") or "").strip()[:300]
+    now = time.time()
+    with db.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO remote_access_endpoints (
+                host_id, tenant_id, rustdesk_id, anydesk_id, preferred_provider, notes, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(host_id) DO UPDATE SET
+                tenant_id = excluded.tenant_id,
+                rustdesk_id = excluded.rustdesk_id,
+                anydesk_id = excluded.anydesk_id,
+                preferred_provider = excluded.preferred_provider,
+                notes = excluded.notes,
+                updated_at = excluded.updated_at
+            """,
+            (host_id, tid, rd_id, ad_id, pref, notes, now),
+        )
+    return {
+        "host_id": host_id,
+        "rustdesk_id": rd_id,
+        "anydesk_id": ad_id,
+        "preferred_provider": pref,
+        "notes": notes,
+        "updated_at": now,
+    }
+
+
+def _build_remote_uri(provider: str, remote_id: str) -> str:
+    clean_id = _clean_remote_id(remote_id)
+    if not clean_id:
+        return ""
+    if provider == "anydesk":
+        return f"anydesk:{clean_id}"
+    return f"rustdesk://{clean_id}"
+
+
+def record_remote_session(
+    tenant_id: str,
+    host_id: str,
+    provider: str = "",
+    initiated_by: str = "admin",
+) -> Dict[str, Any]:
+    tid = _clean_tenant_id(tenant_id)
+    h = db.get_host(host_id)
+    if not h or ((h.get("tenant_id") or "default").strip() or "default") != tid:
+        raise ValueError("Equipamento não encontrado neste tenant.")
+    with db.get_conn() as conn:
+        ep = conn.execute(
+            "SELECT * FROM remote_access_endpoints WHERE host_id = ? AND tenant_id = ?",
+            (host_id, tid),
+        ).fetchone()
+    ep_d = dict(ep) if ep else {}
+    rd_id = _clean_remote_id(ep_d.get("rustdesk_id"))
+    ad_id = _clean_remote_id(ep_d.get("anydesk_id"))
+
+    cfg = get_remote_access_config(tid)
+    chosen = (provider or ep_d.get("preferred_provider") or cfg.get("default_provider") or "rustdesk").strip().lower()
+    if chosen not in ("rustdesk", "anydesk"):
+        chosen = "rustdesk"
+    if chosen == "rustdesk" and not rd_id and ad_id:
+        chosen = "anydesk"
+    elif chosen == "anydesk" and not ad_id and rd_id:
+        chosen = "rustdesk"
+
+    remote_id = rd_id if chosen == "rustdesk" else ad_id
+    if not remote_id:
+        raise ValueError("Nenhum ID RustDesk ou AnyDesk configurado/detectado para este equipamento.")
+
+    connect_uri = _build_remote_uri(chosen, remote_id)
+    host_name = str(h.get("alias") or h.get("hostname") or host_id)
+    now = time.time()
+    sid = f"rms_{secrets.token_hex(6)}"
+    with db.get_conn() as conn:
+        conn.execute(
+            """
+            INSERT INTO remote_access_sessions (
+                id, tenant_id, host_id, host_name, provider, remote_id, initiated_by, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (sid, tid, host_id, host_name[:120], chosen, remote_id, (initiated_by or "admin")[:120], now),
+        )
+    return {
+        "session_id": sid,
+        "host_id": host_id,
+        "host_name": host_name,
+        "provider": chosen,
+        "remote_id": remote_id,
+        "connect_uri": connect_uri,
+        "created_at": now,
+    }
+
+
+def get_remote_access_overview(tenant_id: str) -> Dict[str, Any]:
+    tid = _clean_tenant_id(tenant_id)
+    cfg = get_remote_access_config(tid)
+    hosts = _safe_host_rows(tid, include_inventory=False)
+    with db.get_conn() as conn:
+        ep_rows = conn.execute(
+            "SELECT * FROM remote_access_endpoints WHERE tenant_id = ?",
+            (tid,),
+        ).fetchall()
+        sess_rows = conn.execute(
+            "SELECT * FROM remote_access_sessions WHERE tenant_id = ? ORDER BY created_at DESC LIMIT 60",
+            (tid,),
+        ).fetchall()
+
+    ep_map = {str(r["host_id"]): dict(r) for r in ep_rows}
+    items: List[Dict[str, Any]] = []
+    with_rd = 0
+    with_ad = 0
+    for h in hosts:
+        hid = str(h["id"])
+        ep = ep_map.get(hid) or {}
+        rd_id = _clean_remote_id(ep.get("rustdesk_id"))
+        ad_id = _clean_remote_id(ep.get("anydesk_id"))
+        if rd_id:
+            with_rd += 1
+        if ad_id:
+            with_ad += 1
+        pref = str(ep.get("preferred_provider") or cfg.get("default_provider") or "rustdesk")
+        items.append({
+            "host_id": hid,
+            "host_name": str(h.get("alias") or h.get("hostname") or hid),
+            "os_name": str(h.get("os_name") or ""),
+            "ip_address": str(h.get("ip_address") or ""),
+            "status": str(h.get("status") or "offline"),
+            "has_agent": bool(h.get("has_agent")),
+            "rustdesk_id": rd_id,
+            "anydesk_id": ad_id,
+            "preferred_provider": pref,
+            "rustdesk_uri": _build_remote_uri("rustdesk", rd_id),
+            "anydesk_uri": _build_remote_uri("anydesk", ad_id),
+            "notes": str(ep.get("notes") or ""),
+            "updated_at": ep.get("updated_at"),
+        })
+
+    return {
+        "config": cfg,
+        "summary": {
+            "total_hosts": len(items),
+            "with_rustdesk": with_rd,
+            "with_anydesk": with_ad,
+            "total_sessions": len(sess_rows),
+        },
+        "hosts": items,
+        "sessions": [dict(r) for r in sess_rows],
+    }
+
+
+# -----------------------------------------------------------------------------
 # Hook unificado executado no POST /api/agent/heartbeat
 # -----------------------------------------------------------------------------
 
@@ -2199,6 +2468,17 @@ def process_heartbeat_addons(tenant_id: str, host_id: str, heartbeat_data: Dict[
                 tid,
                 host_id,
                 str(heartbeat_data.get("group_name") or ""),
+            )
+        except Exception:
+            pass
+
+    if "remote_access" in enabled_ids:
+        try:
+            extra = heartbeat_data.get("extra") if isinstance(heartbeat_data.get("extra"), dict) else {}
+            ingest_host_remote_ids(
+                tid,
+                host_id,
+                extra.get("remote_access") if isinstance(extra.get("remote_access"), dict) else None,
             )
         except Exception:
             pass

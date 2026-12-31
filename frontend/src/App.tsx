@@ -51,7 +51,7 @@ const VIEW_META: Record<ViewId, [string, string]> = {
   reports: ["Reports Personalizados", "Crie tabelas dinâmicas, aplique filtros, salve modelos e exporte em múltiplos formatos."],
   tasks: ["Tarefas & Deploy", "Histórico de comandos e automações remotas."],
   agent: ["Agente (MSI / APK)", "Baixe o instalador Windows (.msi), Android (.apk) ou copie os comandos."],
-  addons: ["Add-ons & Módulos", "Compliance LGPD, Licenças (SAM), Help Desk, Alertas Proativos, Custódia Digital, Endpoints e Produtividade."],
+  addons: ["Add-ons & Módulos", "Compliance LGPD, Licenças (SAM), Help Desk, Alertas Proativos, Custódia Digital, Endpoints, Produtividade e Acesso Remoto."],
   admin: ["Administração (Dono do Software)", "Gestão de todos os tenants, onboarding de clientes, logins, tokens e assinaturas."],
   billing: ["Assinatura & Faturamento", "Controle de planos, limites do SaaS, período de carência e webhooks de pagamento (Asaas/Stripe)."],
 };
