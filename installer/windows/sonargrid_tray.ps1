@@ -132,15 +132,19 @@ function Load-AgentConfig {
     foreach ($p in $candidates) {
         if (-not $p -or (-not (Test-Path $p))) { continue }
         try {
-            $cfg = Get-Content -Path $p -Raw -Encoding UTF8 | ConvertFrom-Json
+            $raw = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8)
+            if ($raw) { $raw = $raw.TrimStart([char]0xFEFF) }
+            $cfg = $raw | ConvertFrom-Json
             if ($cfg.server_url) { $script:serverUrl = ([string]$cfg.server_url).Trim().TrimEnd("/") }
+            $tok = ""
             if ($cfg.agent_token) {
-                $script:agentToken = ([string]$cfg.agent_token).Trim()
+                $tok = ([string]$cfg.agent_token).Trim()
             } elseif ($cfg.token) {
-                $script:agentToken = ([string]$cfg.token).Trim()
+                $tok = ([string]$cfg.token).Trim()
             }
+            if ($tok) { $script:agentToken = $tok }
             if ($cfg.host_id) { $script:hostId = ([string]$cfg.host_id).Trim() }
-            if ($script:agentToken) { break }
+            if ($tok) { break }
         } catch {}
     }
 }
@@ -661,7 +665,7 @@ function Show-SupportTicketDialog {
             [System.Windows.Forms.MessageBox]::Show("Informe um assunto valido para abrir o chamado.", "SonarGrid", "OK", "Warning") | Out-Null
             return
         }
-        if (-not $script:agentToken) { Load-AgentConfig }
+        Load-AgentConfig
         $hid = if ($script:hostId) { $script:hostId } else { $env:COMPUTERNAME }
         $rawPrio = ([string]$cmbPriority.SelectedItem).Trim().ToLower()
         $prioKey = switch ($rawPrio) {
@@ -694,7 +698,22 @@ function Show-SupportTicketDialog {
         $notify.BalloonTipText = "Protocolo: $ticketCode. A equipe de TI foi notificada."
         $notify.ShowBalloonTip(7000)
     } catch {
-        [System.Windows.Forms.MessageBox]::Show("Nao foi possivel enviar o chamado: $($_.Exception.Message)", "SonarGrid", "OK", "Error") | Out-Null
+        $errDetail = $_.Exception.Message
+        try {
+            if ($_.Exception.Response) {
+                $sr = New-Object System.IO.StreamReader($_.Exception.Response.GetResponseStream())
+                $bodyText = $sr.ReadToEnd()
+                $sr.Close()
+                if ($bodyText) {
+                    $errObj = $bodyText | ConvertFrom-Json -ErrorAction SilentlyContinue
+                    if ($errObj -and $errObj.detail) {
+                        $errDetail = "$errDetail ($($errObj.detail))"
+                    }
+                }
+            }
+        } catch {}
+        $hasTok = if ($script:agentToken) { "sim" } else { "nao" }
+        [System.Windows.Forms.MessageBox]::Show("Nao foi possivel enviar o chamado: $errDetail [token=$hasTok]", "SonarGrid", "OK", "Error") | Out-Null
     } finally {
         $form.Dispose()
     }
