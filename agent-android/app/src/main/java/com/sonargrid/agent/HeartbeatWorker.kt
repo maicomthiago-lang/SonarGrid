@@ -81,11 +81,60 @@ class HeartbeatWorker(
             wm.enqueueUniquePeriodicWork("sonargrid_heartbeat", ExistingPeriodicWorkPolicy.UPDATE, periodicReq)
         }
 
+        fun checkLatestUpdatePublic(
+            context: Context,
+            config: AgentConfig,
+            serverUrl: String,
+        ): String {
+            if (serverUrl.isBlank()) return ""
+            return try {
+                val url = URL("$serverUrl/api/agent/latest")
+                val conn = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = 10000
+                    readTimeout = 10000
+                    setRequestProperty("User-Agent", "SonarGridAgent/${InventoryCollector.AGENT_VERSION}")
+                }
+                val code = conn.responseCode
+                val body = try {
+                    if (code in 200..299) conn.inputStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: "" else ""
+                } catch (_: Exception) {
+                    ""
+                }
+                conn.disconnect()
+                if (code !in 200..299 || body.isBlank()) return ""
+
+                val json = JSONObject(body)
+                val latestVer = json.optString("version", "").trim().trimStart('v', 'V')
+                val apkUrl = json.optString("apk_versioned_url", "").ifBlank {
+                    json.optString("apk_url", "")
+                }.trim()
+                val apkSha = json.optString("apk_sha256", "").trim().lowercase()
+                if (isNewerVersion(latestVer, InventoryCollector.AGENT_VERSION) && apkUrl.isNotBlank()) {
+                    config.pendingUpdateVersion = latestVer
+                    config.pendingUpdateUrl = apkUrl
+                    config.pendingUpdateSha256 = apkSha
+                    showUpdateNotification(context, latestVer)
+                    " · Nova versão v$latestVer disponível! Toque em Atualizar Agente."
+                } else if (!isNewerVersion(config.pendingUpdateVersion, InventoryCollector.AGENT_VERSION)) {
+                    config.pendingUpdateVersion = ""
+                    config.pendingUpdateUrl = ""
+                    config.pendingUpdateSha256 = ""
+                    ""
+                } else {
+                    ""
+                }
+            } catch (_: Exception) {
+                ""
+            }
+        }
+
         fun sendHeartbeatNow(context: Context, config: AgentConfig): Pair<Boolean, String> {
             val serverUrl = config.serverUrl
             val token = config.agentToken
             if (serverUrl.isBlank() || token.isBlank()) {
-                val msg = "Informe a URL do servidor e o Token."
+                val updateNote = if (serverUrl.isNotBlank()) checkLatestUpdatePublic(context, config, serverUrl) else ""
+                val msg = "Informe a URL do servidor e o Token.$updateNote"
                 config.lastStatus = msg
                 return Pair(false, msg)
             }
@@ -159,7 +208,13 @@ class HeartbeatWorker(
                     config.lastStatus = msg
                     Pair(true, msg)
                 } else {
-                    val msg = "Falha no servidor às $now (HTTP $code)"
+                    val updateNote = checkLatestUpdatePublic(context, config, serverUrl)
+                    val base = if (code == 401 || code == 403) {
+                        "Token inválido ou não autorizado às $now (HTTP $code)"
+                    } else {
+                        "Falha no servidor às $now (HTTP $code)"
+                    }
+                    val msg = "$base$updateNote"
                     config.lastStatus = msg
                     Pair(false, msg)
                 }
