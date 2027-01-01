@@ -47,7 +47,7 @@ jobs:
         run: |
           .\installer\windows\build_msi.ps1
 
-      - name: Test live MSI install and in-place upgrade (v3.4.13 -> new -> new)
+      - name: Test live MSI install and in-place upgrade (v3.4.23 -> new -> new)
         shell: pwsh
         run: |
           $NewMsi = Resolve-Path "installer\windows\dist\SonarGridAgent.msi"
@@ -56,21 +56,21 @@ jobs:
           $Log2 = Join-Path $env:RUNNER_TEMP "msi_upgrade_from_prev.log"
           $Log3 = Join-Path $env:RUNNER_TEMP "msi_reinstall_over_self.log"
 
-          Write-Host "1) Instalando versao anterior (v3.4.13) para simular maquina real do cliente..."
-          Invoke-WebRequest -Uri "https://github.com/maicomthiago-lang/SonarGrid/releases/download/v3.4.13/SonarGridAgent-v3.4.13.msi" -OutFile $PrevMsi -UseBasicParsing
+          Write-Host "1) Instalando versao anterior (v3.4.23) para simular maquina real do cliente..."
+          Invoke-WebRequest -Uri "https://github.com/maicomthiago-lang/SonarGrid/releases/download/v3.4.23/SonarGridAgent-v3.4.23.msi" -OutFile $PrevMsi -UseBasicParsing
           $p1 = Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$PrevMsi`" /qn /norestart /L*V `"$Log1`"" -Wait -PassThru
-          Write-Host "v3.4.13 install ExitCode=$($p1.ExitCode)"
+          Write-Host "v3.4.23 install ExitCode=$($p1.ExitCode)"
           if ($p1.ExitCode -ne 0) {
             Get-Content $Log1 -Tail 60
-            throw "Falha ao instalar MSI base v3.4.13 (ExitCode $($p1.ExitCode))"
+            throw "Falha ao instalar MSI base v3.4.23 (ExitCode $($p1.ExitCode))"
           }
 
-          Write-Host "2) Testando upgrade por cima (v3.4.13 -> novo MSI) SEM desinstalar e SEM reiniciar..."
+          Write-Host "2) Testando upgrade por cima (v3.4.23 -> novo MSI) SEM desinstalar e SEM reiniciar..."
           $p2 = Start-Process -FilePath "msiexec.exe" -ArgumentList "/i `"$NewMsi`" /qn /norestart /L*V `"$Log2`"" -Wait -PassThru
           Write-Host "Upgrade ExitCode=$($p2.ExitCode)"
           if ($p2.ExitCode -ne 0) {
             Select-String -Path $Log2 -Pattern "2613|1603|error|erro|Return value 3|Valor de retorno 3" -Context 2,4 | ForEach-Object { $_.ToString() }
-            throw "FALHA no upgrade por cima (v3.4.13 -> novo MSI): ExitCode=$($p2.ExitCode)"
+            throw "FALHA no upgrade por cima (v3.4.23 -> novo MSI): ExitCode=$($p2.ExitCode)"
           }
 
           $InstalledExe = "C:\Program Files\SonarGrid Agent\sonargrid-agent.exe"

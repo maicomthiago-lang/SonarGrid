@@ -15,7 +15,7 @@ import addons
 import database as db
 
 ENFORCE_BILLING = os.environ.get("SONARGRID_ENFORCE_BILLING", "true").strip().lower() in ("1", "true", "yes")
-ALLOW_BILLING_SIMULATION = os.environ.get("SONARGRID_ALLOW_BILLING_SIMULATION", "true").strip().lower() in ("1", "true", "yes")
+ALLOW_BILLING_SIMULATION = os.environ.get("SONARGRID_ALLOW_BILLING_SIMULATION", "false").strip().lower() in ("1", "true", "yes")
 DEFAULT_GRACE_PERIOD_DAYS = int(os.environ.get("SONARGRID_GRACE_PERIOD_DAYS", "5"))
 
 ASAAS_WEBHOOK_TOKEN = os.environ.get("ASAAS_WEBHOOK_TOKEN", "").strip()

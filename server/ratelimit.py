@@ -12,6 +12,7 @@ import json
 import os
 import threading
 import time
+import ipaddress
 import urllib.error
 import urllib.request
 from typing import Dict, List, Tuple
@@ -45,16 +46,26 @@ _mem_buckets: Dict[str, List[float]] = {}
 
 
 def extract_client_ip(headers, fallback_host: str = "unknown") -> str:
-    """Safely extract real client IP preferring x-real-ip, then first IP of x-forwarded-for."""
-    real_ip = (headers.get("x-real-ip") or "").strip()
-    if real_ip:
-        return real_ip[:64]
-    xff = (headers.get("x-forwarded-for") or "").strip()
-    if xff:
-        first = xff.split(",", 1)[0].strip()
-        if first:
-            return first[:64]
-    return (fallback_host or "unknown")[:64]
+    """Extract a validated client IP, optionally trusting proxy headers."""
+    trust_proxy = os.environ.get("SONARGRID_TRUST_PROXY_HEADERS", "false").strip().lower() in ("1", "true", "yes")
+    if trust_proxy:
+        real_ip = (headers.get("x-real-ip") or "").strip()
+        if real_ip:
+            try:
+                return str(ipaddress.ip_address(real_ip))[:64]
+            except ValueError:
+                pass
+        xff = (headers.get("x-forwarded-for") or "").strip()
+        if xff:
+            first = xff.split(",", 1)[0].strip()
+            try:
+                return str(ipaddress.ip_address(first))[:64]
+            except ValueError:
+                pass
+    try:
+        return str(ipaddress.ip_address((fallback_host or "unknown").strip()))[:64]
+    except ValueError:
+        return "unknown"
 
 
 def _upstash_config() -> Tuple[str, str]:

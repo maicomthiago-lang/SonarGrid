@@ -446,6 +446,8 @@ class SonarGridTestSuite(unittest.TestCase):
             ("GET", "/api/admin/tenants", None),
             ("POST", "/api/billing/change-plan", {"plan_id": "trial"}),
             ("POST", "/api/settings/rotate-token", {}),
+            ("POST", "/api/agent/update-settings", {"auto_update_enabled": False}),
+            ("POST", "/api/agent/trigger-update", {}),
             ("DELETE", "/api/discovery", None),
             ("POST", "/api/hosts/deduplicate", {}),
         ):
