@@ -1,6 +1,7 @@
 import os
 import secrets
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -10,11 +11,16 @@ sys.path.insert(0, str(ROOT / "server"))
 import auth  # noqa: E402
 import quantum_crypto as qc  # noqa: E402
 import ratelimit as rl  # noqa: E402
+import database as db  # noqa: E402
 
 
 class TestSecurityPqcAndRateLimit(unittest.TestCase):
     def setUp(self):
         rl.reset_memory_limits()
+        os.environ["SONARGRID_TRUST_PROXY_HEADERS"] = "true"
+        db.DB_PATH = Path(tempfile.mkdtemp(prefix="sonargrid_security_test_")) / "test.db"
+        db._PG_MAX_IDLE_SECONDS = float(os.environ.get("SONARGRID_PG_MAX_IDLE", "240"))
+        db.init_db()
 
     def test_auth_rate_limit_blocks_after_limit(self):
         ip = "203.0.113.10"

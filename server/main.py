@@ -783,13 +783,15 @@ def api_get_update_settings():
 
 
 @app.post("/api/agent/update-settings")
-def api_set_update_settings(payload: UpdateSettingsPayload):
+def api_set_update_settings(payload: UpdateSettingsPayload, request: Request):
+    _require_superadmin(request)
     db.set_setting("auto_update_enabled", "true" if payload.auto_update_enabled else "false")
     return {**_get_ota_settings(), "latest": _fetch_latest_release()}
 
 
 @app.post("/api/agent/trigger-update")
-def api_trigger_agent_update(payload: TriggerUpdatePayload = TriggerUpdatePayload()):
+def api_trigger_agent_update(request: Request, payload: TriggerUpdatePayload = TriggerUpdatePayload()):
+    _require_superadmin(request)
     now = time.time()
     rel = _fetch_latest_release(force=True)
     latest_ver = str(rel.get("version") or "").strip()
