@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowUpCircle, Copy, Download, QrCode, RefreshCw, Smartphone, Sparkles } from "lucide-react";
+import { ArrowUpCircle, Copy, Download, QrCode, RefreshCw, Smartphone, Sparkles, Trash2 } from "lucide-react";
 import QRCode from "qrcode";
 import { api } from "../api";
 import type { SettingsData } from "../types";
@@ -74,6 +74,9 @@ export function AgentView({
   const msiCmd = `msiexec /i SonarGridAgent.msi /qn SERVER_URL="${cleanUrl}" AGENT_TOKEN="${token}" GROUP_NAME="${group}" SCAN_LOCAL="${scanLocal ? "true" : "false"}"`;
   const psCmd = `irm "${cleanUrl}/download/install_windows.ps1" -OutFile "$env:TEMP\\install_sg.ps1"; powershell -ExecutionPolicy Bypass -File "$env:TEMP\\install_sg.ps1" -ServerUrl "${cleanUrl}" -Token "${token}" -Group "${group}"${scanLocal ? " -ScanLocal" : ""}`;
   const linuxCmd = `curl -fsSL "${cleanUrl}/download/install_linux.sh" | sudo bash -s -- --server "${cleanUrl}" --token "${token}" --group "${group}"${scanLocal ? " --scan-local" : ""}`;
+
+  const winCleanCmd = `$ErrorActionPreference='SilentlyContinue'; @('SonarGridAgent','SonarGridAgentTray','SonarGridAgentOTA','SonarGridAgentTrayLaunch') | ForEach-Object { schtasks /End /TN $_ | Out-Null; schtasks /Delete /F /TN $_ | Out-Null }; Stop-Process -Name 'sonargrid-agent' -Force; Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(powershell|pwsh|wscript|cscript|python|pythonw)(\\.exe)?$' -and $_.CommandLine -match 'sonargrid_tray|SonarGridAgent|sonargrid-agent' -and $_.ProcessId -ne $PID } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }; @('HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*') | ForEach-Object { Get-ItemProperty $_ | Where-Object { $_.DisplayName -like 'SonarGrid Agent*' } | ForEach-Object { if ($_.PSChildName -match '^\\{[0-9A-Fa-f-]+\\}$') { Start-Process msiexec.exe -ArgumentList "/x $($_.PSChildName) /qn /norestart" -Wait } } }; Remove-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Run' -Name 'SonarGridAgentTray'; Remove-Item -Recurse -Force 'C:\\Program Files\\SonarGrid Agent','C:\\ProgramData\\SonarGridAgent',"$env:TEMP\\install_sg.ps1","$env:TEMP\\SonarGridAgent*.msi"; Write-Host 'SonarGrid Agent removido e limpo com sucesso. Pronto para nova instalacao limpa.' -ForegroundColor Green`;
+  const linuxCleanCmd = `sudo systemctl stop sonargrid-agent 2>/dev/null || true; sudo systemctl disable sonargrid-agent 2>/dev/null || true; sudo rm -f /etc/systemd/system/sonargrid-agent.service && sudo systemctl daemon-reload; sudo pkill -f '/opt/sonargrid-agent/agent.py' 2>/dev/null || true; sudo rm -rf /opt/sonargrid-agent /etc/sonargrid ~/.sonargrid && echo 'SonarGrid Agent removido e limpo com sucesso.'`;
 
   const [outdatedHosts, setOutdatedHosts] = useState<{ id: string; name: string; version: string }[]>([]);
 
@@ -399,6 +402,56 @@ export function AgentView({
           </div>
         </div>
       ))}
+
+      <div className="sg-panel border-rose-500/30">
+        <div className="sg-panel-header flex-wrap gap-2">
+          <div className="flex items-center gap-2">
+            <Trash2 size={16} className="text-rose-400" />
+            <h3 className="text-sm font-semibold text-white">Remoção Completa e Limpeza (para nova instalação limpa)</h3>
+          </div>
+          <span className="sg-badge bg-rose-500/15 text-rose-300">Use em caso de erro</span>
+        </div>
+        <div className="space-y-4 p-4 text-xs text-slate-300">
+          <p className="text-[11px] text-slate-400">
+            Use os comandos abaixo caso o agente apresente erro de atualização, token antigo ou instalação corrompida.
+            Eles encerram processos e tarefas agendadas, desinstalam o pacote e apagam todas as pastas, logs e
+            configurações locais (<code>config.json</code>, <code>host_id</code> e temporários) para permitir uma
+            instalação limpa.
+          </p>
+
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-slate-200">Windows — PowerShell (executar como Administrador)</span>
+              <button
+                type="button"
+                className="sg-btn sg-btn-sm border-rose-500/35 text-rose-300 hover:bg-rose-500/15"
+                onClick={() => copy(winCleanCmd, "Comando de limpeza Windows copiado!")}
+              >
+                <Copy size={13} /> Copiar comando
+              </button>
+            </div>
+            <pre className="overflow-x-auto rounded-lg border border-rose-500/25 bg-sg-input p-3 font-mono text-xs text-rose-200">
+              {winCleanCmd}
+            </pre>
+          </div>
+
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <span className="font-semibold text-slate-200">Linux — Bash (com sudo)</span>
+              <button
+                type="button"
+                className="sg-btn sg-btn-sm border-rose-500/35 text-rose-300 hover:bg-rose-500/15"
+                onClick={() => copy(linuxCleanCmd, "Comando de limpeza Linux copiado!")}
+              >
+                <Copy size={13} /> Copiar comando
+              </button>
+            </div>
+            <pre className="overflow-x-auto rounded-lg border border-rose-500/25 bg-sg-input p-3 font-mono text-xs text-rose-200">
+              {linuxCleanCmd}
+            </pre>
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
