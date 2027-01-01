@@ -1331,7 +1331,7 @@ _HOST_LIST_COLS_CACHE: Dict[str, str] = {}
 
 
 def _get_host_list_columns(conn: Any) -> str:
-    cache_key = f"pg" if USE_POSTGRES else f"sqlite:{DB_PATH}"
+    cache_key = "pg" if USE_POSTGRES else f"sqlite:{DB_PATH}"
     cached = _HOST_LIST_COLS_CACHE.get(cache_key)
     if cached:
         return cached

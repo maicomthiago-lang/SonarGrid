@@ -472,12 +472,6 @@ def probe_http_info(ip_str: str, open_ports: List[int], timeout: float = 1.3) ->
     return info
 
 
-def grab_http_title(ip_str: str, open_ports: List[int], timeout: float = 1.2) -> str:
-    """Mantido por compatibilidade: retorna o melhor resumo HTTP disponível."""
-    info = probe_http_info(ip_str, open_ports, timeout=timeout)
-    return info["title"] or info["realm"] or info["server"]
-
-
 def probe_rtsp_info(ip_str: str, timeout: float = 1.0) -> str:
     """Consulta banner RTSP (porta 554) de câmeras IP / DVR / NVR."""
     try:

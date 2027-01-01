@@ -108,7 +108,31 @@ if ($cleanServer -match "^https?://sonargrid-agent-[a-z0-9-]+-[a-z0-9-]+\.vercel
 $cleanToken = $Token.Trim()
 $cleanGroup = if ($Group) { $Group.Trim() } else { "Geral" }
 
-# Preserva valores existentes de config.json durante upgrades silenciosos (OTA ou instalacao por cima)
+function Test-AgentToken {
+    param([string]$Url, [string]$TokenValue)
+    if ((-not $Url) -or ($Url -match "seu-servidor\.sonargrid\.app") -or (-not $TokenValue)) {
+        return "skipped"
+    }
+    try {
+        $probeUrl = "$($Url.TrimEnd('/'))/api/agent/tasks/__probe__"
+        Invoke-RestMethod -Uri $probeUrl -Headers @{ "X-Agent-Token" = $TokenValue } -TimeoutSec 8 -UseBasicParsing | Out-Null
+        return "valid"
+    } catch {
+        $code = 0
+        try {
+            if ($_.Exception.Response -and $_.Exception.Response.StatusCode) {
+                $code = [int]$_.Exception.Response.StatusCode
+            }
+        } catch {}
+        if ($code -eq 401 -or $code -eq 403) {
+            return "invalid"
+        }
+        return "unreachable"
+    }
+}
+
+# Preserva valores existentes de config.json durante upgrades silenciosos (OTA ou instalacao por cima),
+# mas substitui automaticamente se o token antigo for rejeitado pelo servidor (HTTP 401/403).
 if (Test-Path $ConfigPath) {
     try {
         $prev = Get-Content -Path $ConfigPath -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -118,8 +142,18 @@ if (Test-Path $ConfigPath) {
         $prevTok = if ($prev.agent_token) { ([string]$prev.agent_token).Trim() } else { "" }
         $prevTokLooksValid = ($prevTok -and ($prevTok -ne "COLE_O_NOVO_TOKEN_AQUI") -and ($prevTok.Length -ge 24))
         if ($prevTokLooksValid) {
-            $cleanToken = $prevTok
-            Write-InstallLog "Token existente preservado de config.json (len=$($prevTok.Length))."
+            if ($cleanToken -and ($cleanToken -ne $prevTok)) {
+                $prevCheck = Test-AgentToken -Url $cleanServer -TokenValue $prevTok
+                if ($prevCheck -eq "invalid") {
+                    Write-InstallLog "AVISO: Token antigo de config.json foi rejeitado pelo servidor (HTTP 401/403). Usando o novo token fornecido pelo instalador."
+                } else {
+                    $cleanToken = $prevTok
+                    Write-InstallLog "Token existente preservado de config.json (len=$($prevTok.Length), check=$prevCheck)."
+                }
+            } else {
+                $cleanToken = $prevTok
+                Write-InstallLog "Token existente preservado de config.json (len=$($prevTok.Length))."
+            }
         } elseif ((-not $cleanToken) -and $prevTok) {
             $cleanToken = $prevTok
         }
@@ -271,6 +305,14 @@ if (Test-Path $TrayVbsPath) {
 
 # Inicia o agente SYSTEM imediatamente
 if ($cleanServer -and $cleanServer -notmatch "seu-servidor\.sonargrid\.app" -and $cleanToken) {
+    $finalTokCheck = Test-AgentToken -Url $cleanServer -TokenValue $cleanToken
+    if ($finalTokCheck -eq "valid") {
+        Write-InstallLog "OK: Token final validado com sucesso em $cleanServer."
+    } elseif ($finalTokCheck -eq "invalid") {
+        Write-InstallLog "ERRO: Token final REJEITADO pelo servidor (HTTP 401/403) em $cleanServer. O agente nao conseguira enviar heartbeat ate o token ser atualizado."
+    } else {
+        Write-InstallLog "AVISO: Nao foi possivel validar token final em $cleanServer (status=$finalTokCheck)."
+    }
     if ($TaskRegistered) {
         try {
             Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop
@@ -287,7 +329,11 @@ if ($cleanServer -and $cleanServer -notmatch "seu-servidor\.sonargrid\.app" -and
         } else {
             Write-InstallLog "AVISO: Tarefa iniciada, mas processo sonargrid-agent.exe nao apareceu em 2s."
         }
+    } else {
+        Write-InstallLog "ERRO: Tarefa agendada $TaskName nao foi registrada; sonargrid-agent.exe nao foi iniciado."
     }
+} else {
+    Write-InstallLog "AVISO: sonargrid-agent.exe NAO iniciado (server_url='$cleanServer', token_len=$($cleanToken.Length)). Configure server_url e agent_token validos."
 }
 
 # Inicia o icone da bandeja IMEDIATAMENTE na sessao interativa do usuario logado (sem precisar reiniciar ou fazer logoff!)

@@ -122,6 +122,29 @@ def _check_upstash_sliding_window(
     return True, max(0, limit - count), 0
 
 
+_MEM_MAX_BUCKETS = int(os.environ.get("RATE_LIMIT_MEM_MAX_BUCKETS", "10000"))
+_mem_last_prune = 0.0
+
+
+def _prune_memory_buckets_locked(now: float) -> None:
+    """Prune expired entries and enforce an upper bound on tracked keys (caller holds _mem_lock)."""
+    global _mem_last_prune
+    max_window = max(AUTH_WINDOW_SECONDS, API_WINDOW_SECONDS)
+    if (now - _mem_last_prune) < 60.0 and len(_mem_buckets) < _MEM_MAX_BUCKETS:
+        return
+    _mem_last_prune = now
+    cutoff = now - max_window
+    stale_keys = [k for k, v in _mem_buckets.items() if not v or v[-1] <= cutoff]
+    for k in stale_keys:
+        _mem_buckets.pop(k, None)
+    if len(_mem_buckets) >= _MEM_MAX_BUCKETS:
+        # Evict oldest buckets first based on their most recent timestamp
+        overflow = len(_mem_buckets) - _MEM_MAX_BUCKETS + 1
+        oldest = sorted(_mem_buckets.items(), key=lambda item: item[1][-1] if item[1] else 0.0)[:overflow]
+        for k, _ in oldest:
+            _mem_buckets.pop(k, None)
+
+
 def _check_memory_sliding_window(
     key: str,
     limit: int,
@@ -130,6 +153,7 @@ def _check_memory_sliding_window(
     now = time.time()
     cutoff = now - window_seconds
     with _mem_lock:
+        _prune_memory_buckets_locked(now)
         bucket = [t for t in _mem_buckets.get(key, []) if t > cutoff]
         if len(bucket) >= limit:
             _mem_buckets[key] = bucket
