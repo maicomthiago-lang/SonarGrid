@@ -232,16 +232,6 @@ def _save_persisted_cache(db_module: Any) -> None:
         pass
 
 
-def get_cached_vendor_versions(db_module: Any = None) -> Dict[str, Dict[str, Any]]:
-    """Return cached vendor versions without doing outbound network calls."""
-    with _MEM_LOCK:
-        empty = not _MEM_CACHE
-    if empty and db_module is not None:
-        _load_persisted_cache(db_module)
-    with _MEM_LOCK:
-        return dict(_MEM_CACHE)
-
-
 def fetch_latest_versions(
     software_names: Iterable[str],
     *,

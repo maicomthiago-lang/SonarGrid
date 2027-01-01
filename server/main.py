@@ -2162,14 +2162,13 @@ async def api_payments_webhook(
         raise HTTPException(status_code=400, detail="Payload JSON inválido.")
 
     try:
-        res = billing.process_payment_webhook(
+        return billing.process_payment_webhook(
             gateway=gateway,
             payload=payload,
             raw_body=raw_body,
             asaas_token_header=asaas_access_token,
             stripe_sig_header=stripe_signature,
         )
-        return res
     except PermissionError as e:
         raise HTTPException(status_code=401, detail=str(e))
 
