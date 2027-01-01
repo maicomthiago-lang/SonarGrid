@@ -102,14 +102,23 @@ async def subscription_gate_middleware(request: Request, call_next):
         and not path.startswith(BILLING_EXEMPT_PREFIXES)
         and not path.startswith("/api/admin/")
     ):
-        sess = auth.validate_session_info(request.cookies.get(auth.SESSION_COOKIE))
-        if sess and sess.get("role") == "superadmin":
-            return await call_next(request)
-        tenant_id = (
-            (sess.get("tenant_id") if sess else None)
-            or request.headers.get("x-tenant-id", "default").strip()
-            or "default"
-        )
+        if getattr(request.state, "user", None):
+            if getattr(request.state, "role", None) == "superadmin":
+                return await call_next(request)
+            tenant_id = (
+                getattr(request.state, "tenant_id", None)
+                or request.headers.get("x-tenant-id", "default").strip()
+                or "default"
+            )
+        else:
+            sess = auth.validate_session_info(request.cookies.get(auth.SESSION_COOKIE))
+            if sess and sess.get("role") == "superadmin":
+                return await call_next(request)
+            tenant_id = (
+                (sess.get("tenant_id") if sess else None)
+                or request.headers.get("x-tenant-id", "default").strip()
+                or "default"
+            )
         access = billing.evaluate_subscription_access(tenant_id, use_cache=True)
         if not access["allowed"]:
             return JSONResponse(

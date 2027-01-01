@@ -58,6 +58,9 @@ def verify_password(password: str, encoded: str) -> bool:
         return False
 
 
+_DUMMY_PASSWORD_HASH = hash_password(secrets.token_urlsafe(24), iterations=PBKDF2_ITERATIONS)
+
+
 _auth_cfg_cache: Dict[str, object] = {"hash": None, "user": None, "ts": 0.0}
 _AUTH_CFG_TTL = 10.0
 
@@ -217,8 +220,8 @@ def check_credentials_info(username: str, password: str) -> Optional[Dict[str, s
             }
         return None
 
-    # Tempo de resposta constante para usuário inexistente
-    verify_password(password or "", hash_password("dummy-password", iterations=PBKDF2_ITERATIONS))
+    # Tempo de resposta constante para usuário inexistente (uma única verificação PBKDF2)
+    verify_password(password or "", _DUMMY_PASSWORD_HASH)
     return None
 
 
