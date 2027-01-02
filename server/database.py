@@ -5,6 +5,7 @@ Armazena hosts monitorados, histórico de métricas, tarefas remotas,
 resultados de descoberta de rede, assinaturas SaaS e configurações.
 """
 
+import hashlib
 import json
 import os
 import random
@@ -753,12 +754,57 @@ def set_setting(key: str, value: str) -> None:
         )
 
 
+def _token_hash(token: str) -> str:
+    return hashlib.sha256((token or "").strip().encode("utf-8")).hexdigest()
+
+
+def _ensure_retired_tokens(conn) -> None:
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS retired_agent_tokens "
+        "(token_hash TEXT, tenant_id TEXT, host_id TEXT, expires_at DOUBLE PRECISION)"
+    )
+
+
+def retire_agent_token(token: str, tenant_id: str, host_id: str = "") -> None:
+    """Guarda o hash do token para o agente poder buscar o novo dentro do prazo.
+
+    host_id vazio: token substituído (rotação). host_id preenchido: host movido de organização.
+    """
+    days = float(os.environ.get("SONARGRID_TOKEN_GRACE_DAYS", "30"))
+    if not (token or "").strip() or days <= 0:
+        return
+    with get_conn() as conn:
+        _ensure_retired_tokens(conn)
+        conn.execute(
+            "INSERT INTO retired_agent_tokens (token_hash, tenant_id, host_id, expires_at) VALUES (?, ?, ?, ?)",
+            (_token_hash(token), tenant_id, host_id, time.time() + days * 86400),
+        )
+
+
+def find_retired_token(token: str, host_id: str = "") -> str:
+    """Tenant do token substituído (host_id vazio) ou da liberação específica para um host."""
+    with get_conn() as conn:
+        _ensure_retired_tokens(conn)
+        row = conn.execute(
+            "SELECT tenant_id FROM retired_agent_tokens WHERE token_hash = ? AND host_id = ? AND expires_at > ? LIMIT 1",
+            (_token_hash(token), host_id, time.time()),
+        ).fetchone()
+    return str(row["tenant_id"]) if row else ""
+
+
+def current_agent_token(tenant_id: str) -> str:
+    if (tenant_id or "default") == "default":
+        return get_agent_token()
+    return str((get_tenant(tenant_id) or {}).get("agent_token") or "")
+
+
 def get_agent_token() -> str:
     return get_setting("agent_token", "") or ""
 
 
 def rotate_agent_token() -> str:
     new_token = f"lw_{secrets.token_hex(16)}"
+    retire_agent_token(get_agent_token(), "default")
     set_setting("agent_token", new_token)
     with get_conn() as conn:
         conn.execute(
@@ -1001,7 +1047,7 @@ def deduplicate_hosts() -> Dict[str, Any]:
     }
 
 
-def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
+def upsert_host_heartbeat(payload: Dict[str, Any], tenant_id: str = "default") -> Dict[str, Any]:
     now = time.time()
     host_id = payload["host_id"]
     mac_in = (payload.get("mac_address") or "").strip().lower()
@@ -1027,6 +1073,12 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
             """,
             (host_id,),
         ).fetchone()
+        tenant_id = (tenant_id or "default").strip() or "default"
+        same_tenant = "COALESCE(NULLIF(tenant_id, ''), 'default') = ?"
+        if existing and tenant_id != "default":
+            owner = conn.execute("SELECT tenant_id FROM hosts WHERE id = ?", (host_id,)).fetchone()
+            if (owner["tenant_id"] or "default") != tenant_id:
+                raise PermissionError("Host pertence a outra organização.")
         disc_match = None
         if not existing:
             os_in = (payload.get("os_name") or "").strip().lower()
@@ -1040,10 +1092,10 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
                            manufacturer, model, serial_number, domain, logged_user,
                            external_ip, local_nome, classe, hostname, os_name
                     FROM hosts
-                    WHERE id NOT LIKE 'disc-%' AND LOWER(mac_address) = ?
+                    WHERE id NOT LIKE 'disc-%' AND LOWER(mac_address) = ? AND """ + same_tenant + """
                     ORDER BY last_seen DESC LIMIT 1
                     """,
-                    (real_mac,),
+                    (real_mac, tenant_id),
                 ).fetchone()
             if not prev_agent and hn_norm:
                 cand_rows = conn.execute(
@@ -1052,9 +1104,10 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
                            manufacturer, model, serial_number, domain, logged_user,
                            external_ip, local_nome, classe, hostname, os_name
                     FROM hosts
-                    WHERE id NOT LIKE 'disc-%'
+                    WHERE id NOT LIKE 'disc-%' AND """ + same_tenant + """
                     ORDER BY last_seen DESC
-                    """
+                    """,
+                    (tenant_id,),
                 ).fetchall()
                 for cr in cand_rows:
                     if _normalize_hostname(cr["hostname"] or "") == hn_norm and (cr["os_name"] or "").strip().lower() == os_in:
@@ -1069,13 +1122,13 @@ def upsert_host_heartbeat(payload: Dict[str, Any]) -> Dict[str, Any]:
             # Correlação automática com dispositivo já descoberto (prioridade: MAC, depois IP)
             if mac_in and mac_in not in ("00:00:00:00:00:00", "02:00:00:00:00:00"):
                 disc_match = conn.execute(
-                    "SELECT * FROM hosts WHERE id LIKE 'disc-%' AND LOWER(mac_address) = ? LIMIT 1",
-                    (mac_in,),
+                    "SELECT * FROM hosts WHERE id LIKE 'disc-%' AND LOWER(mac_address) = ? AND " + same_tenant + " LIMIT 1",
+                    (mac_in, tenant_id),
                 ).fetchone()
             if not disc_match and ip_in:
                 disc_match = conn.execute(
-                    "SELECT * FROM hosts WHERE id LIKE 'disc-%' AND ip_address = ? LIMIT 1",
-                    (ip_in,),
+                    "SELECT * FROM hosts WHERE id LIKE 'disc-%' AND ip_address = ? AND " + same_tenant + " LIMIT 1",
+                    (ip_in, tenant_id),
                 ).fetchone()
         if existing:
             final_inv_json = inv_json if has_inventory else (existing["inventory_json"] or "{}")
@@ -1478,6 +1531,12 @@ def fetch_pending_tasks_for_host(host_id: str, only_update_tasks: bool = False) 
             d["started_at"] = now
             result.append(d)
         return result
+
+
+def get_task_host(task_id: str) -> str:
+    with get_conn() as conn:
+        row = conn.execute("SELECT host_id FROM tasks WHERE id = ?", (task_id,)).fetchone()
+    return str(row["host_id"] or "") if row else ""
 
 
 def complete_task(
@@ -2104,6 +2163,12 @@ def create_scan_request(
         "target_tenant_id": clean_target_tid,
         "created_at": now,
     }
+
+
+def get_scan_request_host(req_id: str) -> str:
+    with get_conn() as conn:
+        row = conn.execute("SELECT host_id FROM scan_requests WHERE id = ? LIMIT 1", (req_id,)).fetchone()
+    return str(row["host_id"] or "") if row else ""
 
 
 def get_scan_request_target_tenant(req_id: str) -> str:
@@ -2895,6 +2960,8 @@ def update_tenant(
     is_active: Optional[bool] = None,
     rotate_token: bool = False,
 ) -> Optional[Dict[str, Any]]:
+    if rotate_token:
+        retire_agent_token(current_agent_token(tenant_id), tenant_id)
     with get_conn() as conn:
         row = conn.execute("SELECT * FROM tenants WHERE id = ?", (tenant_id,)).fetchone()
         if not row:
@@ -2935,6 +3002,12 @@ def delete_tenant(tenant_id: str) -> bool:
     return bool(cur.rowcount)
 
 
+def host_belongs_to_tenant(host_id: str, tenant_id: str) -> bool:
+    with get_conn() as conn:
+        row = conn.execute("SELECT tenant_id FROM hosts WHERE id = ?", (host_id,)).fetchone()
+    return bool(row) and (row["tenant_id"] or "default") == tenant_id
+
+
 def set_host_tenant(host_id: str, tenant_id: str) -> None:
     if not host_id or not tenant_id:
         return
@@ -2943,6 +3016,11 @@ def set_host_tenant(host_id: str, tenant_id: str) -> None:
             "UPDATE hosts SET tenant_id = ? WHERE id = ?",
             (tenant_id, host_id),
         )
+
+
+def update_tenant_user_password(user_id: Any, password_hash: str) -> None:
+    with get_conn() as conn:
+        conn.execute("UPDATE tenant_users SET password_hash = ? WHERE id = ?", (password_hash, user_id))
 
 
 def get_tenant_user_by_username(username: str) -> Optional[Dict[str, Any]]:

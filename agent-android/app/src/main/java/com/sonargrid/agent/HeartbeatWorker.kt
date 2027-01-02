@@ -132,6 +132,7 @@ class HeartbeatWorker(
         fun sendHeartbeatNow(context: Context, config: AgentConfig): Pair<Boolean, String> {
             val serverUrl = config.serverUrl
             val token = config.agentToken
+            if (token.isNotBlank()) config.agentToken = token
             if (serverUrl.isBlank() || token.isBlank()) {
                 val updateNote = if (serverUrl.isNotBlank()) checkLatestUpdatePublic(context, config, serverUrl) else ""
                 val msg = "Informe a URL do servidor e o Token.$updateNote"
@@ -192,6 +193,7 @@ class HeartbeatWorker(
                             config.pendingUpdateUrl = ""
                             config.pendingUpdateSha256 = ""
                         }
+                        applyTokenSync(config, json.optJSONObject("token_sync"))
                         val scanReq = json.optJSONObject("scan_request")
                         if (scanReq != null) {
                             val reqId = scanReq.optString("id", "")
@@ -223,6 +225,16 @@ class HeartbeatWorker(
                 config.lastStatus = msg
                 Pair(false, msg)
             }
+        }
+
+        /** Aplica o token da organização deste aparelho, só depois de chegar à versão exigida. */
+        private fun applyTokenSync(config: AgentConfig, sync: JSONObject?) {
+            if (sync == null) return
+            val newToken = sync.optString("token", "").trim()
+            val after = sync.optString("apply_after_version", "")
+            if (newToken.length !in 4..128 || newToken.any { it.isWhitespace() || it.isISOControl() }) return
+            if (isNewerVersion(after, InventoryCollector.AGENT_VERSION)) return
+            config.agentToken = newToken
         }
 
         private fun ensureChannel(nm: NotificationManager) {

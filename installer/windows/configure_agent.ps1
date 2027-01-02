@@ -218,6 +218,8 @@ Write-InstallLog "config.json gravado em $ConfigPath (server=$cleanServer, group
 # Permite que o icone da bandeja (usuario comum) leia status e grave apply_update.flag / update_completed.json
 try {
     & icacls.exe $DataDir /grant "*S-1-5-32-545:(OI)(CI)M" /T /Q | Out-Null
+    # config.json define o servidor obedecido pelo agente SYSTEM: usuario comum so pode ler
+    & icacls.exe $ConfigPath /inheritance:r /grant:r "*S-1-5-18:F" "*S-1-5-32-544:F" "*S-1-5-32-545:R" /Q | Out-Null
     $global:LASTEXITCODE = 0
 } catch {}
 

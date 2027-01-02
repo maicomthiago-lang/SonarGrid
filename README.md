@@ -1,8 +1,8 @@
-# SonarGrid — Gestão de Ativos, Inventário e Descoberta de Rede (SaaS v3.4.23)
+# SonarGrid — Gestão de Ativos, Inventário e Descoberta de Rede (SaaS v3.4.24)
 
 Plataforma SaaS multi-tenant para inventário de endpoints, descoberta de rede, monitoramento de softwares/atualizações, helpdesk integrado e acesso remoto — com agentes para **Windows** (`.msi` nativo), **Linux** e **Android** (`.apk`), e frontend React/TypeScript.
 
-> **Segurança:** execução remota de comandos/scripts fica **desabilitada por padrão** no servidor (`SONARGRID_ENABLE_REMOTE_TASKS=false`). O console usa sessões `HttpOnly` assinadas em HS512, PBKDF2-SHA256 (200k iterações), headers CSP/HSTS, rate limiting sliding window (Upstash Redis com fallback em memória) e suporte a criptografia em repouso AES-256-GCM / interface ML-DSA-65 (FIPS 204).
+> **Segurança:** execução remota de comandos/scripts fica **desabilitada por padrão** no servidor (`SONARGRID_ENABLE_REMOTE_TASKS=false`). O console usa sessões `HttpOnly` assinadas em HS512, PBKDF2-SHA256 (200k iterações), headers CSP/HSTS, rate limiting sliding window (Upstash Redis com fallback em memória). O módulo `server/quantum_crypto.py` (AES-256-GCM / ML-DSA-65) ainda não está integrado ao servidor.
 
 ## Arquitetura
 

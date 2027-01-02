@@ -48,7 +48,7 @@ APK_GITHUB_RELEASE_URL = os.environ.get(
 # v1: Foco em inventário e descoberta de rede (execução remota desabilitada por padrão no SaaS)
 ENABLE_REMOTE_TASKS = os.environ.get("SONARGRID_ENABLE_REMOTE_TASKS", "false").strip().lower() in ("1", "true", "yes")
 
-APP_VERSION = "3.4.23"
+APP_VERSION = "3.4.24"
 
 app = FastAPI(title="SonarGrid API", version=APP_VERSION)
 
@@ -282,9 +282,18 @@ TASK_TEMPLATES = [
 ]
 
 
+def _setup_key() -> str:
+    """Segredo exigido no primeiro acesso: SONARGRID_SETUP_KEY ou, na falta dela, o token do agente."""
+    return (os.environ.get("SONARGRID_SETUP_KEY") or "").strip() or db.get_agent_token()
+
+
 @app.on_event("startup")
 def on_startup() -> None:
     db.init_db()
+    if auth.setup_required() and not (
+        os.environ.get("SONARGRID_SETUP_KEY") or os.environ.get("SONARGRID_AGENT_TOKEN")
+    ):
+        print(f"[SonarGrid] Primeiro acesso. Chave de instalação: {db.get_agent_token()}", flush=True)
 
 
 _AGENT_TOKEN_CACHE: Dict[str, Any] = {"value": None, "ts": 0.0}
@@ -302,6 +311,15 @@ def _cached_agent_token() -> str:
 def verify_agent_token(request: Request, x_agent_token: Optional[str] = Header(default=None)) -> None:
     expected = _cached_agent_token()
     provided = (x_agent_token or "").strip()
+    request.state.agent_token = provided
+    request.state.agent_token_retired = False
+    # Token substituído só é aceito no heartbeat, para o agente receber o atual
+    if provided and request.url.path == "/api/agent/heartbeat":
+        old_tenant = db.find_retired_token(provided)
+        if old_tenant and not db.get_tenant_by_agent_token(provided):
+            request.state.agent_tenant_id = old_tenant
+            request.state.agent_token_retired = True
+            return
     if provided:
         t = db.get_tenant_by_agent_token(provided)
         if t:
@@ -325,6 +343,41 @@ def _require_superadmin(request: Request) -> None:
     role = getattr(request.state, "role", None)
     if role != "superadmin":
         raise HTTPException(status_code=403, detail="Acesso restrito ao administrador do software.")
+
+
+TOKEN_SYNC_WINDOW_SECONDS = 7 * 86400
+
+
+def _request_token_sync(hosts: List[Dict[str, Any]]) -> None:
+    now = str(time.time())
+    for h in hosts:
+        db.set_setting(f"token_sync_{h['id']}", now)
+
+
+def _token_sync_for(request: Request, host_id: str, agent_version: str, update_info: Dict[str, Any]) -> Dict[str, Any]:
+    """Token atual da organização DO HOST (nunca a de quem clicou), se houver pedido e divergência."""
+    requested = float(db.get_setting(f"token_sync_{host_id}", "0") or 0)
+    if not requested or time.time() - requested > TOKEN_SYNC_WINDOW_SECONDS:
+        return {}
+    host = db.get_host(host_id)
+    if not host:
+        return {}
+    expected = db.current_agent_token(host.get("tenant_id") or "default")
+    presented = getattr(request.state, "agent_token", "")
+    if not expected:
+        return {}
+    if hmac.compare_digest(presented.encode("utf-8"), expected.encode("utf-8")):
+        db.set_setting(f"token_sync_{host_id}", "0")
+        return {}
+    after = update_info.get("latest_version") if update_info.get("available") else agent_version
+    return {"token": expected, "apply_after_version": after or agent_version}
+
+
+def _assert_agent_host(request: Request, host_id: str) -> None:
+    """Token de um cliente só alcança hosts do próprio cliente (o token principal é do dono)."""
+    tenant_id = getattr(request.state, "agent_tenant_id", None) or "default"
+    if tenant_id != "default" and not db.host_belongs_to_tenant(host_id, tenant_id):
+        raise HTTPException(status_code=403, detail="Host não pertence a esta organização.")
 
 
 def _assert_host_access(request: Request, host_id: str) -> Dict[str, Any]:
@@ -431,7 +484,7 @@ def api_auth_setup(payload: SetupPayload, request: Request):
     limited, retry = auth.rate_limited(ip)
     if limited:
         raise HTTPException(status_code=429, detail=f"Muitas tentativas. Aguarde {retry}s.")
-    expected = db.get_agent_token()
+    expected = _setup_key()
     if not expected or not hmac.compare_digest(payload.agent_token.strip().encode("utf-8"), expected.encode("utf-8")):
         auth.register_failure(ip)
         raise HTTPException(status_code=403, detail="Token do agente incorreto. Use o token configurado nos instaladores.")
@@ -477,16 +530,24 @@ def api_auth_logout():
 
 @app.post("/api/auth/change-password")
 def api_auth_change_password(payload: ChangePasswordPayload, request: Request):
-    user = auth.validate_session_token(request.cookies.get(auth.SESSION_COOKIE))
-    if not user:
+    sess = auth.validate_session_info(request.cookies.get(auth.SESSION_COOKIE))
+    if not sess:
         raise HTTPException(status_code=401, detail="Faça login novamente.")
-    if os.environ.get("SONARGRID_ADMIN_PASSWORD"):
+    user = sess["username"]
+    is_owner = user.lower() == auth.admin_username().lower()
+    if is_owner and os.environ.get("SONARGRID_ADMIN_PASSWORD"):
         raise HTTPException(status_code=400, detail="A senha é definida pela variável SONARGRID_ADMIN_PASSWORD no servidor.")
     if not auth.check_credentials(user, payload.current_password):
         raise HTTPException(status_code=401, detail="Senha atual incorreta.")
-    auth.set_admin_password(payload.new_password, user)
+    if is_owner:
+        auth.set_admin_password(payload.new_password, user)
+    else:
+        tu = db.get_tenant_user_by_username(user)
+        if not tu:
+            raise HTTPException(status_code=401, detail="Faça login novamente.")
+        db.update_tenant_user_password(tu["id"], auth.hash_password(payload.new_password))
     resp = JSONResponse({"ok": True})
-    _set_session_cookie(request, resp, user)
+    _set_session_cookie(request, resp, user, role=sess["role"], tenant_id=sess["tenant_id"])
     return resp
 
 
@@ -807,6 +868,7 @@ def api_trigger_agent_update(request: Request, payload: TriggerUpdatePayload = T
     if payload.host_id:
         hid = payload.host_id.strip()
         db.set_setting(f"update_target_{hid}", str(now))
+        _request_token_sync([{"id": hid}])
         return {
             "ok": True,
             "scope": "host",
@@ -816,6 +878,7 @@ def api_trigger_agent_update(request: Request, payload: TriggerUpdatePayload = T
             "requested_at": now,
         }
     db.set_setting("update_requested_at", str(now))
+    _request_token_sync([h for h in db.list_hosts() if h.get("has_agent")])
     outdated_hosts = []
     if latest_ver:
         latest_t = _parse_semver(latest_ver)
@@ -944,6 +1007,25 @@ def api_list_scan_requests(request: Request, limit: int = Query(default=15, ge=1
 def agent_heartbeat(payload: HeartbeatPayload, request: Request):
     data = payload.model_dump()
     tenant_id = getattr(request.state, "agent_tenant_id", None) or request.headers.get("x-tenant-id", "default").strip() or "default"
+    # Agente com token que não é o da organização do host: só entrega atualização e token novo
+    host = db.get_host(data["host_id"])
+    retired = getattr(request.state, "agent_token_retired", False)
+    host_tenant = (host or {}).get("tenant_id") or "default"
+    if retired or (host and tenant_id != "default" and host_tenant != tenant_id):
+        presented = getattr(request.state, "agent_token", "")
+        allowed_sync = bool(host) and (
+            tenant_id in ("default", host_tenant) or bool(db.find_retired_token(presented, data["host_id"]))
+        )
+        if allowed_sync:
+            version = str(data.get("agent_version") or "")
+            info = _build_update_info(data["host_id"], version)
+            reply: Dict[str, Any] = {"ok": True, "host_id": data["host_id"], "update": info}
+            sync = _token_sync_for(request, data["host_id"], version, info)
+            if sync:
+                reply["token_sync"] = sync
+            return reply
+        if retired:
+            raise HTTPException(status_code=401, detail="Token do agente inválido ou ausente.")
     allowed, reason = billing.check_asset_limit(tenant_id, data["host_id"])
     if not allowed:
         raise HTTPException(status_code=402, detail=reason)
@@ -954,14 +1036,14 @@ def agent_heartbeat(payload: HeartbeatPayload, request: Request):
     if not data.get("external_ip") and client_ip:
         data["external_ip"] = client_ip
     try:
-        res = db.upsert_host_heartbeat(data)
+        res = db.upsert_host_heartbeat(data, tenant_id=tenant_id)
         if tenant_id and tenant_id != "default":
             db.set_host_tenant(res.get("host_id") or data["host_id"], tenant_id)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
     except Exception as exc:
-        raise HTTPException(
-            status_code=500,
-            detail=f"Erro ao gravar heartbeat ({type(exc).__name__}): {str(exc)[:240]}",
-        )
+        print(f"[heartbeat] {type(exc).__name__}: {exc}", flush=True)
+        raise HTTPException(status_code=500, detail="Erro ao gravar heartbeat.")
     update_info = _build_update_info(data["host_id"], str(data.get("agent_version") or ""))
     out: Dict[str, Any] = {
         "ok": True,
@@ -969,6 +1051,11 @@ def agent_heartbeat(payload: HeartbeatPayload, request: Request):
         "update": update_info,
         **res,
     }
+    sync = _token_sync_for(
+        request, res.get("host_id") or data["host_id"], str(data.get("agent_version") or ""), update_info
+    )
+    if sync:
+        out["token_sync"] = sync
     try:
         scan_req = db.claim_pending_scan_request(data["host_id"])
         if scan_req:
@@ -992,7 +1079,10 @@ def agent_heartbeat(payload: HeartbeatPayload, request: Request):
 def agent_report_discovery(payload: AgentDiscoveryPayload, request: Request):
     """Permite que o agente na rede local (LAN) envie dispositivos vizinhos ao SaaS, isolados por tenant."""
     tenant_id = getattr(request.state, "agent_tenant_id", None) or request.headers.get("x-tenant-id", "default").strip() or "default"
+    _assert_agent_host(request, payload.host_id)
     if payload.scan_request_id:
+        if db.get_scan_request_host(payload.scan_request_id) != payload.host_id:
+            raise HTTPException(status_code=403, detail="Solicitação de varredura não pertence a este host.")
         delegated_tid = db.get_scan_request_target_tenant(payload.scan_request_id)
         if delegated_tid:
             tenant_id = delegated_tid
@@ -1015,16 +1105,21 @@ def agent_report_discovery(payload: AgentDiscoveryPayload, request: Request):
 
 
 @app.get("/api/agent/tasks/{host_id}", dependencies=[Depends(verify_agent_token)])
-def agent_poll_tasks(host_id: str):
+def agent_poll_tasks(host_id: str, request: Request):
+    _assert_agent_host(request, host_id)
     tasks = db.fetch_pending_tasks_for_host(host_id, only_update_tasks=not ENABLE_REMOTE_TASKS)
     return {"ok": True, "tasks": tasks, "mode": "full" if ENABLE_REMOTE_TASKS else "inventory"}
 
 
 @app.post("/api/agent/tasks/{task_id}/result", dependencies=[Depends(verify_agent_token)])
-def agent_submit_task_result(task_id: str, payload: TaskResultPayload):
+def agent_submit_task_result(task_id: str, payload: TaskResultPayload, request: Request):
     is_update_task = str(task_id or "").startswith(("upd_", "updchk_"))
     if not ENABLE_REMOTE_TASKS and not is_update_task:
         raise HTTPException(status_code=403, detail="Execução remota desabilitada no modo inventário (v1).")
+    task_host = db.get_task_host(task_id)
+    if not task_host:
+        raise HTTPException(status_code=404, detail="Tarefa não encontrada.")
+    _assert_agent_host(request, task_host)
     updated = db.complete_task(
         task_id=task_id,
         status=payload.status,
@@ -2583,6 +2678,9 @@ def api_admin_assign_host_tenant(host_id: str, payload: AssignHostTenantPayload,
     target = db.get_tenant(payload.tenant_id.strip())
     if not target:
         raise HTTPException(status_code=404, detail="Tenant de destino não encontrado.")
+    previous = host.get("tenant_id") or "default"
+    if previous != target["id"]:
+        db.retire_agent_token(db.current_agent_token(previous), previous, host_id=host_id)
     db.set_host_tenant(host_id, target["id"])
     return {
         "ok": True,
@@ -2927,6 +3025,10 @@ def api_save_updates_config(request: Request, payload: Dict[str, Any] = Body(def
     mode = str(raw_cfg.get("mode") or cur["mode"]).strip().lower()
     if mode not in ("vendor", "fileserver"):
         mode = "vendor"
+    if getattr(request.state, "role", "superadmin") != "superadmin" and (
+        mode == "fileserver" or raw_cfg.get("file_server_url") or raw_cfg.get("package_overrides")
+    ):
+        raise HTTPException(status_code=403, detail="Origem personalizada é restrita ao administrador do software.")
     cur["mode"] = mode
     cur["file_server_url"] = str(raw_cfg.get("file_server_url") or "").strip()[:500]
     cur["file_server_user"] = str(raw_cfg.get("file_server_user") or "").strip()[:200]
@@ -3119,6 +3221,12 @@ def api_updates_check(request: Request, payload: Dict[str, Any] = Body(default={
         )
         play_count = sum(1 for v in play_cache.values() if v.get("version"))
 
+    # Pede a conferência do token em todos os agentes do escopo, inclusive Android
+    _request_token_sync([
+        h for h in db.list_hosts(tenant_id=tenant_filter)
+        if h.get("has_agent") and (not req_set or h["id"] in req_set)
+    ])
+
     # 3. Verificação complementar nos agentes online (winget / apt)
     hosts = [
         h for h in db.list_hosts(tenant_id=tenant_filter)
@@ -3177,6 +3285,13 @@ def api_updates_apply(request: Request, payload: Dict[str, Any] = Body(default={
     role = getattr(request.state, "role", "superadmin")
     tenant_filter = None if role == "superadmin" else getattr(request.state, "tenant_id", "default")
     cfg = _load_updates_config(request)
+    if role != "superadmin":
+        # Cliente só usa o catálogo oficial: sem URL, arquivo ou pacote escolhidos por ele
+        if str(payload.get("source") or "").strip().lower() == "fileserver" or any(
+            payload.get(k) for k in ("local_file", "file_server_url", "winget_id", "apt_pkg")
+        ):
+            raise HTTPException(status_code=403, detail="Origem personalizada é restrita ao administrador do software.")
+        cfg = _default_updates_config()
     overrides = cfg.get("package_overrides") or {}
     source = str(payload.get("source") or cfg.get("mode") or "vendor").strip().lower()
     if source not in ("vendor", "fileserver"):
@@ -3331,7 +3446,7 @@ def _require_addon_access(request: Request, addon_id: str, explicit_tenant_id: O
 
 
 def _actor_username(request: Request) -> str:
-    return str(getattr(request.state, "username", None) or "admin")
+    return str(getattr(request.state, "user", None) or "admin")
 
 
 class AdminCatalogAddonPatch(BaseModel):

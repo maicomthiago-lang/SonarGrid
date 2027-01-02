@@ -103,15 +103,8 @@ def setup_required() -> bool:
 
 
 def is_auth_enforced() -> bool:
-    """Ativa o bloqueio de sessão assim que uma senha estiver configurada (ou SONARGRID_REQUIRE_AUTH=true)."""
-    if is_auth_disabled():
-        return False
-    if _env_password():
-        return True
-    pwd_hash, _ = _cached_admin_cfg()
-    if pwd_hash:
-        return True
-    return (os.environ.get("SONARGRID_REQUIRE_AUTH") or "").strip().lower() in ("1", "true", "yes")
+    """Sessão obrigatória sempre, inclusive antes do primeiro acesso (só SONARGRID_AUTH_DISABLED desliga)."""
+    return not is_auth_disabled()
 
 
 def _session_secret() -> bytes:
@@ -141,9 +134,14 @@ def _password_version() -> str:
     return hashlib.sha512(src.encode("utf-8")).hexdigest()[:16]
 
 
+def _tenant_password_version(user: Optional[Dict]) -> str:
+    """Muda quando a senha do usuário do tenant muda, invalidando as sessões antigas dele."""
+    return hashlib.sha512(str((user or {}).get("password_hash") or "").encode("utf-8")).hexdigest()[:16]
+
+
 def create_session_token(username: str, role: str = "superadmin", tenant_id: str = "default") -> str:
     exp = int(time.time()) + SESSION_TTL_SECONDS
-    pwd_ver = _password_version() if role == "superadmin" else "tu"
+    pwd_ver = _password_version() if role == "superadmin" else _tenant_password_version(db.get_tenant_user_by_username(username))
     payload = f"{username}|{exp}|{pwd_ver}|{role}|{tenant_id}"
     sig = hmac.new(_session_secret(), payload.encode("utf-8"), hashlib.sha512).digest()
     return f"hs512.{_b64e(payload.encode('utf-8'))}.{_b64e(sig)}"
@@ -180,6 +178,8 @@ def validate_session_info(token: Optional[str]) -> Optional[Dict[str, str]]:
         else:
             tu = db.get_tenant_user_by_username(username)
             if not tu or not tu.get("is_active") or not tu.get("tenant_active"):
+                return None
+            if not hmac.compare_digest(pwd_ver, _tenant_password_version(tu)):
                 return None
             tenant_id = tu["tenant_id"]
             role = tu["role"]

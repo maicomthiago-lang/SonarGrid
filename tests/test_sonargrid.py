@@ -126,6 +126,9 @@ class SonarGridTestSuite(unittest.TestCase):
         auth._failures.clear()
         billing.invalidate_subscription_cache()
         server_main._AGENT_TOKEN_CACHE["value"] = None
+        # Testes funcionais rodam sem login; os de autenticação religam a proteção
+        os.environ["SONARGRID_AUTH_DISABLED"] = "1"
+        self.addCleanup(os.environ.pop, "SONARGRID_AUTH_DISABLED", None)
 
     def test_sql_pg_translation_escapes_percent_and_or_ignore(self) -> None:
         sql = "INSERT OR IGNORE INTO hosts (id, hostname) VALUES (?, ?) -- LIKE 'disc-%'"
@@ -135,11 +138,14 @@ class SonarGridTestSuite(unittest.TestCase):
         self.assertTrue(translated.endswith("ON CONFLICT DO NOTHING"))
 
     def test_console_auth_setup_login_and_session_invalidation(self) -> None:
+        os.environ.pop("SONARGRID_AUTH_DISABLED", None)
         # Antes de configurar senha: setup_required=True, enforced=False
         code, hdrs, st = asgi_request("GET", "/api/auth/status")
         self.assertEqual(code, 200)
         self.assertTrue(st["setup_required"])
-        self.assertFalse(st["enforced"])
+        self.assertTrue(st["enforced"])
+        code, _, _ = asgi_request("GET", "/api/settings")
+        self.assertEqual(code, 401)
         self.assertEqual(hdrs.get("x-frame-options"), "DENY")
         self.assertEqual(hdrs.get("x-content-type-options"), "nosniff")
 
@@ -335,6 +341,7 @@ class SonarGridTestSuite(unittest.TestCase):
         self.assertEqual(hosts[0]["agent_version"], "3.4.3-android")
 
     def test_tenant_isolation_and_owner_admin_guards(self) -> None:
+        os.environ.pop("SONARGRID_AUTH_DISABLED", None)
         master_token = db.get_agent_token()
         # Configura senha do dono (superadmin)
         code, hdrs, _ = asgi_request(
@@ -696,6 +703,7 @@ class SonarGridTestSuite(unittest.TestCase):
         self.assertIn(code, (200, 302))
 
     def test_addons_one_click_activation_billing_and_all_seven_modules(self) -> None:
+        os.environ.pop("SONARGRID_AUTH_DISABLED", None)
         import tenant_db
 
         master_token = db.get_agent_token()

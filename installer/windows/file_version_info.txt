@@ -17,12 +17,12 @@ VSVersionInfo(
           [
             StringStruct('CompanyName', 'SonarGrid'),
             StringStruct('FileDescription', 'SonarGrid IT Asset & Network Inventory Agent'),
-            StringStruct('FileVersion', '3.4.23.0'),
+            StringStruct('FileVersion', '3.4.24.0'),
             StringStruct('InternalName', 'sonargrid-agent'),
             StringStruct('LegalCopyright', 'Copyright (c) 2026 SonarGrid. All rights reserved.'),
             StringStruct('OriginalFilename', 'sonargrid-agent.exe'),
             StringStruct('ProductName', 'SonarGrid Inventory Agent'),
-            StringStruct('ProductVersion', '3.4.23.0')
+            StringStruct('ProductVersion', '3.4.24.0')
           ]
         )
       ]

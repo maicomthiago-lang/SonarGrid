@@ -19,6 +19,7 @@ import re
 import shutil
 import socket
 import subprocess
+import tempfile
 import sys
 import time
 import urllib.error
@@ -28,7 +29,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-AGENT_VERSION = "3.4.23"
+AGENT_VERSION = "3.4.24"
 
 try:
     import psutil  # type: ignore
@@ -79,6 +80,76 @@ def get_state_dir() -> Path:
     d = Path.home() / ".sonargrid"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def _sha(value: str) -> str:
+    import hashlib
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _write_private_json(path: Path, data: Dict[str, Any]) -> None:
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    if platform.system().lower() == "windows":
+        subprocess.run(
+            ["icacls", str(path), "/inheritance:r", "/grant:r", "*S-1-5-18:F", "*S-1-5-32-544:F"],
+            capture_output=True, check=False,
+        )
+    else:
+        os.chmod(path, 0o600)
+
+
+def resolve_token(configured: str, state_dir: Path) -> str:
+    """Linux: o serviço passa --token na linha de comando, então a troca fica em um arquivo do root."""
+    if platform.system().lower() == "windows":
+        return configured
+    try:
+        data = json.loads((state_dir / "token_override.json").read_text(encoding="utf-8"))
+        if _sha(configured) in data.get("replaces", []) and data.get("token"):
+            return str(data["token"])
+    except Exception:
+        pass
+    return configured
+
+
+def apply_token_sync(resp: Any, current: str, state_dir: Path, config_path: Optional[str] = None) -> str:
+    """Grava token_update.json e, já na versão exigida, aplica o token. Devolve o token a usar.
+
+    Só vale o que o servidor enviou nesta resposta; o arquivo em disco nunca é a fonte.
+    """
+    sync = resp.get("token_sync") if isinstance(resp, dict) else None
+    if not isinstance(sync, dict):
+        return current
+    new = str(sync.get("token") or "").strip()
+    after = str(sync.get("apply_after_version") or "")
+    if not (4 <= len(new) <= 128) or not new.isprintable() or " " in new or new == current:
+        return current
+    pending = state_dir / "token_update.json"
+    try:
+        _write_private_json(pending, {"apply_after_version": after, "token": new})
+        if _parse_semver_tuple(AGENT_VERSION) < _parse_semver_tuple(after):
+            return current
+        paths = [Path(config_path)] if config_path else get_default_config_paths()
+        for p in paths:
+            if p and p.exists():
+                cfg = json.loads(p.read_text(encoding="utf-8-sig"))
+                cfg["agent_token"] = new
+                cfg.pop("token", None)
+                # Escreve no próprio arquivo para preservar as permissões
+                p.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+                break
+        if platform.system().lower() != "windows":
+            override = state_dir / "token_override.json"
+            try:
+                replaces = json.loads(override.read_text(encoding="utf-8")).get("replaces", [])
+            except Exception:
+                replaces = []
+            _write_private_json(override, {"replaces": replaces + [_sha(current)], "token": new})
+        pending.unlink(missing_ok=True)
+        _safe_print("[SonarGrid] Token do agente atualizado para o da organização deste equipamento.")
+        return new
+    except Exception as exc:
+        _safe_print(f"[SonarGrid] Falha ao atualizar o token: {exc}", is_error=True)
+        return current
 
 
 def get_host_id(state_dir: Path) -> str:
@@ -1739,6 +1810,7 @@ def main() -> None:
     if server_url != str(raw_server).strip().rstrip("/"):
         _safe_print(f"[SonarGrid] URL de preview normalizada para produção: {server_url}")
     token = args.token if args.token is not None else (os.environ.get("SONARGRID_TOKEN") or cfg.get("agent_token") or cfg.get("token") or "")
+    token = resolve_token(token, state_dir)
     interval = int(args.interval or os.environ.get("SONARGRID_INTERVAL") or cfg.get("interval") or 30)
     inv_interval = int(args.inventory_interval or cfg.get("inventory_interval") or 600)
     group_name = args.group or os.environ.get("SONARGRID_GROUP") or cfg.get("group_name") or cfg.get("group") or "Geral"
@@ -1785,6 +1857,7 @@ def main() -> None:
                 state_dir=state_dir,
                 force_inventory=args.once,
             )
+            token = apply_token_sync(hb_resp, token, state_dir, args.config)
             if not first_ok_logged:
                 _safe_print(f"[SonarGrid] Heartbeat OK enviado para {server_url} (host_id={host_id})")
                 first_ok_logged = True
@@ -1960,6 +2033,25 @@ def _parse_semver_tuple(ver: str) -> tuple:
     return tuple(nums[:3])
 
 
+# Versão -> (url, sha256) recebidos do servidor nesta execução. Nunca lido de disco gravável por usuários.
+_TRUSTED_RELEASE: Dict[str, Tuple[str, str]] = {}
+
+
+def _install_trusted_msi(state_dir: Path, latest_ver: str) -> bool:
+    """Baixa para uma pasta exclusiva do agente (SYSTEM), confere o SHA-256 e só então instala."""
+    trusted = _TRUSTED_RELEASE.get(latest_ver)
+    if not trusted:
+        return False
+    url, sha = trusted
+    base = Path(os.environ.get("SystemRoot") or r"C:\Windows") / "Temp"
+    secure_dir = Path(tempfile.mkdtemp(prefix="sg_ota_", dir=str(base) if base.is_dir() else None))
+    msi_path = secure_dir / f"SonarGridAgent-{latest_ver}.msi"
+    if not _download_and_verify_msi(url, msi_path, sha):
+        return False
+    _record_updating_from(state_dir, latest_ver)
+    return bool(_launch_msi_silent(msi_path, secure_dir, latest_ver))
+
+
 def _download_and_verify_msi(url: str, dest: Path, expected_sha256: str = "") -> bool:
     import hashlib
     req = urllib.request.Request(url, headers={"User-Agent": f"SonarGridAgent/{AGENT_VERSION}"})
@@ -1974,7 +2066,7 @@ def _download_and_verify_msi(url: str, dest: Path, expected_sha256: str = "") ->
             sha.update(chunk)
     actual = sha.hexdigest().lower()
     expected = (expected_sha256 or "").strip().lower()
-    if expected and actual != expected:
+    if not expected or actual != expected:
         _safe_print(f"[OTA] Falha SHA-256! esperado={expected[:12]}... obtido={actual[:12]}...", is_error=True)
         try:
             tmp.unlink()
@@ -2335,69 +2427,22 @@ def _verify_file_sha256(file_path: Path, expected_sha: str) -> bool:
 
 
 def _check_apply_update_flag(state_dir: Path) -> bool:
-    """Se o usuário clicou em Atualizar na bandeja do Windows, aplica o MSI silenciosamente como SYSTEM sem UAC."""
+    """A flag da bandeja apenas pede a instalação: URL, hash e arquivo nunca vêm dela."""
     if platform.system().lower() != "windows":
         return False
     flag_path = state_dir / "apply_update.flag"
-    ready_path = state_dir / "update_ready.json"
-    if not flag_path.exists():
+    if not flag_path.exists() or not _TRUSTED_RELEASE:
+        # Sem dados do servidor ainda (agente recém-iniciado): mantém a flag para o próximo ciclo
         return False
     try:
-        raw_flag = flag_path.read_text(encoding="utf-8").strip()
-        flag_data: Dict[str, Any] = {}
-        if raw_flag.startswith("{"):
-            try:
-                flag_data = json.loads(raw_flag)
-            except Exception:
-                flag_data = {}
-        elif raw_flag:
-            flag_data = {"version": raw_flag}
-
-        info: Dict[str, Any] = {}
-        if ready_path.exists():
-            try:
-                info = json.loads(ready_path.read_text(encoding="utf-8"))
-            except Exception:
-                info = {}
-
-        latest_ver = str(flag_data.get("version") or info.get("version") or "").strip().lstrip("vV")
-        expected_sha = str(flag_data.get("sha256") or info.get("sha256") or "").strip().lower()
-        msi_url = str(flag_data.get("msi_url") or info.get("msi_url") or "").strip()
-        msi_path_str = str(info.get("msi_path") or "").strip()
-        msi_path = Path(msi_path_str) if msi_path_str else (state_dir / f"SonarGridAgent-{latest_ver or 'latest'}.msi")
-
-        if latest_ver and _parse_semver_tuple(latest_ver) <= _parse_semver_tuple(AGENT_VERSION):
-            flag_path.unlink(missing_ok=True)
-            ready_path.unlink(missing_ok=True)
-            return False
-
-        # Se o MSI ainda não foi pré-baixado, o próprio agente SYSTEM baixa agora antes de executar msiexec /qn
-        if not msi_path.exists():
-            if not msi_url:
-                flag_path.unlink(missing_ok=True)
-                return False
-            _safe_print(f"[OTA] Baixando MSI v{latest_ver} solicitado pela bandeja: {msi_url}...")
-            if not _download_and_verify_msi(msi_url, msi_path, expected_sha):
-                flag_path.unlink(missing_ok=True)
-                return False
-        elif expected_sha and not _verify_file_sha256(msi_path, expected_sha):
-            _safe_print(f"[OTA] SHA-256 inválido em {msi_path}; rebaixando de {msi_url}...", is_error=True)
-            if not msi_url or not _download_and_verify_msi(msi_url, msi_path, expected_sha):
-                flag_path.unlink(missing_ok=True)
-                ready_path.unlink(missing_ok=True)
-                return False
-
+        latest_ver = max(_TRUSTED_RELEASE, key=_parse_semver_tuple)
         flag_path.unlink(missing_ok=True)
-        ready_path.unlink(missing_ok=True)
-        _safe_print(f"[OTA] Usuário confirmou na bandeja. Instalando silenciosamente v{latest_ver}...")
-        _launch_msi_silent(msi_path, state_dir, latest_ver)
-        return True
+        (state_dir / "update_ready.json").unlink(missing_ok=True)
+        if _parse_semver_tuple(latest_ver) <= _parse_semver_tuple(AGENT_VERSION):
+            return False
+        return _install_trusted_msi(state_dir, latest_ver)
     except Exception as exc:
         _safe_print(f"[OTA] Erro ao processar confirmação da bandeja: {exc}", is_error=True)
-        try:
-            flag_path.unlink(missing_ok=True)
-        except Exception:
-            pass
         return False
 
 
@@ -2417,6 +2462,10 @@ def _maybe_apply_windows_update(update_info: Any, state_dir: Path) -> bool:
         return False
     if _parse_semver_tuple(latest_ver) <= _parse_semver_tuple(AGENT_VERSION):
         return False
+    if not expected_sha or not msi_url.startswith("https://"):
+        _safe_print(f"[OTA] Atualização {latest_ver} ignorada: sem SHA-256 ou sem HTTPS.", is_error=True)
+        return False
+    _TRUSTED_RELEASE[latest_ver] = (msi_url, expected_sha)
 
     msi_path = state_dir / f"SonarGridAgent-{latest_ver}.msi"
     ready_path = state_dir / "update_ready.json"
@@ -2471,7 +2520,7 @@ def _maybe_apply_windows_update(update_info: Any, state_dir: Path) -> bool:
     if force_now:
         ready_path.unlink(missing_ok=True)
         _safe_print(f"[OTA] Atualização remota forçada pelo console. Instalando silenciosamente v{latest_ver}...")
-        return bool(_launch_msi_silent(msi_path, state_dir, latest_ver))
+        return _install_trusted_msi(state_dir, latest_ver)
 
     return False
 
