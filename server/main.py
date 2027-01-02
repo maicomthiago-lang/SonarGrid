@@ -50,7 +50,15 @@ ENABLE_REMOTE_TASKS = os.environ.get("SONARGRID_ENABLE_REMOTE_TASKS", "false").s
 
 APP_VERSION = "3.4.24"
 
-app = FastAPI(title="SonarGrid API", version=APP_VERSION)
+# Documentação interativa expõe todo o mapa da API: só ligada sob pedido (SONARGRID_ENABLE_DOCS=1)
+_DOCS_ON = (os.environ.get("SONARGRID_ENABLE_DOCS") or "").strip().lower() in ("1", "true", "yes")
+app = FastAPI(
+    title="SonarGrid API",
+    version=APP_VERSION,
+    docs_url="/docs" if _DOCS_ON else None,
+    redoc_url="/redoc" if _DOCS_ON else None,
+    openapi_url="/openapi.json" if _DOCS_ON else None,
+)
 
 # CORS: o console é servido na mesma origem e os agentes não usam navegador,
 # então nenhuma origem externa é liberada por padrão (configurável via env).
